@@ -27,11 +27,13 @@ In the test chat, send:
 1. A text message.
 2. A document, including one with a caption.
 3. A photo, including one with a caption.
-4. A voice message or another unsupported type.
+4. A multi-photo album.
+5. A voice message or another unsupported type.
 
-The first three inputs should receive `Сообщение принято.`. An unsupported
-input should receive a response listing text, documents, and photos. Stop the
-process with `Ctrl+C` after the check.
+The first three inputs should receive `Сообщение принято.`. The album should
+receive that response exactly once while every photo is still processed. An
+unsupported input should receive a response listing text, documents, and
+photos. Stop the process with `Ctrl+C` after the check.
 
 Only one long-polling process may use a bot token at a time. Before moving the
 check between a local machine and the VPS, stop the previous process and wait

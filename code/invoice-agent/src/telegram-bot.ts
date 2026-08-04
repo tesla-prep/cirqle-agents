@@ -1,5 +1,12 @@
-import { Bot, type BotError, type Context } from "grammy";
+import {
+  Bot,
+  GrammyError,
+  HttpError,
+  type BotError,
+  type Context,
+} from "grammy";
 
+import { getSafeErrorName } from "./safe-error-name.js";
 import {
   normalizeTelegramInboundMessage,
   type TelegramInboundMessage,
@@ -8,14 +15,19 @@ import {
 const ACCEPTED_MESSAGE = "Сообщение принято.";
 const FAILED_MESSAGE =
   "Не удалось принять сообщение. Попробуйте отправить его ещё раз.";
+const MEDIA_GROUP_ACK_TTL_MS = 60 * 60 * 1_000;
 const UNSUPPORTED_MESSAGE =
   "Поддерживаются текстовые сообщения, документы и фотографии.";
 
 interface TelegramErrorLog {
   errorType:
     | "downstream_callback_rejected"
+    | "telegram_api_error"
+    | "telegram_network_error"
     | "telegram_update_failed"
     | "telegram_stop_failed";
+  errorName: string;
+  causeName?: string;
   updateId?: number;
   chatId?: number;
   messageId?: number;
@@ -49,8 +61,10 @@ class TelegramInboundProcessingError extends Error {
     Pick<TelegramErrorLog, "updateId" | "chatId" | "messageId">
   >;
 
-  constructor(message: TelegramInboundMessage) {
-    super("The downstream Telegram message callback rejected the input.");
+  constructor(message: TelegramInboundMessage, cause: unknown) {
+    super("The downstream Telegram message callback rejected the input.", {
+      cause,
+    });
     this.name = "TelegramInboundProcessingError";
     this.trace = {
       updateId: message.updateId,
@@ -65,6 +79,7 @@ export function createInvoiceTelegramBot({
   onInboundMessage,
 }: CreateInvoiceTelegramBotOptions): Bot {
   const bot = new Bot(token);
+  const acknowledgedMediaGroups = new Set<string>();
 
   bot.on(
     ["message:text", "message:document", "message:photo"],
@@ -78,12 +93,38 @@ export function createInvoiceTelegramBot({
 
       try {
         await onInboundMessage(inboundMessage);
-      } catch {
+      } catch (error) {
         await context.reply(FAILED_MESSAGE);
-        throw new TelegramInboundProcessingError(inboundMessage);
+        throw new TelegramInboundProcessingError(inboundMessage, error);
       }
 
-      await context.reply(ACCEPTED_MESSAGE);
+      const mediaGroupKey = inboundMessage.mediaGroupId
+        ? `${inboundMessage.chatId}:${inboundMessage.mediaGroupId}`
+        : undefined;
+
+      if (mediaGroupKey && acknowledgedMediaGroups.has(mediaGroupKey)) {
+        return;
+      }
+
+      if (mediaGroupKey) {
+        acknowledgedMediaGroups.add(mediaGroupKey);
+      }
+
+      try {
+        await context.reply(ACCEPTED_MESSAGE);
+      } catch (error) {
+        if (mediaGroupKey) {
+          acknowledgedMediaGroups.delete(mediaGroupKey);
+        }
+
+        throw error;
+      }
+
+      if (mediaGroupKey) {
+        setTimeout(() => {
+          acknowledgedMediaGroups.delete(mediaGroupKey);
+        }, MEDIA_GROUP_ACK_TTL_MS).unref();
+      }
     },
   );
 
@@ -104,6 +145,8 @@ export function registerTelegramBotErrorBoundary(
     if (error instanceof TelegramInboundProcessingError) {
       logger.error("telegram_message_processing_failed", {
         errorType: "downstream_callback_rejected",
+        errorName: getSafeErrorName(error),
+        causeName: getSafeErrorName(error.cause),
         ...error.trace,
       });
       return;
@@ -112,7 +155,13 @@ export function registerTelegramBotErrorBoundary(
     const message = botError.ctx.message;
 
     logger.error("telegram_bot_update_failed", {
-      errorType: "telegram_update_failed",
+      errorType:
+        error instanceof GrammyError
+          ? "telegram_api_error"
+          : error instanceof HttpError
+            ? "telegram_network_error"
+            : "telegram_update_failed",
+      errorName: getSafeErrorName(error),
       updateId: botError.ctx.update.update_id,
       ...(message ? { chatId: message.chat.id, messageId: message.message_id } : {}),
     });

@@ -2,6 +2,7 @@ import {
   InvoiceAgentConfigurationError,
   readTelegramBotToken,
 } from "./config.js";
+import { getSafeErrorName } from "./safe-error-name.js";
 import {
   consoleTelegramIngressLogger,
   createInvoiceTelegramBot,
@@ -26,9 +27,10 @@ async function run(): Promise<void> {
 
   const stop = (signal: NodeJS.Signals): void => {
     logger.info("telegram_ingress_stopping", { signal });
-    void bot.stop().catch(() => {
+    void bot.stop().catch((error) => {
       logger.error("telegram_bot_stop_failed", {
         errorType: "telegram_stop_failed",
+        errorName: getSafeErrorName(error),
       });
     });
   };
@@ -54,6 +56,7 @@ try {
   } else {
     console.error("Invoice Agent Telegram ingress stopped unexpectedly.", {
       errorType: "startup_or_polling_error",
+      errorName: getSafeErrorName(error),
     });
   }
 
