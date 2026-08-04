@@ -12,7 +12,6 @@ import {
   type TelegramInboundMessage,
 } from "./telegram-inbound-message.js";
 
-const ACCEPTED_MESSAGE = "Сообщение принято.";
 const FAILED_MESSAGE =
   "Не удалось принять сообщение. Попробуйте отправить его ещё раз.";
 const MEDIA_GROUP_ACK_TTL_MS = 60 * 60 * 1_000;
@@ -49,7 +48,7 @@ export const consoleTelegramIngressLogger: TelegramIngressLogger = {
 
 type OnTelegramInboundMessage = (
   message: TelegramInboundMessage,
-) => Promise<void>;
+) => Promise<string>;
 
 interface CreateInvoiceTelegramBotOptions {
   token: string;
@@ -91,8 +90,9 @@ export function createInvoiceTelegramBot({
         return;
       }
 
+      let reply: string;
       try {
-        await onInboundMessage(inboundMessage);
+        reply = await onInboundMessage(inboundMessage);
       } catch (error) {
         await context.reply(FAILED_MESSAGE);
         throw new TelegramInboundProcessingError(inboundMessage, error);
@@ -111,7 +111,7 @@ export function createInvoiceTelegramBot({
       }
 
       try {
-        await context.reply(ACCEPTED_MESSAGE);
+        await context.reply(reply);
       } catch (error) {
         if (mediaGroupKey) {
           acknowledgedMediaGroups.delete(mediaGroupKey);
