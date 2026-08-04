@@ -268,13 +268,13 @@ export class InvoiceRecognitionApplication {
     message: TelegramInboundMessage,
     signal: AbortSignal,
   ): Promise<PreparedRun> {
-    const inputRevisionId = createInputRevisionId();
-
     if (message.content.kind === "text") {
       const clarification = await this.clarificationStore.get(
         message.chatId,
         message.content.text,
       );
+      const inputRevisionId =
+        clarification?.inputRevisionId ?? createInputRevisionId();
       return {
         input: createTextAnalyzeInvoiceInput({
           inputRevisionId,
@@ -297,6 +297,7 @@ export class InvoiceRecognitionApplication {
       };
     }
 
+    const inputRevisionId = createInputRevisionId();
     const mediaCaption = caption(message);
     if (
       mediaCaption &&
