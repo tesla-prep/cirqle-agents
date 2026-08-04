@@ -1,10 +1,14 @@
 {
   "name": "ai-template",
   "private": true,
+  "workspaces": [
+    "code/*"
+  ],
   "scripts": {
     "knip": "knip",
     "check:knip": "knip",
-    "check:all": "npm run check:knip"
+    "check:invoice-agent": "npm run check --workspace @cirqle/invoice-agent",
+    "check:all": "npm run check:invoice-agent && npm run check:knip"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
