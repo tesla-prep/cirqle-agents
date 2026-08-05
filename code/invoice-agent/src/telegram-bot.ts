@@ -12,10 +12,9 @@ import {
   type TelegramInboundMessage,
 } from "./telegram-inbound-message.js";
 
-const ACCEPTED_MESSAGE = "Сообщение принято.";
 const FAILED_MESSAGE =
   "Не удалось принять сообщение. Попробуйте отправить его ещё раз.";
-const MEDIA_GROUP_ACK_TTL_MS = 60 * 60 * 1_000;
+const MEDIA_GROUP_DEDUP_TTL_MS = 60 * 60 * 1_000;
 const UNSUPPORTED_MESSAGE =
   "Поддерживаются текстовые сообщения, документы и фотографии.";
 
@@ -49,7 +48,7 @@ export const consoleTelegramIngressLogger: TelegramIngressLogger = {
 
 type OnTelegramInboundMessage = (
   message: TelegramInboundMessage,
-) => Promise<void>;
+) => Promise<string>;
 
 interface CreateInvoiceTelegramBotOptions {
   token: string;
@@ -79,7 +78,7 @@ export function createInvoiceTelegramBot({
   onInboundMessage,
 }: CreateInvoiceTelegramBotOptions): Bot {
   const bot = new Bot(token);
-  const acknowledgedMediaGroups = new Set<string>();
+  const processedMediaGroups = new Set<string>();
 
   bot.on(
     ["message:text", "message:document", "message:photo"],
@@ -91,40 +90,30 @@ export function createInvoiceTelegramBot({
         return;
       }
 
+      const mediaGroupKey = inboundMessage.mediaGroupId
+        ? `${inboundMessage.chatId}:${inboundMessage.mediaGroupId}`
+        : undefined;
+
+      if (mediaGroupKey && processedMediaGroups.has(mediaGroupKey)) {
+        return;
+      }
+
+      if (mediaGroupKey) {
+        processedMediaGroups.add(mediaGroupKey);
+        setTimeout(() => {
+          processedMediaGroups.delete(mediaGroupKey);
+        }, MEDIA_GROUP_DEDUP_TTL_MS).unref();
+      }
+
+      let reply: string;
       try {
-        await onInboundMessage(inboundMessage);
+        reply = await onInboundMessage(inboundMessage);
       } catch (error) {
         await context.reply(FAILED_MESSAGE);
         throw new TelegramInboundProcessingError(inboundMessage, error);
       }
 
-      const mediaGroupKey = inboundMessage.mediaGroupId
-        ? `${inboundMessage.chatId}:${inboundMessage.mediaGroupId}`
-        : undefined;
-
-      if (mediaGroupKey && acknowledgedMediaGroups.has(mediaGroupKey)) {
-        return;
-      }
-
-      if (mediaGroupKey) {
-        acknowledgedMediaGroups.add(mediaGroupKey);
-      }
-
-      try {
-        await context.reply(ACCEPTED_MESSAGE);
-      } catch (error) {
-        if (mediaGroupKey) {
-          acknowledgedMediaGroups.delete(mediaGroupKey);
-        }
-
-        throw error;
-      }
-
-      if (mediaGroupKey) {
-        setTimeout(() => {
-          acknowledgedMediaGroups.delete(mediaGroupKey);
-        }, MEDIA_GROUP_ACK_TTL_MS).unref();
-      }
+      await context.reply(reply);
     },
   );
 
