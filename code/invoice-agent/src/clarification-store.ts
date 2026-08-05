@@ -55,6 +55,24 @@ function attachmentId(source: InvoiceSource | undefined): string | undefined {
   return source?.type === "attachment" ? source.attachmentId : undefined;
 }
 
+function fieldBoundAnswers(
+  value: string,
+  missingFields: readonly InvoiceField[],
+): ClarificationAnswer[] | undefined {
+  const lines = value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const answers: ClarificationAnswer[] = [];
+  const seen = new Set<InvoiceField>();
+  for (const line of lines) {
+    const match = /^([A-Za-z][A-Za-z0-9]*)\s*[:=]\s*(.+)$/.exec(line);
+    const field = missingFields.find((candidate) => candidate === match?.[1]);
+    const answer = match?.[2]?.trim();
+    if (!field || !answer || seen.has(field)) return undefined;
+    seen.add(field);
+    answers.push({ field, answer });
+  }
+  return answers.length > 0 ? answers : undefined;
+}
+
 export class ClarificationStore {
   private readonly records = new Map<number, ConversationRecord>();
   private readonly expiryTimers = new Map<number, NodeJS.Timeout>();
@@ -113,14 +131,18 @@ export class ClarificationStore {
       throw new Error("Clarification state has no answerable question.");
     }
 
-    const pendingAnswer = { field: currentQuestion.field, answer };
+    const pendingAnswers = fieldBoundAnswers(answer, record.missingFields) ?? [
+      { field: currentQuestion.field, answer },
+    ];
     const answersByField = new Map(
       record.answers.map((acceptedAnswer) => [
         acceptedAnswer.field,
         acceptedAnswer,
       ]),
     );
-    answersByField.set(pendingAnswer.field, pendingAnswer);
+    for (const pendingAnswer of pendingAnswers) {
+      answersByField.set(pendingAnswer.field, pendingAnswer);
+    }
     const answers = [...answersByField.values()];
     record.answers = answers;
     const missingFields = [

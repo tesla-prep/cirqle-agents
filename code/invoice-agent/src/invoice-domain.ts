@@ -245,12 +245,6 @@ export const analyzeInvoiceResultSchema = z.discriminatedUnion("status", [
     .strict(),
 ]);
 
-export const invoiceAgentFinalOutputSchema = z
-  .object({
-    result: analyzeInvoiceResultSchema,
-  })
-  .strict();
-
 const invoiceSourceSchema = z.discriminatedUnion("type", [
   z
     .object({

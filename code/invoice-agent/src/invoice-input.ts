@@ -90,7 +90,3 @@ export function createAnalyzeInvoiceInput(options: {
       : {}),
   });
 }
-
-export function serializeAgentInput(input: AnalyzeInvoiceInput): string {
-  return JSON.stringify(input);
-}

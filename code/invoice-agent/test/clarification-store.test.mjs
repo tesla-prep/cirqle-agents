@@ -96,3 +96,53 @@ test("keeps accepted answers across sequential clarification questions", async (
 
   await store.clear(1);
 });
+
+test("accepts multiple field-bound answers from one Telegram message", async () => {
+  const store = new ClarificationStore(60_000, async () => undefined);
+  const source = { type: "text", text: "Example invoice" };
+
+  await store.set({
+    chatId: 2,
+    source,
+    now: 2_000,
+    result: {
+      schemaVersion: "1",
+      inputRevisionId: "revision-2",
+      status: "needs_clarification",
+      partialInvoice: invoice({ paymentRecipientName: null }),
+      missingFields: [
+        "paymentRecipientName",
+        "currency",
+        "paymentReference",
+      ],
+      questions: [
+        { field: "paymentRecipientName", question: "Who is the recipient?" },
+        { field: "currency", question: "What is the currency?" },
+        { field: "paymentReference", question: "What is the reference?" },
+      ],
+      fieldAssessments: [],
+      blockingAmbiguities: [],
+    },
+  });
+
+  const continuation = await store.get(
+    2,
+    [
+      "paymentRecipientName: Example Supplier LLC",
+      "currency: USD",
+      "paymentReference: INV-100",
+    ].join("\n"),
+    2_001,
+  );
+  assert.equal(continuation?.kind, "analysis");
+  if (continuation?.kind !== "analysis") {
+    throw new Error("Expected an analysis continuation.");
+  }
+  assert.deepEqual(continuation.context.answers, [
+    { field: "paymentRecipientName", answer: "Example Supplier LLC" },
+    { field: "currency", answer: "USD" },
+    { field: "paymentReference", answer: "INV-100" },
+  ]);
+
+  await store.clear(2);
+});
