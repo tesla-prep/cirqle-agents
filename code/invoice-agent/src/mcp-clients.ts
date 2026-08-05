@@ -6,15 +6,27 @@ import {
 } from "@openai/agents";
 import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
+import { z } from "zod";
 
 import type { InvoiceAgentConfiguration } from "./config.js";
 import {
+  INVOICE_FIELDS,
   analyzeInvoiceResultSchema,
+  type InvoiceData,
   type AnalyzeInvoiceResult,
 } from "./invoice-domain.js";
+import {
+  createRevolutDraftInput,
+  revolutDraftErrorEnvelopeSchema,
+  revolutDraftResultSchema,
+  RevolutDraftToolError,
+  type RevolutDraftResult,
+} from "./revolut-draft-domain.js";
 
 const GBRAIN_TOOL_NAMES = ["query", "search", "get_page"] as const;
 const INVOICE_TOOL_NAMES = ["analyze_invoice"] as const;
+const REVOLUT_DRAFT_TOOL_NAME = "create_revolut_invoice_payment_draft";
+const REVOLUT_DRAFT_TOOL_NAMES = [REVOLUT_DRAFT_TOOL_NAME] as const;
 const REQUIRED_COMPLETE_INVOICE_FIELDS = [
   "supplierName",
   "paymentRecipientName",
@@ -48,11 +60,11 @@ export class McpIntegrationError extends Error {
 }
 
 function createMcpServer(options: {
-  name: "gbrain" | "invoice";
+  name: "gbrain" | "invoice" | "revolut_draft";
   url: string;
   clientId: string;
   clientSecret: string;
-  scope: "read" | "invoice_analysis";
+  scope: "read" | "invoice_analysis" | "revolut_draft";
   allowedTools: readonly string[];
   timeoutMs: number;
   useStructuredContent?: boolean;
@@ -136,9 +148,104 @@ function requireAnalyzeInvoiceContract(
   }
 }
 
+function exactStringSet(
+  actual: readonly string[] | undefined,
+  expected: readonly string[],
+): boolean {
+  return (
+    actual !== undefined &&
+    actual.length === expected.length &&
+    expected.every((item) => actual.includes(item))
+  );
+}
+
+function schemaProperty(
+  value: unknown,
+): { type?: unknown; [key: string]: unknown } | undefined {
+  return typeof value === "object" && value !== null
+    ? (value as { type?: unknown; [key: string]: unknown })
+    : undefined;
+}
+
+function hasExactSchemaType(value: unknown, expected: readonly string[]): boolean {
+  const type = schemaProperty(value)?.type;
+  const actual = Array.isArray(type) ? type : [type];
+  return exactStringSet(
+    actual.filter((item): item is string => typeof item === "string"),
+    expected,
+  );
+}
+
+function requireRevolutDraftContract(
+  availableTools: McpToolDefinition[],
+): void {
+  const tool = availableTools.find(
+    (candidate) => candidate.name === REVOLUT_DRAFT_TOOL_NAME,
+  );
+  const topLevelProperties = tool?.inputSchema.properties;
+  const invoiceProperty = topLevelProperties?.invoice;
+  const invoiceSchema = schemaProperty(invoiceProperty) as
+    | {
+          type?: unknown;
+          properties?: Record<string, unknown>;
+          required?: string[];
+          additionalProperties?: unknown;
+        }
+    | undefined;
+
+  if (
+    !tool ||
+    tool.inputSchema.additionalProperties !== false ||
+    !exactStringSet(tool.inputSchema.required, ["inputRevisionId", "invoice"]) ||
+    !topLevelProperties ||
+    !exactStringSet(Object.keys(topLevelProperties), [
+      "inputRevisionId",
+      "invoice",
+      "transferReasonCode",
+    ]) ||
+    !hasExactSchemaType(topLevelProperties.inputRevisionId, ["string"]) ||
+    !hasExactSchemaType(topLevelProperties.transferReasonCode, [
+      "string",
+      "null",
+    ]) ||
+    invoiceSchema?.type !== "object" ||
+    invoiceSchema.additionalProperties !== false ||
+    !invoiceSchema.properties ||
+    !exactStringSet(Object.keys(invoiceSchema.properties), INVOICE_FIELDS) ||
+    !exactStringSet(invoiceSchema.required, INVOICE_FIELDS) ||
+    INVOICE_FIELDS.some(
+      (field) =>
+        !hasExactSchemaType(invoiceSchema.properties?.[field], [
+          "string",
+          "null",
+        ]),
+    )
+  ) {
+    throw new McpIntegrationError("tool_missing");
+  }
+}
+
+function parseMcpTextPayload(content: Array<{ type: string; [key: string]: unknown }>): unknown {
+  if (
+    content.length !== 1 ||
+    content[0]?.type !== "text" ||
+    typeof content[0].text !== "string" ||
+    content[0].text.length > 64 * 1024
+  ) {
+    throw new McpIntegrationError("invalid_output");
+  }
+
+  try {
+    return JSON.parse(content[0].text);
+  } catch {
+    throw new McpIntegrationError("invalid_output");
+  }
+}
+
 export class InvoiceMcpConnections {
   readonly gbrain: MCPServerStreamableHttp;
   readonly invoice: MCPServerStreamableHttp;
+  readonly revolutDraft: MCPServerStreamableHttp;
   private managedServers: MCPServers | undefined;
   private readonly timeoutMs: number;
   private readonly invoiceAuthProvider: ClientCredentialsProvider;
@@ -168,15 +275,28 @@ export class InvoiceMcpConnections {
     });
     this.invoice = invoiceServer;
     this.invoiceAuthProvider = invoiceServer.authProvider;
+    this.revolutDraft = createMcpServer({
+      name: "revolut_draft",
+      url: configuration.revolutDraftMcpUrl,
+      clientId: configuration.revolutDraftMcpClientId,
+      clientSecret: configuration.revolutDraftMcpClientSecret,
+      scope: "revolut_draft",
+      allowedTools: REVOLUT_DRAFT_TOOL_NAMES,
+      timeoutMs: this.timeoutMs,
+    });
   }
 
   get servers(): MCPServer[] {
     return [this.gbrain, this.invoice];
   }
 
+  private get allServers(): MCPServer[] {
+    return [...this.servers, this.revolutDraft];
+  }
+
   async connectAndPreflight(): Promise<void> {
     try {
-      this.managedServers = await connectMcpServers(this.servers, {
+      this.managedServers = await connectMcpServers(this.allServers, {
         connectTimeoutMs: this.timeoutMs,
         closeTimeoutMs: this.timeoutMs,
         connectInParallel: true,
@@ -238,15 +358,72 @@ export class InvoiceMcpConnections {
     return token;
   }
 
+  async createRevolutInvoicePaymentDraft(options: {
+    inputRevisionId: string;
+    invoice: InvoiceData;
+    transferReasonCode?: string;
+    signal?: AbortSignal;
+  }): Promise<RevolutDraftResult> {
+    try {
+      const callResult = await this.revolutDraft.callToolResult(
+        REVOLUT_DRAFT_TOOL_NAME,
+        createRevolutDraftInput(options),
+        null,
+        options.signal ? { signal: options.signal } : undefined,
+      );
+      const payload = parseMcpTextPayload(callResult.content);
+
+      if (callResult.isError === true) {
+        const genericError = z
+          .object({ error: z.string() })
+          .passthrough()
+          .safeParse(payload);
+        if (
+          genericError.success &&
+          (genericError.data.error === "permission_denied" ||
+            genericError.data.error === "unauthorized")
+        ) {
+          throw new McpIntegrationError("auth");
+        }
+
+        const errorEnvelope = revolutDraftErrorEnvelopeSchema.safeParse(payload);
+        if (!errorEnvelope.success) {
+          throw new McpIntegrationError("tool_error");
+        }
+        throw new RevolutDraftToolError(
+          errorEnvelope.data.error,
+          errorEnvelope.data.details,
+        );
+      }
+
+      const result = revolutDraftResultSchema.parse(payload);
+      if (result.inputRevisionId !== options.inputRevisionId) {
+        throw new McpIntegrationError("invalid_output");
+      }
+      return result;
+    } catch (error) {
+      if (
+        error instanceof RevolutDraftToolError ||
+        error instanceof McpIntegrationError
+      ) {
+        throw error;
+      }
+      classifyMcpFailure(error, "invalid_output");
+    }
+  }
+
   private async preflightToolContracts(): Promise<void> {
     try {
-      const [gbrainTools, invoiceTools] = await Promise.all([
+      const [gbrainTools, invoiceTools, revolutDraftTools] = await Promise.all([
         this.gbrain.listTools(),
         this.invoice.listTools(),
+        this.revolutDraft.listTools(),
       ]);
       requireNamedTools(gbrainTools, GBRAIN_TOOL_NAMES);
       requireNamedTools(invoiceTools, INVOICE_TOOL_NAMES);
       requireAnalyzeInvoiceContract(invoiceTools);
+      requireNamedTools(revolutDraftTools, REVOLUT_DRAFT_TOOL_NAMES);
+      requireRevolutDraftContract(revolutDraftTools);
     } catch (error) {
       classifyMcpFailure(error, "tool_missing");
     }

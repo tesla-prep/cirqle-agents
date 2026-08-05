@@ -1,9 +1,9 @@
 # Invoice Agent
 
-Invoice Agent принимает текст, PDF и фотографии из Telegram, запускает
-распознавание через OpenAI Agents SDK и возвращает русскую сводку либо вопросы
-для уточнения. Используется архитектура variant B: модель выбирает инструмент,
-а `Runner` Agents SDK выполняет MCP-вызов и продолжает tool loop.
+Invoice Agent принимает текст, PDF и фотографии из Telegram, распознаёт инвойс
+через OpenAI Agents SDK и детерминированно создаёт черновик платежа в Revolut.
+Модель участвует только в распознавании и уточнении полей; draft tool вызывает
+application code напрямую после проверки результата анализатора.
 
 Мозг пилота — существующий Codex provider внутри GBrain. Invoice Agent использует
 стандартный `OpenAIProvider` Agents SDK против Responses-compatible GBrain
@@ -27,11 +27,19 @@ tracing и sensitive-data logging отключены.
 6. `analysis_complete` принимается только при наличии успешного
    `analyze_invoice` для текущей revision и полном совпадении final output с
    validated tool evidence.
+7. Отдельный MCP-клиент со scope `revolut_draft` вызывает только
+   `create_revolut_invoice_payment_draft`. Этот клиент и tool не передаются
+   модели.
+8. Успех принимается только для `schemaVersion: "1"`, `draft_created`, provider
+   `revolut`, точной текущей revision, непустого `draftId` и boolean
+   `idempotentReplay`.
+9. Недостающие поддерживаемые банковские поля снова проходят через
+   `analyze_invoice` с той же revision. Причина перевода принимается только как
+   точный код из вариантов, возвращённых Revolut.
 
-В этом этапе нет banking tools. Machine-ready `AnalysisCompleted` предназначен
-для автоматического перехода к provider-specific draft tool в следующей задаче.
-Дополнительного Telegram-подтверждения перед будущим созданием драфта не будет;
-отправка денег в scope Invoice Agent не входит.
+Invoice Agent создаёт только черновик. Отправка, подтверждение, планирование или
+одобрение платежа не входят в его capabilities. Дополнительного Telegram-
+подтверждения перед созданием черновика нет.
 
 ## GBrain model endpoint
 
@@ -60,18 +68,24 @@ export GBRAIN_MCP_CLIENT_SECRET='deployment secret'
 export INVOICE_MCP_CLIENT_ID='cirqle-invoice-agent'
 export INVOICE_MCP_CLIENT_SECRET='deployment secret'
 
+export REVOLUT_DRAFT_MCP_URL='https://gbrain.example/mcp'
+export REVOLUT_DRAFT_MCP_CLIENT_ID='cirqle-invoice-agent-revolut-draft'
+export REVOLUT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
+
 export ATTACHMENT_UPLOAD_URL='https://invoice.example/invoice-attachments'
 ```
 
-`GBRAIN_MCP_URL` и `INVOICE_MCP_URL` могут совпадать. Клиенты всё равно остаются
-логически раздельными и используют разные OAuth clients/tool filters. GBrain
-client запрашивает scope `read`, Invoice client — sibling scope
-`invoice_analysis`. MCP SDK выполняет OAuth discovery, `client_credentials`,
-token cache и обновление после `401`. Attachment ingress переиспользует bearer
-token и client identity Invoice MCP, отдельный attachment secret не нужен. Если
-secret хранится под другим именем, задайте reference, например
-`GBRAIN_MCP_CLIENT_SECRET_ENV=MY_GBRAIN_SECRET`; в модель попадает только каталог
-tools, но не credential.
+MCP URL могут совпадать. Три клиента остаются логически и credential-wise
+раздельными: GBrain client запрашивает scope `read`, Invoice client — sibling
+scope `invoice_analysis`, Revolut draft client — sibling scope
+`revolut_draft`. Для draft client зарегистрируйте отдельный confidential OAuth
+client; `read` и административные scopes не заменяют `revolut_draft`. MCP SDK
+выполняет OAuth discovery, `client_credentials`, token cache и обновление после
+`401`. Attachment ingress переиспользует bearer token и client identity Invoice
+MCP, отдельный attachment secret не нужен. Если secret хранится под другим
+именем, задайте reference, например
+`REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV=MY_REVOLUT_DRAFT_SECRET`. Значения секретов,
+банковские поля и raw tool payloads логировать запрещено.
 
 Attachment ingress принимает authenticated `POST` raw media body с MIME в
 `Content-Type` и revision в `X-Input-Revision-Id`. Multipart, filename, URL и
@@ -122,6 +136,31 @@ Startup завершится до polling, если обязательная mod
 configuration невалидна либо MCP endpoint/tool contract недоступен. Фактическая
 готовность GBrain model endpoint проверяется первым model request. Одновременно
 должен работать только один long-polling process с данным Telegram bot token.
+
+## Требуемая ревизия GBrain и развёртывание
+
+До merge draft tool в основную ветку GBrain разворачивайте revision
+`195f15ee3ef9d2b6543d16396d0e377748c0d002` из ветки
+`codex/add-revolut-invoice-payment-draft-tool`. Она содержит закрытый входной
+контракт `create_revolut_invoice_payment_draft`, sibling scope
+`revolut_draft`, provider read-back и идемпотентность по OAuth client ID и
+`inputRevisionId`. Более ранний GBrain не пройдёт startup preflight.
+
+Порядок controlled smoke в staging:
+
+1. Использовать отдельный Revolut sandbox/staging account и allowlisted Telegram
+   user.
+2. Отправить один тестовый инвойс с однозначными реквизитами и, если Revolut
+   запросит причину, ответить точным предложенным кодом.
+3. Убедиться, что Telegram вернул `Draft ID`, а в Revolut появился только
+   черновик: без отправки, approval и schedule.
+4. Повторить тот же tool input с тем же `inputRevisionId` только для проверки
+   `idempotentReplay: true`; новый черновик появиться не должен.
+
+Для rollback откатывается только Invoice Agent до версии без прямого draft
+вызова либо отключается его отдельный OAuth client. Уже созданные drafts и
+idempotency receipts в GBrain не удаляются. Revision с неизвестным исходом нельзя
+повторять до ручной проверки Revolut.
 
 Для Telegram-альбома Invoice Agent обрабатывает только первый полученный photo
 update и отправляет один итоговый ответ. Остальные фото той же media group

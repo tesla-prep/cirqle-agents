@@ -1,0 +1,214 @@
+import { z } from "zod";
+
+import type { InvoiceData, InvoiceField } from "./invoice-domain.js";
+
+const revolutDraftErrorCodes = [
+  "invalid_params",
+  "revolut_source_account_not_found",
+  "revolut_source_account_ambiguous",
+  "revolut_counterparty_ambiguous",
+  "revolut_payment_method_not_found",
+  "revolut_payment_method_ambiguous",
+  "revolut_counterparty_details_required",
+  "revolut_counterparty_creation_in_progress",
+  "revolut_counterparty_outcome_unknown",
+  "revolut_counterparty_verification_failed",
+  "revolut_transfer_reason_required",
+  "revolut_transfer_reason_invalid",
+  "idempotency_conflict",
+  "draft_creation_in_progress",
+  "revolut_draft_outcome_unknown",
+  "revolut_auth_unavailable",
+  "rate_limited",
+  "revolut_provider_error",
+  "revolut_draft_verification_failed",
+] as const;
+
+export const revolutDraftResultSchema = z
+  .object({
+    schemaVersion: z.literal("1"),
+    inputRevisionId: z.string().min(1).max(200),
+    status: z.literal("draft_created"),
+    provider: z.literal("revolut"),
+    draftId: z.string().trim().min(1),
+    idempotentReplay: z.boolean(),
+  })
+  .strict();
+
+export const revolutDraftErrorEnvelopeSchema = z
+  .object({
+    error: z.enum(revolutDraftErrorCodes),
+    message: z.string(),
+    details: z.record(z.string(), z.unknown()).optional(),
+  })
+  .passthrough();
+
+const transferReasonOptionSchema = z
+  .object({
+    code: z.string().trim().min(1).max(100),
+    description: z.string().trim().min(1).max(1_000),
+  })
+  .strict();
+
+const transferReasonOptionsSchema = z
+  .array(transferReasonOptionSchema)
+  .min(1)
+  .max(100)
+  .superRefine((options, context) => {
+    if (new Set(options.map((option) => option.code)).size !== options.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Transfer reason codes must be unique.",
+      });
+    }
+  });
+
+export type RevolutDraftResult = z.infer<typeof revolutDraftResultSchema>;
+export type RevolutDraftErrorCode = z.infer<
+  typeof revolutDraftErrorEnvelopeSchema
+>["error"];
+export type TransferReasonOption = z.infer<typeof transferReasonOptionSchema>;
+
+export class RevolutDraftToolError extends Error {
+  readonly code: RevolutDraftErrorCode;
+  readonly details: Readonly<Record<string, unknown>> | undefined;
+
+  constructor(
+    code: RevolutDraftErrorCode,
+    details?: Readonly<Record<string, unknown>>,
+  ) {
+    super(`Revolut draft tool failed: ${code}.`);
+    this.name = "RevolutDraftToolError";
+    this.code = code;
+    this.details = details;
+  }
+}
+
+const providerFieldToInvoiceField = {
+  bankCountry: "bankCountry",
+  bank_country: "bankCountry",
+  iban: "iban",
+  bic: "bicSwift",
+  bicSwift: "bicSwift",
+  bic_swift: "bicSwift",
+  accountNumber: "accountNumber",
+  account_no: "accountNumber",
+  account_number: "accountNumber",
+  routingCode: "routingCode",
+  sort_code: "routingCode",
+  routing_number: "routingCode",
+  routing_code: "routingCode",
+} as const satisfies Readonly<Record<string, InvoiceField>>;
+
+export interface BankingClarification {
+  fields: InvoiceField[];
+  questions: Array<{ field: InvoiceField; question: string }>;
+}
+
+function stringArray(value: unknown): string[] | undefined {
+  const parsed = z.array(z.string()).safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+function unique<T>(values: T[]): T[] {
+  return [...new Set(values)];
+}
+
+function bankingQuestion(
+  field: InvoiceField,
+  availableOptions: Readonly<Record<string, unknown>> | undefined,
+  providerNames: string[],
+): string {
+  const prompt: Record<InvoiceField, string> = {
+    supplierName: "Укажите название поставщика.",
+    supplierAddress: "Укажите адрес поставщика.",
+    supplierTaxId: "Укажите налоговый номер поставщика.",
+    supplierRegistrationId: "Укажите регистрационный номер поставщика.",
+    paymentRecipientName: "Укажите имя получателя платежа.",
+    invoiceNumber: "Укажите номер инвойса.",
+    invoiceDate: "Укажите дату инвойса.",
+    amount: "Укажите сумму платежа.",
+    currency: "Укажите валюту платежа.",
+    dueDate: "Укажите срок оплаты.",
+    paymentReference: "Укажите назначение или reference платежа.",
+    paymentPurpose: "Укажите цель платежа.",
+    iban: "Укажите IBAN получателя.",
+    bicSwift: "Укажите BIC/SWIFT банка получателя.",
+    accountNumber: "Укажите номер банковского счёта получателя.",
+    routingCode: "Укажите routing code банка получателя.",
+    bankName: "Укажите название банка получателя.",
+    bankCountry: "Укажите двухбуквенный ISO-код страны банка получателя.",
+  };
+  const options = unique(
+    providerNames.flatMap((name) => stringArray(availableOptions?.[name]) ?? []),
+  );
+
+  return options.length > 0
+    ? `${prompt[field]} Допустимые значения: ${options.join(", ")}.`
+    : prompt[field];
+}
+
+export function parseBankingClarification(
+  details: Readonly<Record<string, unknown>> | undefined,
+): BankingClarification | undefined {
+  if (!details) {
+    return undefined;
+  }
+
+  const missingFields = stringArray(details.missingFields) ?? [];
+  const invalidFields = stringArray(details.invalidFields) ?? [];
+  const requestedProviderFields = unique([...missingFields, ...invalidFields]);
+  if (requestedProviderFields.length === 0) {
+    return undefined;
+  }
+
+  const mapped = requestedProviderFields.map(
+    (field) => providerFieldToInvoiceField[field as keyof typeof providerFieldToInvoiceField],
+  );
+  if (mapped.some((field) => field === undefined)) {
+    return undefined;
+  }
+
+  const availableOptions = z
+    .record(z.string(), z.unknown())
+    .safeParse(details.availableOptions);
+  const fields = unique(mapped as InvoiceField[]);
+
+  return {
+    fields,
+    questions: fields.map((field) => ({
+      field,
+      question: bankingQuestion(
+        field,
+        availableOptions.success ? availableOptions.data : undefined,
+        requestedProviderFields.filter(
+          (providerField) =>
+            providerFieldToInvoiceField[
+              providerField as keyof typeof providerFieldToInvoiceField
+            ] === field,
+        ),
+      ),
+    })),
+  };
+}
+
+export function parseTransferReasonOptions(
+  details: Readonly<Record<string, unknown>> | undefined,
+): TransferReasonOption[] | undefined {
+  const parsed = transferReasonOptionsSchema.safeParse(details?.options);
+  return parsed.success ? parsed.data : undefined;
+}
+
+export function createRevolutDraftInput(options: {
+  inputRevisionId: string;
+  invoice: InvoiceData;
+  transferReasonCode?: string;
+}): Record<string, unknown> {
+  return {
+    inputRevisionId: options.inputRevisionId,
+    invoice: options.invoice,
+    ...(options.transferReasonCode
+      ? { transferReasonCode: options.transferReasonCode }
+      : {}),
+  };
+}

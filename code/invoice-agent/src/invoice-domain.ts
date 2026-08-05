@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-const INVOICE_FIELDS = [
+export const INVOICE_FIELDS = [
   "supplierName",
   "supplierAddress",
   "supplierTaxId",
@@ -18,6 +18,7 @@ const INVOICE_FIELDS = [
   "accountNumber",
   "routingCode",
   "bankName",
+  "bankCountry",
 ] as const;
 
 const supportedMediaTypeSchema = z.enum([
@@ -62,6 +63,7 @@ const invoiceDataSchema = z
     accountNumber: nullableInvoiceValueSchema,
     routingCode: nullableInvoiceValueSchema,
     bankName: nullableInvoiceValueSchema,
+    bankCountry: nullableInvoiceValueSchema,
   })
   .strict();
 
@@ -261,9 +263,8 @@ export const clarificationRecordSchema = z
   })
   .strict();
 
-type InvoiceField = z.infer<typeof invoiceFieldSchema>;
+export type InvoiceField = z.infer<typeof invoiceFieldSchema>;
 export type InvoiceData = z.infer<typeof invoiceDataSchema>;
-export type FieldAssessment = z.infer<typeof fieldAssessmentSchema>;
 export type AnalyzeInvoiceInput = z.infer<typeof analyzeInvoiceInputSchema>;
 export type AnalyzeInvoiceResult = z.infer<typeof analyzeInvoiceResultSchema>;
 export type ClarificationContext = z.infer<typeof clarificationContextSchema>;

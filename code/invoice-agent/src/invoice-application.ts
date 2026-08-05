@@ -9,7 +9,6 @@ import { ClarificationStore } from "./clarification-store.js";
 import type { InvoiceAgentConfiguration } from "./config.js";
 import {
   type AnalyzeInvoiceInput,
-  type FieldAssessment,
   type InvoiceData,
   type InvoiceSource,
 } from "./invoice-domain.js";
@@ -33,6 +32,11 @@ import {
   McpIntegrationError,
   type InvoiceMcpConnections,
 } from "./mcp-clients.js";
+import type { TransferReasonOption } from "./revolut-draft-domain.js";
+import {
+  RevolutDraftWorkflow,
+  type RevolutDraftWorkflowResult,
+} from "./revolut-draft-workflow.js";
 import { BoundedRunQueue, RunQueueError } from "./run-queue.js";
 import {
   downloadTelegramInvoiceMedia,
@@ -42,31 +46,46 @@ import {
 } from "./telegram-media.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
 
-interface AnalysisCompleted {
-  kind: "analysis_completed";
-  inputRevisionId: string;
-  invoice: InvoiceData;
-  evidence: {
-    analyzerCallId: string;
-    fields: FieldAssessment[];
-  };
-}
-
 export type InvoiceApplicationResult =
-  | AnalysisCompleted
+  | RevolutDraftWorkflowResult
   | { kind: "needs_clarification"; questions: string[] }
   | { kind: "not_invoice" }
   | { kind: "cancelled" }
+  | { kind: "draft_in_progress" }
   | { kind: "access_denied" }
   | { kind: "busy" }
   | { kind: "input_error"; code: "empty" | "size" | "type" }
   | { kind: "technical_error"; code: "auth" | "timeout" | "unavailable" };
 
 interface PreparedRun {
+  kind: "analysis";
   input: AnalyzeInvoiceInput;
   source: InvoiceSource;
   attachmentOwnership?: "run" | "clarification";
   localMedia?: LocalInvoiceMedia;
+}
+
+interface PreparedDraft {
+  kind: "draft";
+  inputRevisionId: string;
+  invoice: InvoiceData;
+  source: InvoiceSource;
+  transferReasonCode: string;
+}
+
+interface InvalidTransferReason {
+  kind: "invalid_transfer_reason";
+  options: TransferReasonOption[];
+}
+
+type PreparedAction = PreparedRun | PreparedDraft | InvalidTransferReason;
+
+function holdsConversationState(result: InvoiceApplicationResult): boolean {
+  return (
+    result.kind === "needs_clarification" ||
+    result.kind === "banking_clarification" ||
+    result.kind === "transfer_reason_required"
+  );
 }
 
 function remoteAttachment(
@@ -151,9 +170,11 @@ export class InvoiceRecognitionApplication {
   private readonly clarificationStore: ClarificationStore;
   private readonly runtime: InvoiceAgentRuntime;
   private readonly queue: BoundedRunQueue;
+  private readonly draftWorkflow: RevolutDraftWorkflow;
   private readonly agent;
   private readonly activeChats = new Set<number>();
   private readonly activeChatControllers = new Map<number, AbortController>();
+  private readonly chatsWithStartedDraft = new Set<number>();
 
   constructor(
     configuration: InvoiceAgentConfiguration,
@@ -169,6 +190,10 @@ export class InvoiceRecognitionApplication {
       async (attachmentId) => {
         await this.attachmentUploader.delete(attachmentId);
       },
+    );
+    this.draftWorkflow = new RevolutDraftWorkflow(
+      this.clarificationStore,
+      mcpConnections,
     );
     this.runtime = new InvoiceAgentRuntime(configuration);
     this.queue = new BoundedRunQueue(
@@ -197,6 +222,9 @@ export class InvoiceRecognitionApplication {
       message.content.kind === "text" &&
       message.content.text.trim() === "/cancel"
     ) {
+      if (this.chatsWithStartedDraft.has(message.chatId)) {
+        return { kind: "draft_in_progress" };
+      }
       this.activeChatControllers.get(message.chatId)?.abort();
       await this.clarificationStore.clear(message.chatId);
       return { kind: "cancelled" };
@@ -226,6 +254,7 @@ export class InvoiceRecognitionApplication {
     } catch (error) {
       return mapApplicationError(error);
     } finally {
+      this.chatsWithStartedDraft.delete(message.chatId);
       this.activeChatControllers.delete(message.chatId);
       this.activeChats.delete(message.chatId);
     }
@@ -244,7 +273,25 @@ export class InvoiceRecognitionApplication {
     message: TelegramInboundMessage,
     signal: AbortSignal,
   ): Promise<InvoiceApplicationResult> {
-    const prepared = await this.prepareRun(message, signal);
+    const prepared = await this.prepareAction(message, signal);
+    if (prepared.kind === "invalid_transfer_reason") {
+      return {
+        kind: "transfer_reason_required",
+        options: prepared.options,
+        invalidSelection: true,
+      };
+    }
+    if (prepared.kind === "draft") {
+      return await this.createDraft({
+        chatId: message.chatId,
+        inputRevisionId: prepared.inputRevisionId,
+        invoice: prepared.invoice,
+        source: prepared.source,
+        transferReasonCode: prepared.transferReasonCode,
+        signal,
+      });
+    }
+
     let attachmentTransferredToClarification = false;
 
     try {
@@ -263,7 +310,7 @@ export class InvoiceRecognitionApplication {
       );
       attachmentTransferredToClarification =
         prepared.attachmentOwnership === "run" &&
-        result.kind === "needs_clarification";
+        holdsConversationState(result);
       return result;
     } finally {
       if (prepared.localMedia) {
@@ -284,10 +331,10 @@ export class InvoiceRecognitionApplication {
     }
   }
 
-  private async prepareRun(
+  private async prepareAction(
     message: TelegramInboundMessage,
     signal: AbortSignal,
-  ): Promise<PreparedRun> {
+  ): Promise<PreparedAction> {
     if (message.content.kind === "text") {
       const isClarification = await this.clarificationStore.has(message.chatId);
       const text = boundedInvoiceText(
@@ -300,10 +347,17 @@ export class InvoiceRecognitionApplication {
         message.chatId,
         text,
       );
+      if (clarification?.kind === "draft") {
+        return clarification;
+      }
+      if (clarification?.kind === "invalid_transfer_reason") {
+        return clarification;
+      }
       const inputRevisionId =
         clarification?.inputRevisionId ?? createInputRevisionId();
       const source = clarification?.source ?? textInvoiceSource(text);
       return {
+        kind: "analysis",
         source,
         input: createAnalyzeInvoiceInput({
           inputRevisionId,
@@ -337,6 +391,7 @@ export class InvoiceRecognitionApplication {
       const input = createAnalyzeInvoiceInput({ inputRevisionId, source });
       await this.clarificationStore.clear(message.chatId);
       return {
+        kind: "analysis",
         localMedia,
         source,
         input,
@@ -383,44 +438,69 @@ export class InvoiceRecognitionApplication {
       };
     }
 
-    await this.clarificationStore.clear(chatId);
-    signal?.throwIfAborted();
     if (run.result.status === "not_invoice") {
+      await this.clarificationStore.clear(chatId);
       return { kind: "not_invoice" };
     }
 
-    return {
-      kind: "analysis_completed",
+    return await this.createDraft({
+      chatId,
       inputRevisionId: run.result.inputRevisionId,
       invoice: run.result.invoice,
-      evidence: {
-        analyzerCallId: run.analyzerCallId,
-        fields: run.result.fieldAssessments,
-      },
-    };
+      source,
+      ...(signal ? { signal } : {}),
+    });
   }
+
+  private async createDraft(options: {
+    chatId: number;
+    inputRevisionId: string;
+    invoice: InvoiceData;
+    source: InvoiceSource;
+    transferReasonCode?: string;
+    signal?: AbortSignal;
+  }): Promise<RevolutDraftWorkflowResult> {
+    this.chatsWithStartedDraft.add(options.chatId);
+    return await this.draftWorkflow.create(options);
+  }
+
 }
 
 export function invoiceResultToTelegramReply(
   result: InvoiceApplicationResult,
 ): string {
   switch (result.kind) {
-    case "analysis_completed":
-      return [
-        "Инвойс распознан и готов к созданию банковского драфта.",
-        `Поставщик: ${result.invoice.supplierName ?? "не указан"}`,
-        `Сумма: ${result.invoice.amount ?? "не указана"} ${result.invoice.currency ?? ""}`.trim(),
-        `Назначение: ${result.invoice.paymentReference ?? "не указано"}`,
-        ...(result.invoice.dueDate
-          ? [`Срок оплаты: ${result.invoice.dueDate}`]
-          : []),
-      ].join("\n");
+    case "draft_created":
+      return result.idempotentReplay
+        ? `Черновик платежа уже был создан в Revolut.\nDraft ID: ${result.draftId}`
+        : `Черновик платежа успешно создан в Revolut.\nDraft ID: ${result.draftId}`;
     case "needs_clarification":
       return `Нужно уточнить данные:\n${result.questions.map((question) => `• ${question}`).join("\n")}`;
+    case "banking_clarification":
+      return `Для создания черновика нужны банковские данные:\n${result.questions.map((question) => `• ${question}`).join("\n")}`;
+    case "transfer_reason_required":
+      return [
+        result.invalidSelection
+          ? "Выберите точный код причины перевода из списка:"
+          : "Revolut требует указать причину перевода. Ответьте точным кодом:",
+        ...result.options.map(
+          (option) => `• ${option.code} — ${option.description}`,
+        ),
+      ].join("\n");
+    case "operator_required":
+      return result.reason === "unknown_outcome"
+        ? "Результат создания черновика неизвестен. Не повторяйте операцию: оператор должен проверить Revolut."
+        : result.reason === "auth"
+          ? "Не удалось авторизовать создание черновика. Обратитесь к оператору."
+          : result.reason === "unsupported_data"
+            ? "Revolut запросил данные, которые нельзя безопасно уточнить в этом диалоге. Обратитесь к оператору."
+            : "Черновик не создан: требуется проверка оператором.";
     case "not_invoice":
       return "Не удалось определить инвойс в этом сообщении.";
     case "cancelled":
       return "Обработка инвойса отменена.";
+    case "draft_in_progress":
+      return "Создание черновика уже выполняется. Дождитесь результата.";
     case "access_denied":
       return "Доступ к Invoice Agent не разрешён.";
     case "busy":
