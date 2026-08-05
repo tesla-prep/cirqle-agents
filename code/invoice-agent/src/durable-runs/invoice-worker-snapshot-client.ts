@@ -186,7 +186,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
       status: "needs_clarification",
       ...saved,
       resumeAfterClarification:
-        options.kind === "banking" ? "analysis" : "approval",
+        options.kind === "banking" ? "analysis" : "draft",
     };
   }
 

@@ -80,6 +80,18 @@ async function persistSnapshotOutcome<T>(
   }
 }
 
+async function persistSideEffectOutcome<T>(
+  operation: () => Promise<T>,
+  failureMessage: string,
+  errorType: "draft_unknown_outcome" | "delivery_ambiguous",
+): Promise<T> {
+  try {
+    return await operation();
+  } catch {
+    throw ApplicationFailure.nonRetryable(failureMessage, errorType);
+  }
+}
+
 function operatorReason(
   errorCode: RevolutDraftErrorCode,
 ): DraftOperatorReason {
@@ -182,7 +194,7 @@ export function createInvoiceActivities(
             ? { transferReasonCode: draftInput.transferReasonCode }
             : {}),
         });
-        return await persistSnapshotOutcome(
+        return await persistSideEffectOutcome(
           async () => await dependencies.snapshot.saveDraftCreated({
             runId: input.runId,
             snapshotId: input.snapshotId,
@@ -190,6 +202,7 @@ export function createInvoiceActivities(
             result,
           }),
           "Draft result could not be recorded.",
+          "draft_unknown_outcome",
         );
       } catch (error) {
         if (error instanceof ApplicationFailure) {
@@ -202,7 +215,7 @@ export function createInvoiceActivities(
           if (error.code === "revolut_counterparty_details_required") {
             const clarification = parseBankingClarification(error.details);
             if (clarification) {
-              return await persistSnapshotOutcome(
+              return await persistSideEffectOutcome(
                 async () => await dependencies.snapshot.saveDraftClarification({
                   runId: input.runId,
                   snapshotId: input.snapshotId,
@@ -212,13 +225,14 @@ export function createInvoiceActivities(
                   questions: clarification.questions,
                 }),
                 "Draft clarification could not be recorded.",
+                "draft_unknown_outcome",
               );
             }
           }
           if (error.code === "revolut_transfer_reason_required") {
             const options = parseTransferReasonOptions(error.details);
             if (options) {
-              return await persistSnapshotOutcome(
+              return await persistSideEffectOutcome(
                 async () => await dependencies.snapshot.saveDraftClarification({
                   runId: input.runId,
                   snapshotId: input.snapshotId,
@@ -227,10 +241,11 @@ export function createInvoiceActivities(
                   transferReasonOptions: options,
                 }),
                 "Draft clarification could not be recorded.",
+                "draft_unknown_outcome",
               );
             }
           }
-          return await persistSnapshotOutcome(
+          return await persistSideEffectOutcome(
             async () => await dependencies.snapshot.saveDraftOperatorRequired({
               runId: input.runId,
               snapshotId: input.snapshotId,
@@ -238,10 +253,11 @@ export function createInvoiceActivities(
               reason: operatorReason(error.code),
             }),
             "Draft operator outcome could not be recorded.",
+            "draft_unknown_outcome",
           );
         }
         if (error instanceof McpIntegrationError) {
-          return await persistSnapshotOutcome(
+          return await persistSideEffectOutcome(
             async () => await dependencies.snapshot.saveDraftOperatorRequired({
               runId: input.runId,
               snapshotId: input.snapshotId,
@@ -254,9 +270,10 @@ export function createInvoiceActivities(
                     : "unknown_outcome",
             }),
             "Draft operator outcome could not be recorded.",
+            "draft_unknown_outcome",
           );
         }
-        return await persistSnapshotOutcome(
+        return await persistSideEffectOutcome(
           async () => await dependencies.snapshot.saveDraftOperatorRequired({
             runId: input.runId,
             snapshotId: input.snapshotId,
@@ -264,6 +281,7 @@ export function createInvoiceActivities(
             reason: "unknown_outcome",
           }),
           "Draft operator outcome could not be recorded.",
+          "draft_unknown_outcome",
         );
       }
     },
@@ -299,25 +317,24 @@ export function createInvoiceActivities(
         );
         return { status: "delivered" };
       } catch (error) {
-        if (error instanceof ApplicationFailure) {
-          throw error;
-        }
         if (error instanceof GrammyError) {
-          await persistSnapshotOutcome(
+          await persistSideEffectOutcome(
             async () => await dependencies.snapshot.markDeliveryRejected({
               ...input,
               reservationToken: reservation.reservationToken,
             }),
             "Rejected delivery could not be recorded.",
+            "delivery_ambiguous",
           );
           return { status: "operator_required" };
         }
-        await persistSnapshotOutcome(
+        await persistSideEffectOutcome(
           async () => await dependencies.snapshot.markDeliveryAmbiguous({
             ...input,
             reservationToken: reservation.reservationToken,
           }),
           "Ambiguous delivery could not be recorded.",
+          "delivery_ambiguous",
         );
         return { status: "operator_required" };
       }

@@ -108,6 +108,7 @@ const { createRevolutDraft } = proxyActivities<
     nonRetryableErrorTypes: [
       "approval_invalid",
       "draft_contract",
+      "draft_unknown_outcome",
       "snapshot_auth",
       "snapshot_contract",
     ],
@@ -125,6 +126,7 @@ const { deliverInvoiceMessage } = proxyActivities<
     maximumInterval: "10 seconds",
     nonRetryableErrorTypes: [
       "delivery_contract",
+      "delivery_ambiguous",
       "snapshot_auth",
     ],
   },
@@ -139,7 +141,8 @@ export async function invoiceWorkflow(
   let pendingClarification: InvoiceClarificationSignal | undefined;
   let pendingApproval: InvoiceApprovalSignal | undefined;
   let cancellationRequested = false;
-  let resumeAfterClarification: "analysis" | "approval" = "analysis";
+  let resumeAfterClarification: "analysis" | "draft" = "analysis";
+  let draftApprovalId: InvoiceApprovalSignal["approvalId"] | undefined;
   const processedCommandIds = new Set<CommandId>();
 
   const currentStatus = (): InvoiceWorkflowStatus => ({
@@ -239,6 +242,37 @@ export async function invoiceWorkflow(
     return currentStatus();
   };
 
+  const attemptDraft = async (
+    approvalId: InvoiceApprovalSignal["approvalId"],
+  ): Promise<InvoiceWorkflowStatus | undefined> => {
+    await moveTo("creating_draft");
+    const draft = await createRevolutDraft({
+      ...revision(),
+      approvalId,
+    });
+    if (draft.status === "draft_created") {
+      return await finish("completed", draft.deliveryId);
+    }
+    if (draft.status === "operator_required") {
+      if (draft.deliveryId && !(await deliver(draft.deliveryId))) {
+        return currentStatus();
+      }
+      return await moveToOperatorRequired();
+    }
+
+    snapshotId = draft.snapshotId;
+    inputRevisionId = draft.inputRevisionId;
+    resumeAfterClarification = draft.resumeAfterClarification;
+    draftApprovalId = draft.resumeAfterClarification === "draft"
+      ? approvalId
+      : undefined;
+    await moveTo("awaiting_clarification");
+    if (!(await deliver(draft.deliveryId))) {
+      return currentStatus();
+    }
+    return undefined;
+  };
+
   try {
     await moveTo("analyzing");
 
@@ -295,10 +329,14 @@ export async function invoiceWorkflow(
           continue;
         }
 
-        const review = await stateActivities.prepareInvoiceReview(revision());
-        await moveTo("awaiting_approval");
-        if (!(await deliver(review.deliveryId))) {
-          return currentStatus();
+        const approvalId = draftApprovalId;
+        draftApprovalId = undefined;
+        if (!approvalId) {
+          throw new Error("Draft clarification has no approval reference.");
+        }
+        const draftStatus = await attemptDraft(approvalId);
+        if (draftStatus) {
+          return draftStatus;
         }
         continue;
       }
@@ -331,27 +369,9 @@ export async function invoiceWorkflow(
           continue;
         }
 
-        await moveTo("creating_draft");
-        const draft = await createRevolutDraft({
-          ...revision(),
-          approvalId: approval.approvalId,
-        });
-        if (draft.status === "draft_created") {
-          return await finish("completed", draft.deliveryId);
-        }
-        if (draft.status === "operator_required") {
-          if (draft.deliveryId && !(await deliver(draft.deliveryId))) {
-            return currentStatus();
-          }
-          return await moveToOperatorRequired();
-        }
-
-        snapshotId = draft.snapshotId;
-        inputRevisionId = draft.inputRevisionId;
-        resumeAfterClarification = draft.resumeAfterClarification;
-        await moveTo("awaiting_clarification");
-        if (!(await deliver(draft.deliveryId))) {
-          return currentStatus();
+        const draftStatus = await attemptDraft(approval.approvalId);
+        if (draftStatus) {
+          return draftStatus;
         }
         continue;
       }

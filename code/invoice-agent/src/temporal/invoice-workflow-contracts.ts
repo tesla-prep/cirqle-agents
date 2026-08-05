@@ -108,7 +108,7 @@ export type RevolutDraftActivityResult =
       snapshotId: SnapshotId;
       inputRevisionId: InputRevisionId;
       deliveryId: DeliveryId;
-      resumeAfterClarification: "analysis" | "approval";
+      resumeAfterClarification: "analysis" | "draft";
     }
   | {
       status: "operator_required";

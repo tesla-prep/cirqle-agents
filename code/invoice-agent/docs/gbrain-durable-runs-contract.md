@@ -55,6 +55,11 @@ OAuth clients с этими scopes принадлежат только Worker и
 `snapshotId`, `inputRevisionId` либо `busy`, если уже открыт другой invoice
 run. Approval дополнительно возвращает `approvalId`, неизменно связанный с
 `runId`, текущими `snapshotId` и `inputRevisionId`, actor и `commandId`.
+Если после одобренной попытки Revolut пользователь выбирает обязательный
+`transferReasonCode`, новый `draft_input` хранит ссылки на одобренную
+родительскую ревизию и наследует её approval. Повторная команда `/approve` для
+этого технического уточнения не нужна. Banking-уточнение меняет данные инвойса,
+поэтому проходит повторный анализ и требует нового approval.
 
 ## Worker API
 
@@ -65,7 +70,7 @@ run. Approval дополнительно возвращает `approvalId`, не
 | `POST` | `/v1/durable-runs/{runId}/invoice/analysis-input:load` | Загрузить полный `analyze_invoice` input для точной ревизии. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/analysis-results` | Сохранить полный анализ и подготовить стабильную delivery receipt. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/review:prepare` | Подготовить review после draft-specific уточнения. |
-| `POST` | `/v1/durable-runs/{runId}/invoice/approvals:validate` | Проверить actor и точное совпадение immutable revision. |
+| `POST` | `/v1/durable-runs/{runId}/invoice/approvals:validate` | Проверить actor и совпадение одобренной ревизии либо её авторизованного `draft_input`-потомка. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/draft-input:load` | Повторно проверить approval и вернуть Worker полный draft input. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/draft-receipts` | Связать run с канонической provider receipt и подготовить delivery; ключ — `inputRevisionId`. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/draft-clarifications` | Создать новую immutable revision для banking или transfer reason. |

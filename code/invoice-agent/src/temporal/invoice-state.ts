@@ -17,7 +17,7 @@ const allowedTransitions: Readonly<
   ]),
   awaiting_clarification: new Set([
     "analyzing",
-    "awaiting_approval",
+    "creating_draft",
     "cancelled",
     "operator_required",
     "failed",
