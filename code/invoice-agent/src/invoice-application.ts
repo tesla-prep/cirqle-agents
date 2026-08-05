@@ -387,7 +387,13 @@ export class InvoiceRecognitionApplication {
         inputRevisionId,
         signal,
       });
-      const source = attachmentInvoiceSource(attachment);
+      const supplementalText = message.content.caption?.trim()
+        ? boundedInvoiceText(
+            message.content.caption,
+            this.configuration.limits.maxTextCharacters,
+          )
+        : undefined;
+      const source = attachmentInvoiceSource(attachment, supplementalText);
       const input = createAnalyzeInvoiceInput({ inputRevisionId, source });
       await this.clarificationStore.clear(message.chatId);
       return {

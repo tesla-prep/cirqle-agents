@@ -141,6 +141,7 @@ function requireAnalyzeInvoiceContract(
     properties.text === undefined ||
     properties.attachmentId === undefined ||
     properties.mediaType === undefined ||
+    properties.supplementalText === undefined ||
     properties.clarificationContext === undefined ||
     !required.has("inputRevisionId")
   ) {
