@@ -20,8 +20,10 @@ tracing и sensitive-data logging отключены.
 3. Текст передаётся inline в bounded-виде. PDF/JPEG/PNG/WEBP сначала скачивается
    во временный каталог `0700`, проверяется и загружается в attachment ingress.
 4. Модель получает только flat v1 input: `inputRevisionId` и ровно один из
-   bounded `text` либо opaque `attachmentId` с `mediaType`. Telegram caption,
-   file URL, bot token, local path, Base64 и document bytes модели не передаются.
+   bounded `text` либо opaque `attachmentId` с `mediaType`. Bounded Telegram
+   caption передаётся рядом с attachment как untrusted `supplementalText` и
+   сохраняется между уточнениями. File URL, bot token, local path, Base64 и
+   document bytes модели не передаются.
 5. Модель видит только `gbrain` tools `query`, `search`, `get_page` и Invoice tool
    `analyze_invoice`. Agents SDK публикует их с server prefix.
 6. `analysis_complete` принимается только при наличии успешного

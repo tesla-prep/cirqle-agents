@@ -28,7 +28,13 @@ function invoice(overrides = {}) {
 
 test("keeps accepted answers across sequential clarification questions", async () => {
   const store = new ClarificationStore(60_000, async () => undefined);
-  const source = { type: "text", text: "invoice" };
+  const source = {
+    type: "attachment",
+    attachmentId: "a".repeat(64),
+    mediaType: "application/pdf",
+    expiresAt: "2026-08-05T20:00:00.000Z",
+    supplementalText: "Account Number: 123456",
+  };
 
   await store.set({
     chatId: 1,
@@ -83,6 +89,10 @@ test("keeps accepted answers across sequential clarification questions", async (
   );
   assert.equal(continuation.context.partialInvoice.currency, null);
   assert.equal(continuation.context.partialInvoice.paymentReference, null);
+  assert.equal(
+    continuation.source.supplementalText,
+    "Account Number: 123456",
+  );
 
   await store.clear(1);
 });

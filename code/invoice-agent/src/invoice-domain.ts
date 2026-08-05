@@ -166,12 +166,22 @@ export const analyzeInvoiceInputSchema = z
       .optional(),
     attachmentId: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
     mediaType: supportedMediaTypeSchema.nullable().optional(),
+    supplementalText: z
+      .string()
+      .min(1)
+      .max(20_000)
+      .refine((value) => value.trim().length > 0)
+      .nullable()
+      .optional(),
     clarificationContext: clarificationContextSchema.nullable().optional(),
   })
   .strict()
   .superRefine((value, context) => {
     const hasText = typeof value.text === "string" && value.text.length > 0;
     const hasAttachment = typeof value.attachmentId === "string";
+    const hasSupplementalText =
+      typeof value.supplementalText === "string" &&
+      value.supplementalText.length > 0;
 
     if (hasText === hasAttachment) {
       context.addIssue({
@@ -191,6 +201,13 @@ export const analyzeInvoiceInputSchema = z
         code: "custom",
         path: ["mediaType"],
         message: "mediaType is only valid with attachmentId",
+      });
+    }
+    if (hasSupplementalText && !hasAttachment) {
+      context.addIssue({
+        code: "custom",
+        path: ["supplementalText"],
+        message: "supplementalText is only valid with attachmentId",
       });
     }
   });
@@ -247,6 +264,7 @@ const invoiceSourceSchema = z.discriminatedUnion("type", [
       attachmentId: z.string().regex(/^[a-f0-9]{64}$/),
       mediaType: supportedMediaTypeSchema,
       expiresAt: z.string().datetime({ offset: true }),
+      supplementalText: z.string().min(1).max(20_000).optional(),
     })
     .strict(),
 ]);

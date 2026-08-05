@@ -55,12 +55,14 @@ export function textInvoiceSource(text: string): InvoiceSource {
 
 export function attachmentInvoiceSource(
   attachment: RemoteInvoiceAttachment,
+  supplementalText?: string,
 ): InvoiceSource {
   return {
     type: "attachment",
     attachmentId: attachment.attachmentId,
     mediaType: attachment.mediaType,
     expiresAt: attachment.expiresAt.toISOString(),
+    ...(supplementalText ? { supplementalText } : {}),
   };
 }
 
@@ -75,6 +77,9 @@ export function createAnalyzeInvoiceInput(options: {
       : {
           attachmentId: options.source.attachmentId,
           mediaType: options.source.mediaType,
+          ...(options.source.supplementalText
+            ? { supplementalText: options.source.supplementalText }
+            : {}),
         };
 
   return analyzeInvoiceInputSchema.parse({
