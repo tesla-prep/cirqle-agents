@@ -51,6 +51,7 @@ export type InvoiceApplicationResult =
   | { kind: "needs_clarification"; questions: string[] }
   | { kind: "not_invoice" }
   | { kind: "cancelled" }
+  | { kind: "draft_in_progress" }
   | { kind: "access_denied" }
   | { kind: "busy" }
   | { kind: "input_error"; code: "empty" | "size" | "type" }
@@ -173,6 +174,7 @@ export class InvoiceRecognitionApplication {
   private readonly agent;
   private readonly activeChats = new Set<number>();
   private readonly activeChatControllers = new Map<number, AbortController>();
+  private readonly chatsWithStartedDraft = new Set<number>();
 
   constructor(
     configuration: InvoiceAgentConfiguration,
@@ -220,6 +222,9 @@ export class InvoiceRecognitionApplication {
       message.content.kind === "text" &&
       message.content.text.trim() === "/cancel"
     ) {
+      if (this.chatsWithStartedDraft.has(message.chatId)) {
+        return { kind: "draft_in_progress" };
+      }
       this.activeChatControllers.get(message.chatId)?.abort();
       await this.clarificationStore.clear(message.chatId);
       return { kind: "cancelled" };
@@ -249,6 +254,7 @@ export class InvoiceRecognitionApplication {
     } catch (error) {
       return mapApplicationError(error);
     } finally {
+      this.chatsWithStartedDraft.delete(message.chatId);
       this.activeChatControllers.delete(message.chatId);
       this.activeChats.delete(message.chatId);
     }
@@ -276,7 +282,7 @@ export class InvoiceRecognitionApplication {
       };
     }
     if (prepared.kind === "draft") {
-      return await this.draftWorkflow.create({
+      return await this.createDraft({
         chatId: message.chatId,
         inputRevisionId: prepared.inputRevisionId,
         invoice: prepared.invoice,
@@ -437,13 +443,25 @@ export class InvoiceRecognitionApplication {
       return { kind: "not_invoice" };
     }
 
-    return await this.draftWorkflow.create({
+    return await this.createDraft({
       chatId,
       inputRevisionId: run.result.inputRevisionId,
       invoice: run.result.invoice,
       source,
       ...(signal ? { signal } : {}),
     });
+  }
+
+  private async createDraft(options: {
+    chatId: number;
+    inputRevisionId: string;
+    invoice: InvoiceData;
+    source: InvoiceSource;
+    transferReasonCode?: string;
+    signal?: AbortSignal;
+  }): Promise<RevolutDraftWorkflowResult> {
+    this.chatsWithStartedDraft.add(options.chatId);
+    return await this.draftWorkflow.create(options);
   }
 
 }
@@ -481,6 +499,8 @@ export function invoiceResultToTelegramReply(
       return "Не удалось определить инвойс в этом сообщении.";
     case "cancelled":
       return "Обработка инвойса отменена.";
+    case "draft_in_progress":
+      return "Создание черновика уже выполняется. Дождитесь результата.";
     case "access_denied":
       return "Доступ к Invoice Agent не разрешён.";
     case "busy":
