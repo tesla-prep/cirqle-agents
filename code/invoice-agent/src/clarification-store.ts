@@ -172,6 +172,7 @@ export class ClarificationStore {
     chatId: number;
     result: NeedsClarificationResult;
     source: InvoiceSource;
+    retainPreviousAnswers?: boolean;
     now?: number;
   }): Promise<void> {
     const now = options.now ?? Date.now();
@@ -181,7 +182,10 @@ export class ClarificationStore {
         : undefined;
     const previous = this.records.get(options.chatId);
     const answersByField = new Map<InvoiceField, ClarificationAnswer>();
-    if (previous?.kind === "analysis") {
+    if (
+      options.retainPreviousAnswers !== false &&
+      previous?.kind === "analysis"
+    ) {
       for (const answer of previous.answers) {
         if (
           !options.result.missingFields.includes(answer.field) &&
@@ -227,6 +231,7 @@ export class ClarificationStore {
     await this.set({
       chatId: options.chatId,
       source: options.source,
+      retainPreviousAnswers: false,
       ...(options.now === undefined ? {} : { now: options.now }),
       result: {
         schemaVersion: "1",
