@@ -16,7 +16,7 @@ const supportedMediaTypes = [
   "image/webp",
 ] as const;
 
-export type SupportedMediaType = (typeof supportedMediaTypes)[number];
+type SupportedMediaType = (typeof supportedMediaTypes)[number];
 
 export interface LocalInvoiceMedia {
   directory: string;

@@ -8,7 +8,7 @@ import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { z } from "zod";
 
-import type { InvoiceAgentConfiguration } from "./config.js";
+import type { InvoiceWorkerConfiguration } from "./config.js";
 import {
   INVOICE_FIELDS,
   analyzeInvoiceResultSchema,
@@ -252,7 +252,7 @@ export class InvoiceMcpConnections {
   private readonly invoiceAuthProvider: ClientCredentialsProvider;
   private readonly invoiceMcpUrl: string;
 
-  constructor(configuration: InvoiceAgentConfiguration) {
+  constructor(configuration: InvoiceWorkerConfiguration) {
     this.timeoutMs = configuration.limits.mcpTimeoutMs;
     this.invoiceMcpUrl = configuration.invoiceMcpUrl;
     this.gbrain = createMcpServer({

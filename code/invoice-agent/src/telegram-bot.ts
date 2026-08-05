@@ -27,9 +27,6 @@ interface TelegramErrorLog {
     | "telegram_stop_failed";
   errorName: string;
   causeName?: string;
-  updateId?: number;
-  chatId?: number;
-  messageId?: number;
 }
 
 export interface TelegramIngressLogger {
@@ -56,20 +53,12 @@ interface CreateInvoiceTelegramBotOptions {
 }
 
 class TelegramInboundProcessingError extends Error {
-  readonly trace: Required<
-    Pick<TelegramErrorLog, "updateId" | "chatId" | "messageId">
-  >;
-
   constructor(message: TelegramInboundMessage, cause: unknown) {
     super("The downstream Telegram message callback rejected the input.", {
       cause,
     });
     this.name = "TelegramInboundProcessingError";
-    this.trace = {
-      updateId: message.updateId,
-      chatId: message.chatId,
-      messageId: message.messageId,
-    };
+    void message;
   }
 }
 
@@ -136,12 +125,9 @@ export function registerTelegramBotErrorBoundary(
         errorType: "downstream_callback_rejected",
         errorName: getSafeErrorName(error),
         causeName: getSafeErrorName(error.cause),
-        ...error.trace,
       });
       return;
     }
-
-    const message = botError.ctx.message;
 
     logger.error("telegram_bot_update_failed", {
       errorType:
@@ -151,8 +137,6 @@ export function registerTelegramBotErrorBoundary(
             ? "telegram_network_error"
             : "telegram_update_failed",
       errorName: getSafeErrorName(error),
-      updateId: botError.ctx.update.update_id,
-      ...(message ? { chatId: message.chat.id, messageId: message.message_id } : {}),
     });
   });
 }

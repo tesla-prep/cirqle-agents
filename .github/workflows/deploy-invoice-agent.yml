@@ -32,13 +32,18 @@ jobs:
       GBRAIN_MODEL_BASE_URL: ${{ vars.GBRAIN_MODEL_BASE_URL }}
       GBRAIN_MODEL_NAME: ${{ vars.GBRAIN_MODEL_NAME }}
       GBRAIN_MODEL_CLIENT_ID: ${{ vars.GBRAIN_MODEL_CLIENT_ID }}
+      GBRAIN_SNAPSHOT_URL: ${{ vars.GBRAIN_SNAPSHOT_URL }}
+      GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID: ${{ vars.GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID }}
+      GBRAIN_SNAPSHOT_WORKER_CLIENT_ID: ${{ vars.GBRAIN_SNAPSHOT_WORKER_CLIENT_ID }}
       GBRAIN_MCP_URL: ${{ vars.GBRAIN_MCP_URL }}
       INVOICE_MCP_URL: ${{ vars.INVOICE_MCP_URL }}
       GBRAIN_MCP_CLIENT_ID: ${{ vars.GBRAIN_MCP_CLIENT_ID }}
       INVOICE_MCP_CLIENT_ID: ${{ vars.INVOICE_MCP_CLIENT_ID }}
       REVOLUT_DRAFT_MCP_URL: ${{ vars.REVOLUT_DRAFT_MCP_URL }}
       REVOLUT_DRAFT_MCP_CLIENT_ID: ${{ vars.REVOLUT_DRAFT_MCP_CLIENT_ID }}
-      ATTACHMENT_UPLOAD_URL: ${{ vars.ATTACHMENT_UPLOAD_URL }}
+      TEMPORAL_ADDRESS: ${{ vars.TEMPORAL_ADDRESS }}
+      TEMPORAL_NAMESPACE: ${{ vars.TEMPORAL_NAMESPACE }}
+      TEMPORAL_INVOICE_TASK_QUEUE: ${{ vars.TEMPORAL_INVOICE_TASK_QUEUE }}
 
     steps:
       - name: Checkout
@@ -63,7 +68,8 @@ jobs:
             package-lock.json \
             code/invoice-agent/package.json \
             code/invoice-agent/dist \
-            deploy/invoice-agent/cirqle-invoice-agent.service
+            deploy/invoice-agent/cirqle-invoice-agent.service \
+            deploy/invoice-agent/cirqle-invoice-worker.service
 
       - name: Configure SSH
         env:
@@ -129,9 +135,12 @@ jobs:
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.TELEGRAM_ALLOWED_USER_IDS }}
+          GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET: ${{ secrets.GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET }}
+          GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET: ${{ secrets.GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET }}
           GBRAIN_MCP_CLIENT_SECRET: ${{ secrets.GBRAIN_MCP_CLIENT_SECRET }}
           INVOICE_MCP_CLIENT_SECRET: ${{ secrets.INVOICE_MCP_CLIENT_SECRET }}
           REVOLUT_DRAFT_MCP_CLIENT_SECRET: ${{ secrets.REVOLUT_DRAFT_MCP_CLIENT_SECRET }}
+          TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
         run: |
           test -n "$TELEGRAM_BOT_TOKEN"
           printf '%s' "$TELEGRAM_BOT_TOKEN" | grep -Eq '^[0-9]+:[A-Za-z0-9_-]+$'
@@ -139,15 +148,23 @@ jobs:
           printf '%s' "$GBRAIN_MODEL_BASE_URL" | grep -Eq '^https://[^[:space:]]+$'
           printf '%s' "$GBRAIN_MODEL_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'
           printf '%s' "$GBRAIN_MODEL_AUTH_TOKEN" | grep -Eq '^[^[:space:]]+$'
+          printf '%s' "$GBRAIN_SNAPSHOT_URL" | grep -Eq '^https://[^[:space:]]+$'
           printf '%s' "$GBRAIN_MCP_URL" | grep -Eq '^https://[^[:space:]]+$'
           printf '%s' "$INVOICE_MCP_URL" | grep -Eq '^https://[^[:space:]]+$'
           printf '%s' "$REVOLUT_DRAFT_MCP_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$ATTACHMENT_UPLOAD_URL" | grep -Eq '^https://[^[:space:]]+$'
+          printf '%s' "$TEMPORAL_ADDRESS" | grep -Eq '^[A-Za-z0-9.-]+:[0-9]+$'
+          printf '%s' "$TEMPORAL_NAMESPACE" | grep -Eq '^[A-Za-z0-9._-]+$'
+          printf '%s' "$TEMPORAL_INVOICE_TASK_QUEUE" | grep -Eq '^[A-Za-z0-9._-]+$'
+          printf '%s' "$TEMPORAL_API_KEY" | grep -Eq '^[^[:space:]]+$'
+          printf '%s' "$GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
+          printf '%s' "$GBRAIN_SNAPSHOT_WORKER_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
           printf '%s' "$GBRAIN_MCP_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
           printf '%s' "$INVOICE_MCP_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
           printf '%s' "$REVOLUT_DRAFT_MCP_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
 
           for secret_value in \
+            "$GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET" \
+            "$GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET" \
             "$GBRAIN_MCP_CLIENT_SECRET" \
             "$INVOICE_MCP_CLIENT_SECRET" \
             "$REVOLUT_DRAFT_MCP_CLIENT_SECRET"; do
@@ -155,9 +172,11 @@ jobs:
           done
 
           local_archive="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
-          runtime_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.env"
+          ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
+          worker_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
           remote_archive="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
-          remote_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.env"
+          remote_ingress_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
+          remote_worker_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
           release_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
@@ -172,6 +191,19 @@ jobs:
           {
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
             printf 'TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
+            printf 'GBRAIN_SNAPSHOT_URL=%s\n' "$GBRAIN_SNAPSHOT_URL"
+            printf 'GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID=%s\n' "$GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID"
+            printf 'GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET=%s\n' "$GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET"
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_INVOICE_TASK_QUEUE=%s\n' "$TEMPORAL_INVOICE_TASK_QUEUE"
+          } > "$ingress_env"
+          {
+            printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
+            printf 'GBRAIN_SNAPSHOT_URL=%s\n' "$GBRAIN_SNAPSHOT_URL"
+            printf 'GBRAIN_SNAPSHOT_WORKER_CLIENT_ID=%s\n' "$GBRAIN_SNAPSHOT_WORKER_CLIENT_ID"
+            printf 'GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET=%s\n' "$GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET"
             printf 'GBRAIN_MODEL_BASE_URL=%s\n' "$GBRAIN_MODEL_BASE_URL"
             printf 'GBRAIN_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
             printf 'GBRAIN_MODEL_AUTH_TOKEN=%s\n' "$GBRAIN_MODEL_AUTH_TOKEN"
@@ -184,27 +216,36 @@ jobs:
             printf 'REVOLUT_DRAFT_MCP_URL=%s\n' "$REVOLUT_DRAFT_MCP_URL"
             printf 'REVOLUT_DRAFT_MCP_CLIENT_ID=%s\n' "$REVOLUT_DRAFT_MCP_CLIENT_ID"
             printf 'REVOLUT_DRAFT_MCP_CLIENT_SECRET=%s\n' "$REVOLUT_DRAFT_MCP_CLIENT_SECRET"
-            printf 'ATTACHMENT_UPLOAD_URL=%s\n' "$ATTACHMENT_UPLOAD_URL"
-          } > "$runtime_env"
-          chmod 600 "$runtime_env"
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_INVOICE_TASK_QUEUE=%s\n' "$TEMPORAL_INVOICE_TASK_QUEUE"
+            printf 'INVOICE_WORKER_HEALTH_FILE=/run/cirqle-invoice-worker/healthy\n'
+          } > "$worker_env"
+          chmod 600 "$ingress_env" "$worker_env"
 
           scp "${ssh_options[@]}" -P "$SSH_PORT" \
             "$local_archive" \
             "$SSH_USER@$SSH_HOST:$remote_archive"
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "umask 077; dd of='$remote_env' status=none; stat -c %a '$remote_env' | grep -qx 600" \
-            < "$runtime_env"
+            "umask 077; dd of='$remote_ingress_env' status=none; stat -c %a '$remote_ingress_env' | grep -qx 600" \
+            < "$ingress_env"
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "bash -s -- '$remote_archive' '$remote_env' '$release_id'" \
+            "umask 077; dd of='$remote_worker_env' status=none; stat -c %a '$remote_worker_env' | grep -qx 600" \
+            < "$worker_env"
+
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$release_id'" \
             < deploy/invoice-agent/deploy.sh
 
       - name: Clean remote staging files
         if: always()
         run: |
           remote_archive="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
-          remote_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.env"
+          remote_ingress_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
+          remote_worker_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
             -o BatchMode=yes
@@ -215,8 +256,9 @@ jobs:
           )
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "rm -f '$remote_archive' '$remote_env'" || true
+            "rm -f '$remote_archive' '$remote_ingress_env' '$remote_worker_env'" || true
 
           rm -f \
-            "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.env" \
+            "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env" \
+            "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env" \
             "$RUNNER_TEMP/ssh/deploy_key"

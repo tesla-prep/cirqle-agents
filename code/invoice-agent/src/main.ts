@@ -5,45 +5,45 @@ import {
 
 import {
   InvoiceAgentConfigurationError,
-  readInvoiceAgentConfiguration,
+  readInvoiceIngressConfiguration,
 } from "./config.js";
-import { getSafeErrorName } from "./safe-error-name.js";
+import { InvoiceIngressSnapshotClient } from "./durable-runs/invoice-ingress-snapshot-client.js";
 import {
-  InvoiceRecognitionApplication,
-  invoiceResultToTelegramReply,
-} from "./invoice-application.js";
-import { InvoiceMcpConnections } from "./mcp-clients.js";
+  InvoiceIngressApplication,
+  invoiceIngressResultToTelegramReply,
+} from "./invoice-ingress-application.js";
+import { getSafeErrorName } from "./safe-error-name.js";
 import {
   consoleTelegramIngressLogger,
   createInvoiceTelegramBot,
   registerTelegramBotErrorBoundary,
 } from "./telegram-bot.js";
 import { cleanupStaleInvoiceMedia } from "./telegram-media.js";
+import { InvoiceTemporalClient } from "./temporal/invoice-client.js";
+import { connectInvoiceTemporalClient } from "./temporal/connection.js";
 
 async function run(): Promise<void> {
   setTracingDisabled(true);
   setSensitiveDataLoggingEnabled(false);
 
-  const configuration = readInvoiceAgentConfiguration();
-  await cleanupStaleInvoiceMedia(configuration.limits.runTimeoutMs);
-
-  const mcpConnections = new InvoiceMcpConnections(configuration);
-  await mcpConnections.connectAndPreflight();
-  const application = new InvoiceRecognitionApplication(
+  const configuration = readInvoiceIngressConfiguration();
+  await cleanupStaleInvoiceMedia(60 * 60 * 1_000);
+  const temporalConnection = await connectInvoiceTemporalClient(
+    configuration.temporal,
+  );
+  const snapshot = new InvoiceIngressSnapshotClient(configuration.snapshot);
+  await snapshot.preflight();
+  const application = new InvoiceIngressApplication(
     configuration,
-    mcpConnections,
+    snapshot,
+    new InvoiceTemporalClient(temporalConnection.client, configuration.temporal),
   );
   const logger = consoleTelegramIngressLogger;
   const bot = createInvoiceTelegramBot({
     token: configuration.telegramBotToken,
     onInboundMessage: async (message) => {
-      logger.info("telegram_message_received", {
-        updateId: message.updateId,
-        chatId: message.chatId,
-        messageId: message.messageId,
-        kind: message.content.kind,
-      });
-      return invoiceResultToTelegramReply(await application.handle(message));
+      logger.info("telegram_message_received", { kind: message.content.kind });
+      return invoiceIngressResultToTelegramReply(await application.handle(message));
     },
   });
 
@@ -61,9 +61,8 @@ async function run(): Promise<void> {
           errorName: getSafeErrorName(error),
         });
       });
-      await application.shutdown();
       await stopBot;
-      await mcpConnections.close();
+      await temporalConnection.close();
     })();
     return shutdownPromise;
   };
@@ -78,10 +77,8 @@ async function run(): Promise<void> {
   try {
     await bot.start({
       allowed_updates: ["message"],
-      onStart: (botInfo) => {
-        logger.info("telegram_ingress_started", {
-          botUsername: botInfo.username,
-        });
+      onStart: () => {
+        logger.info("telegram_ingress_started", {});
       },
     });
   } finally {
@@ -95,11 +92,10 @@ try {
   if (error instanceof InvoiceAgentConfigurationError) {
     console.error(error.message);
   } else {
-    console.error("Invoice Agent stopped unexpectedly.", {
+    console.error("Invoice ingress stopped unexpectedly.", {
       errorType: "startup_or_polling_error",
       errorName: getSafeErrorName(error),
     });
   }
-
   process.exitCode = 1;
 }
