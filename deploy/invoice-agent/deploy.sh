@@ -169,75 +169,16 @@ node_major="$(node --version | sed -E 's/^v([0-9]+).*/\1/')"
 [ -f "$INGRESS_ENV_PATH" ] || fail "ingress environment file is missing"
 [ -f "$WORKER_ENV_PATH" ] || fail "worker environment file is missing"
 
-awk -F= '
-  BEGIN {
-    required["TELEGRAM_BOT_TOKEN"] = 1
-    required["TELEGRAM_ALLOWED_USER_IDS"] = 1
-    required["GBRAIN_SNAPSHOT_URL"] = 1
-    required["GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID"] = 1
-    required["GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET"] = 1
-    required["TEMPORAL_ADDRESS"] = 1
-    required["TEMPORAL_NAMESPACE"] = 1
-    required["TEMPORAL_API_KEY"] = 1
-    required["TEMPORAL_INVOICE_TASK_QUEUE"] = 1
-  }
-  !($1 in required) || seen[$1]++ || length(substr($0, index($0, "=") + 1)) == 0 { exit 1 }
-  END { for (key in required) if (!seen[key]) exit 1 }
-' "$INGRESS_ENV_PATH" || fail "ingress environment file has missing, duplicate, empty, or unexpected entries"
-
-awk -F= '
-  BEGIN {
-    required["TELEGRAM_BOT_TOKEN"] = 1
-    required["GBRAIN_SNAPSHOT_URL"] = 1
-    required["GBRAIN_SNAPSHOT_WORKER_CLIENT_ID"] = 1
-    required["GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET"] = 1
-    required["GBRAIN_MODEL_BASE_URL"] = 1
-    required["GBRAIN_MODEL_NAME"] = 1
-    required["GBRAIN_MODEL_AUTH_TOKEN"] = 1
-    required["GBRAIN_MCP_URL"] = 1
-    required["INVOICE_MCP_URL"] = 1
-    required["GBRAIN_MCP_CLIENT_ID"] = 1
-    required["GBRAIN_MCP_CLIENT_SECRET"] = 1
-    required["INVOICE_MCP_CLIENT_ID"] = 1
-    required["INVOICE_MCP_CLIENT_SECRET"] = 1
-    required["REVOLUT_DRAFT_MCP_URL"] = 1
-    required["REVOLUT_DRAFT_MCP_CLIENT_ID"] = 1
-    required["REVOLUT_DRAFT_MCP_CLIENT_SECRET"] = 1
-    required["TEMPORAL_ADDRESS"] = 1
-    required["TEMPORAL_NAMESPACE"] = 1
-    required["TEMPORAL_API_KEY"] = 1
-    required["TEMPORAL_INVOICE_TASK_QUEUE"] = 1
-    required["INVOICE_WORKER_HEALTH_FILE"] = 1
-  }
-  !($1 in required) || seen[$1]++ || length(substr($0, index($0, "=") + 1)) == 0 { exit 1 }
-  END { for (key in required) if (!seen[key]) exit 1 }
-' "$WORKER_ENV_PATH" || fail "worker environment file has missing, duplicate, empty, or unexpected entries"
-
 for env_file in "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH"; do
-  if grep -Ev '^[A-Z0-9_]+=[^[:space:]]+$' "$env_file" >/dev/null; then
-    fail "runtime environment file contains an invalid value"
-  fi
-  grep -Eq '^TELEGRAM_BOT_TOKEN=[0-9]+:[A-Za-z0-9_-]+$' "$env_file" || fail "Telegram bot token is invalid"
-  grep -Eq '^GBRAIN_SNAPSHOT_URL=https://[^[:space:]]+$' "$env_file" || fail "GBRAIN_SNAPSHOT_URL must use HTTPS"
-  grep -Eq '^TEMPORAL_ADDRESS=[A-Za-z0-9.-]+:[0-9]+$' "$env_file" || fail "TEMPORAL_ADDRESS is invalid"
-  grep -Eq '^TEMPORAL_NAMESPACE=[A-Za-z0-9._-]+$' "$env_file" || fail "TEMPORAL_NAMESPACE is invalid"
-  grep -Eq '^TEMPORAL_API_KEY=[^[:space:]]+$' "$env_file" || fail "TEMPORAL_API_KEY is invalid"
-  grep -Eq '^TEMPORAL_INVOICE_TASK_QUEUE=[A-Za-z0-9._-]+$' "$env_file" || fail "TEMPORAL_INVOICE_TASK_QUEUE is invalid"
+  awk '
+    !/^[A-Z0-9_]+=[^[:space:]]+$/ { exit 1 }
+    {
+      key = $0
+      sub(/=.*/, "", key)
+      if (seen[key]++) exit 1
+    }
+  ' "$env_file" || fail "runtime environment file has an invalid or duplicate entry"
 done
-
-grep -Eq '^TELEGRAM_ALLOWED_USER_IDS=[0-9]+(,[0-9]+)*$' "$INGRESS_ENV_PATH" || fail "Telegram allowlist is invalid"
-grep -Eq '^GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID=gbrain_cl_[a-f0-9]{64}$' "$INGRESS_ENV_PATH" || fail "ingress snapshot client ID is invalid"
-grep -Eq '^GBRAIN_SNAPSHOT_WORKER_CLIENT_ID=gbrain_cl_[a-f0-9]{64}$' "$WORKER_ENV_PATH" || fail "worker snapshot client ID is invalid"
-
-for key in GBRAIN_MODEL_BASE_URL GBRAIN_MCP_URL INVOICE_MCP_URL REVOLUT_DRAFT_MCP_URL; do
-  grep -Eq "^$key=https://[^[:space:]]+$" "$WORKER_ENV_PATH" || fail "$key must use HTTPS"
-done
-
-for key in GBRAIN_MCP_CLIENT_ID INVOICE_MCP_CLIENT_ID REVOLUT_DRAFT_MCP_CLIENT_ID; do
-  grep -Eq "^${key}=gbrain_cl_[a-f0-9]{64}$" "$WORKER_ENV_PATH" || fail "$key is invalid"
-done
-
-grep -Eq '^INVOICE_WORKER_HEALTH_FILE=/run/cirqle-invoice-worker/healthy$' "$WORKER_ENV_PATH" || fail "worker health path is invalid"
 
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
@@ -261,6 +202,11 @@ test -f "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-worker.service" || fai
   cd "$RELEASE_DIR"
   npm ci --omit=dev --ignore-scripts
 )
+
+node --env-file="$INGRESS_ENV_PATH" \
+  "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" ingress
+node --env-file="$WORKER_ENV_PATH" \
+  "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" worker
 
 previous_release="$(readlink "$CURRENT_LINK" 2>/dev/null || true)"
 case "$previous_release" in

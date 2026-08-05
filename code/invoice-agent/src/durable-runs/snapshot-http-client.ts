@@ -1,8 +1,9 @@
-import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
+import type { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { z } from "zod";
 
 import type { SnapshotClientConfiguration } from "../config.js";
+import { createClientCredentialsProvider } from "../oauth-client-credentials.js";
 
 const MAX_RESPONSE_BYTES = 512 * 1024;
 
@@ -69,23 +70,12 @@ export class SnapshotHttpClient {
 
   constructor(configuration: SnapshotClientConfiguration) {
     this.configuration = configuration;
-    this.authProvider = Object.assign(
-      new ClientCredentialsProvider({
-        clientId: configuration.clientId,
-        clientSecret: configuration.clientSecret,
-        clientName: `cirqle-invoice-${configuration.scope}`,
-        scope: configuration.scope,
-      }),
-      {
-        addClientAuthentication(
-          _headers: Headers,
-          parameters: URLSearchParams,
-        ): void {
-          parameters.set("client_id", configuration.clientId);
-          parameters.set("client_secret", configuration.clientSecret);
-        },
-      },
-    );
+    this.authProvider = createClientCredentialsProvider({
+      clientId: configuration.clientId,
+      clientSecret: configuration.clientSecret,
+      clientName: `cirqle-invoice-${configuration.scope}`,
+      scope: configuration.scope,
+    });
   }
 
   protected async jsonRequest<T>(

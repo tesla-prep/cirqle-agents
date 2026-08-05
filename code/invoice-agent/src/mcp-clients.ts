@@ -22,6 +22,7 @@ import {
   RevolutDraftToolError,
   type RevolutDraftResult,
 } from "./revolut-draft-domain.js";
+import { createClientCredentialsProvider } from "./oauth-client-credentials.js";
 
 const GBRAIN_TOOL_NAMES = ["query", "search", "get_page"] as const;
 const INVOICE_TOOL_NAMES = ["analyze_invoice"] as const;
@@ -69,23 +70,12 @@ function createMcpServer(options: {
   timeoutMs: number;
   useStructuredContent?: boolean;
 }): AuthenticatedMcpServer {
-  const authProvider = Object.assign(
-    new ClientCredentialsProvider({
-      clientId: options.clientId,
-      clientSecret: options.clientSecret,
-      clientName: `cirqle-invoice-agent-${options.name}`,
-      scope: options.scope,
-    }),
-    {
-      addClientAuthentication(
-        _headers: Headers,
-        parameters: URLSearchParams,
-      ): void {
-        parameters.set("client_id", options.clientId);
-        parameters.set("client_secret", options.clientSecret);
-      },
-    },
-  );
+  const authProvider = createClientCredentialsProvider({
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    clientName: `cirqle-invoice-agent-${options.name}`,
+    scope: options.scope,
+  });
 
   const server = new MCPServerStreamableHttp({
     name: options.name,

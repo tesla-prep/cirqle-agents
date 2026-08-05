@@ -42,6 +42,12 @@ function connectionSecurity(configuration: TemporalConfiguration): {
   };
 }
 
+export function assertInvoiceTemporalConfiguration(
+  configuration: TemporalConfiguration,
+): void {
+  connectionSecurity(configuration);
+}
+
 export interface InvoiceTemporalClientConnection {
   client: Client;
   close(): Promise<void>;

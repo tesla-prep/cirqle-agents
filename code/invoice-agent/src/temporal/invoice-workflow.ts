@@ -42,10 +42,8 @@ const statusQuery = defineQuery<InvoiceWorkflowStatus>(INVOICE_WORKFLOW_QUERY);
 const stateActivities = proxyActivities<
   Pick<
     InvoiceWorkflowActivities,
-    | "recordInvoiceRunState"
     | "prepareInvoiceReview"
     | "validateInvoiceApproval"
-    | "finalizeInvoiceRun"
   >
 >({
   startToCloseTimeout: "30 seconds",
@@ -54,6 +52,24 @@ const stateActivities = proxyActivities<
     maximumAttempts: 3,
     initialInterval: "1 second",
     maximumInterval: "10 seconds",
+    nonRetryableErrorTypes: [
+      "snapshot_auth",
+      "snapshot_contract",
+      "snapshot_invalid_input",
+    ],
+  },
+});
+
+const projectionActivities = proxyActivities<
+  Pick<
+    InvoiceWorkflowActivities,
+    "recordInvoiceRunState" | "finalizeInvoiceRun"
+  >
+>({
+  startToCloseTimeout: "30 seconds",
+  retry: {
+    initialInterval: "1 second",
+    maximumInterval: "1 minute",
     nonRetryableErrorTypes: [
       "snapshot_auth",
       "snapshot_contract",
@@ -91,7 +107,6 @@ const { createRevolutDraft } = proxyActivities<
     maximumInterval: "20 seconds",
     nonRetryableErrorTypes: [
       "approval_invalid",
-      "draft_unknown_outcome",
       "draft_contract",
       "snapshot_auth",
       "snapshot_contract",
@@ -109,7 +124,6 @@ const { deliverInvoiceMessage } = proxyActivities<
     initialInterval: "1 second",
     maximumInterval: "10 seconds",
     nonRetryableErrorTypes: [
-      "delivery_ambiguous",
       "delivery_contract",
       "snapshot_auth",
     ],
@@ -179,12 +193,12 @@ export async function invoiceWorkflow(
 
   const moveTo = async (next: InvoiceWorkflowState): Promise<void> => {
     state = transitionInvoiceState(state, next);
-    await stateActivities.recordInvoiceRunState(currentStatus());
+    await projectionActivities.recordInvoiceRunState(currentStatus());
   };
 
   const moveToOperatorRequired = async (): Promise<InvoiceWorkflowStatus> => {
     await moveTo("operator_required");
-    await stateActivities.finalizeInvoiceRun({
+    await projectionActivities.finalizeInvoiceRun({
       runId: input.runId,
       outcome: "operator_required",
     });
@@ -213,7 +227,7 @@ export async function invoiceWorkflow(
     outcome: "cancelled" | "completed" | "not_invoice" | "failed",
     deliveryId?: DeliveryId,
   ): Promise<InvoiceWorkflowStatus> => {
-    const finalized = await stateActivities.finalizeInvoiceRun({
+    const finalized = await projectionActivities.finalizeInvoiceRun({
       runId: input.runId,
       outcome,
     });
@@ -240,8 +254,6 @@ export async function invoiceWorkflow(
         }
 
         if (analysis.status === "needs_clarification") {
-          snapshotId = analysis.snapshotId;
-          inputRevisionId = analysis.inputRevisionId;
           resumeAfterClarification = "analysis";
           await moveTo("awaiting_clarification");
           if (!(await deliver(analysis.deliveryId))) {
@@ -254,8 +266,6 @@ export async function invoiceWorkflow(
           return await finish("not_invoice", analysis.deliveryId);
         }
 
-        snapshotId = analysis.snapshotId;
-        inputRevisionId = analysis.inputRevisionId;
         await moveTo("awaiting_approval");
         if (!(await deliver(analysis.deliveryId))) {
           return currentStatus();

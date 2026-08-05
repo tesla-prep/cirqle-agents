@@ -1,6 +1,6 @@
 import { MaxTurnsExceededError } from "@openai/agents";
 import { ApplicationFailure } from "@temporalio/common";
-import { Bot, GrammyError, HttpError } from "grammy";
+import { Bot, GrammyError } from "grammy";
 
 import {
   SnapshotClientError,
@@ -22,7 +22,10 @@ import {
   RevolutDraftToolError,
   type RevolutDraftErrorCode,
 } from "../revolut-draft-domain.js";
-import type { InvoiceWorkflowActivities } from "./invoice-workflow-contracts.js";
+import type {
+  DraftOperatorReason,
+  InvoiceWorkflowActivities,
+} from "./invoice-workflow-contracts.js";
 
 interface InvoiceActivityDependencies {
   snapshot: InvoiceWorkerSnapshotClient;
@@ -64,12 +67,22 @@ function analysisFailure(error: unknown): ApplicationFailure {
   return ApplicationFailure.retryable("Invoice analysis dependency is unavailable.", "analysis_transient");
 }
 
+async function persistSnapshotOutcome<T>(
+  operation: () => Promise<T>,
+  failureMessage: string,
+): Promise<T> {
+  try {
+    return await operation();
+  } catch (error) {
+    throw error instanceof SnapshotClientError
+      ? snapshotFailure(error)
+      : ApplicationFailure.retryable(failureMessage, "snapshot_unavailable");
+  }
+}
+
 function operatorReason(
   errorCode: RevolutDraftErrorCode,
-): Extract<
-  Awaited<ReturnType<InvoiceWorkflowActivities["createRevolutDraft"]>>,
-  { status: "operator_required" }
->["reason"] {
+): DraftOperatorReason {
   switch (errorCode) {
     case "revolut_auth_unavailable":
       return "auth";
@@ -169,12 +182,15 @@ export function createInvoiceActivities(
             ? { transferReasonCode: draftInput.transferReasonCode }
             : {}),
         });
-        return await dependencies.snapshot.saveDraftCreated({
-          runId: input.runId,
-          snapshotId: input.snapshotId,
-          inputRevisionId: input.inputRevisionId,
-          result,
-        });
+        return await persistSnapshotOutcome(
+          async () => await dependencies.snapshot.saveDraftCreated({
+            runId: input.runId,
+            snapshotId: input.snapshotId,
+            inputRevisionId: input.inputRevisionId,
+            result,
+          }),
+          "Draft result could not be recorded.",
+        );
       } catch (error) {
         if (error instanceof ApplicationFailure) {
           throw error;
@@ -186,54 +202,69 @@ export function createInvoiceActivities(
           if (error.code === "revolut_counterparty_details_required") {
             const clarification = parseBankingClarification(error.details);
             if (clarification) {
-              return await dependencies.snapshot.saveDraftClarification({
-                runId: input.runId,
-                snapshotId: input.snapshotId,
-                inputRevisionId: input.inputRevisionId,
-                kind: "banking",
-                fields: clarification.fields,
-                questions: clarification.questions,
-              });
+              return await persistSnapshotOutcome(
+                async () => await dependencies.snapshot.saveDraftClarification({
+                  runId: input.runId,
+                  snapshotId: input.snapshotId,
+                  inputRevisionId: input.inputRevisionId,
+                  kind: "banking",
+                  fields: clarification.fields,
+                  questions: clarification.questions,
+                }),
+                "Draft clarification could not be recorded.",
+              );
             }
           }
           if (error.code === "revolut_transfer_reason_required") {
             const options = parseTransferReasonOptions(error.details);
             if (options) {
-              return await dependencies.snapshot.saveDraftClarification({
-                runId: input.runId,
-                snapshotId: input.snapshotId,
-                inputRevisionId: input.inputRevisionId,
-                kind: "transfer_reason",
-                transferReasonOptions: options,
-              });
+              return await persistSnapshotOutcome(
+                async () => await dependencies.snapshot.saveDraftClarification({
+                  runId: input.runId,
+                  snapshotId: input.snapshotId,
+                  inputRevisionId: input.inputRevisionId,
+                  kind: "transfer_reason",
+                  transferReasonOptions: options,
+                }),
+                "Draft clarification could not be recorded.",
+              );
             }
           }
-          return await dependencies.snapshot.saveDraftOperatorRequired({
-            runId: input.runId,
-            snapshotId: input.snapshotId,
-            inputRevisionId: input.inputRevisionId,
-            reason: operatorReason(error.code),
-          });
+          return await persistSnapshotOutcome(
+            async () => await dependencies.snapshot.saveDraftOperatorRequired({
+              runId: input.runId,
+              snapshotId: input.snapshotId,
+              inputRevisionId: input.inputRevisionId,
+              reason: operatorReason(error.code),
+            }),
+            "Draft operator outcome could not be recorded.",
+          );
         }
         if (error instanceof McpIntegrationError) {
-          return await dependencies.snapshot.saveDraftOperatorRequired({
+          return await persistSnapshotOutcome(
+            async () => await dependencies.snapshot.saveDraftOperatorRequired({
+              runId: input.runId,
+              snapshotId: input.snapshotId,
+              inputRevisionId: input.inputRevisionId,
+              reason:
+                error.code === "auth"
+                  ? "auth"
+                  : error.code === "invalid_output"
+                    ? "invalid_output"
+                    : "unknown_outcome",
+            }),
+            "Draft operator outcome could not be recorded.",
+          );
+        }
+        return await persistSnapshotOutcome(
+          async () => await dependencies.snapshot.saveDraftOperatorRequired({
             runId: input.runId,
             snapshotId: input.snapshotId,
             inputRevisionId: input.inputRevisionId,
-            reason:
-              error.code === "auth"
-                ? "auth"
-                : error.code === "invalid_output"
-                  ? "invalid_output"
-                  : "unknown_outcome",
-          });
-        }
-        return await dependencies.snapshot.saveDraftOperatorRequired({
-          runId: input.runId,
-          snapshotId: input.snapshotId,
-          inputRevisionId: input.inputRevisionId,
-          reason: "unknown_outcome",
-        });
+            reason: "unknown_outcome",
+          }),
+          "Draft operator outcome could not be recorded.",
+        );
       }
     },
 
@@ -258,31 +289,36 @@ export function createInvoiceActivities(
           reservation.telegramChatId,
           reservation.text,
         );
-        await dependencies.snapshot.confirmDelivery({
-          ...input,
-          reservationToken: reservation.reservationToken,
-          telegramMessageId: message.message_id,
-        });
+        await persistSnapshotOutcome(
+          async () => await dependencies.snapshot.confirmDelivery({
+            ...input,
+            reservationToken: reservation.reservationToken,
+            telegramMessageId: message.message_id,
+          }),
+          "Delivery confirmation could not be recorded.",
+        );
         return { status: "delivered" };
       } catch (error) {
+        if (error instanceof ApplicationFailure) {
+          throw error;
+        }
         if (error instanceof GrammyError) {
-          await dependencies.snapshot.markDeliveryRejected({
-            ...input,
-            reservationToken: reservation.reservationToken,
-          });
+          await persistSnapshotOutcome(
+            async () => await dependencies.snapshot.markDeliveryRejected({
+              ...input,
+              reservationToken: reservation.reservationToken,
+            }),
+            "Rejected delivery could not be recorded.",
+          );
           return { status: "operator_required" };
         }
-        if (error instanceof HttpError || error instanceof Error) {
-          await dependencies.snapshot.markDeliveryAmbiguous({
+        await persistSnapshotOutcome(
+          async () => await dependencies.snapshot.markDeliveryAmbiguous({
             ...input,
             reservationToken: reservation.reservationToken,
-          });
-          return { status: "operator_required" };
-        }
-        await dependencies.snapshot.markDeliveryAmbiguous({
-          ...input,
-          reservationToken: reservation.reservationToken,
-        });
+          }),
+          "Ambiguous delivery could not be recorded.",
+        );
         return { status: "operator_required" };
       }
     },

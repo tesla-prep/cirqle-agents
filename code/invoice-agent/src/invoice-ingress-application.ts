@@ -17,6 +17,7 @@ import type {
   InvoiceWorkflowState,
   InvoiceWorkflowStatus,
 } from "./temporal/invoice-workflow-contracts.js";
+import { isInvoiceWorkflowCancellable } from "./temporal/invoice-state.js";
 import {
   downloadTelegramInvoiceMedia,
   removeLocalInvoiceMedia,
@@ -101,15 +102,6 @@ function mapIngressError(error: unknown): InvoiceIngressResult {
   return { kind: "technical_error", code: "unavailable" };
 }
 
-function canCancel(state: InvoiceWorkflowState): boolean {
-  return (
-    state === "queued" ||
-    state === "analyzing" ||
-    state === "awaiting_clarification" ||
-    state === "awaiting_approval"
-  );
-}
-
 export class InvoiceIngressApplication {
   private readonly configuration: InvoiceIngressConfiguration;
   private readonly snapshot: InvoiceIngressSnapshotClient;
@@ -131,9 +123,22 @@ export class InvoiceIngressApplication {
       const actorId = telegramActorId(message);
       const command = parseCommand(message);
       const openRun = await this.snapshot.findOpenInvoiceRun({
+        updateId: message.updateId,
         chatId: message.chatId,
         actorId,
       });
+
+      if (openRun.status === "open" && openRun.state === "queued") {
+        await this.temporal.recover({
+          runId: openRun.runId,
+          snapshotId: openRun.snapshotId,
+          inputRevisionId: openRun.inputRevisionId,
+          idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
+        });
+        if (!command && openRun.matchesSourceUpdate) {
+          return { kind: "accepted" };
+        }
+      }
 
       if (command) {
         if (openRun.status === "none") {
@@ -237,12 +242,18 @@ export class InvoiceIngressApplication {
     actorId: number,
     command: InvoiceCommand,
   ): Promise<InvoiceIngressResult> {
+    if (command === "status") {
+      return {
+        kind: "status",
+        status: await this.temporal.status(openRun.runId),
+      };
+    }
     if (command === "approve" && openRun.state !== "awaiting_approval") {
       return { kind: "invalid_state", state: openRun.state };
     }
     if (
       (command === "cancel" || command === "reject") &&
-      !canCancel(openRun.state)
+      !isInvoiceWorkflowCancellable(openRun.state)
     ) {
       return openRun.state === "creating_draft"
         ? { kind: "draft_in_progress" }
@@ -273,10 +284,7 @@ export class InvoiceIngressApplication {
       await this.temporal.signalCancellation(openRun.runId, recorded.commandId);
       return { kind: "command_accepted", command: "cancel" };
     }
-    return {
-      kind: "status",
-      status: await this.temporal.status(openRun.runId),
-    };
+    throw new Error("Recorded invoice command has an unsupported kind.");
   }
 }
 

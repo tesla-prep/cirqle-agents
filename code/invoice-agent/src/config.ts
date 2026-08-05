@@ -2,20 +2,32 @@ import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
 const MAX_INVOICE_MEDIA_BYTES = 10 * 1024 * 1024;
+const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
+const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.-]+:[0-9]+$/);
+const gbrainClientId = z.string().trim().regex(/^gbrain_cl_[a-f0-9]{64}$/);
+const telegramBotToken = z.string().trim().regex(/^[0-9]+:[A-Za-z0-9_-]+$/);
+const serviceUrl = z.url().refine((value) => {
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1"))
+  );
+});
 
 const temporalEnvironmentSchema = z.object({
-  TEMPORAL_ADDRESS: z.string().trim().min(1),
-  TEMPORAL_NAMESPACE: z.string().trim().min(1),
+  TEMPORAL_ADDRESS: temporalAddress,
+  TEMPORAL_NAMESPACE: temporalName,
   TEMPORAL_API_KEY: z.string().trim().min(1).optional(),
-  TEMPORAL_INVOICE_TASK_QUEUE: z.string().trim().min(1).default("invoice-v1"),
+  TEMPORAL_INVOICE_TASK_QUEUE: temporalName.default("invoice-v1"),
   TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
 });
 
 const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
-  TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
+  TELEGRAM_BOT_TOKEN: telegramBotToken,
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
-  GBRAIN_SNAPSHOT_URL: z.url(),
-  GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID: z.string().trim().min(1),
+  GBRAIN_SNAPSHOT_URL: serviceUrl,
+  GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID: gbrainClientId,
   GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET_ENV: z
     .string()
     .trim()
@@ -30,37 +42,37 @@ const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
 });
 
 const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
-  TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
-  GBRAIN_SNAPSHOT_URL: z.url(),
-  GBRAIN_SNAPSHOT_WORKER_CLIENT_ID: z.string().trim().min(1),
+  TELEGRAM_BOT_TOKEN: telegramBotToken,
+  GBRAIN_SNAPSHOT_URL: serviceUrl,
+  GBRAIN_SNAPSHOT_WORKER_CLIENT_ID: gbrainClientId,
   GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
     .default("GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET"),
-  GBRAIN_MODEL_BASE_URL: z.url(),
+  GBRAIN_MODEL_BASE_URL: serviceUrl,
   GBRAIN_MODEL_NAME: z.string().trim().min(1).default("codex"),
   GBRAIN_MODEL_AUTH_TOKEN_ENV: z
     .string()
     .trim()
     .min(1)
     .default("GBRAIN_MODEL_AUTH_TOKEN"),
-  GBRAIN_MCP_URL: z.url(),
-  INVOICE_MCP_URL: z.url(),
-  GBRAIN_MCP_CLIENT_ID: z.string().trim().min(1),
+  GBRAIN_MCP_URL: serviceUrl,
+  INVOICE_MCP_URL: serviceUrl,
+  GBRAIN_MCP_CLIENT_ID: gbrainClientId,
   GBRAIN_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
     .default("GBRAIN_MCP_CLIENT_SECRET"),
-  INVOICE_MCP_CLIENT_ID: z.string().trim().min(1),
+  INVOICE_MCP_CLIENT_ID: gbrainClientId,
   INVOICE_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
     .default("INVOICE_MCP_CLIENT_SECRET"),
-  REVOLUT_DRAFT_MCP_URL: z.url(),
-  REVOLUT_DRAFT_MCP_CLIENT_ID: z.string().trim().min(1),
+  REVOLUT_DRAFT_MCP_URL: serviceUrl,
+  REVOLUT_DRAFT_MCP_CLIENT_ID: gbrainClientId,
   REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()

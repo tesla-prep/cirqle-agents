@@ -1,11 +1,8 @@
-import type { InvoiceField } from "../invoice-domain.js";
 import type {
   ApprovalId,
   CommandId,
   DeliveryId,
   InputRevisionId,
-  ReceiptId,
-  ResultId,
   RunId,
   SnapshotId,
 } from "../durable-runs/identifiers.js";
@@ -19,25 +16,30 @@ export const INVOICE_WORKFLOW_SIGNALS = {
   cancellation: "invoiceCancellation",
 } as const;
 
-export type InvoiceWorkflowState =
-  | "queued"
-  | "analyzing"
-  | "awaiting_clarification"
-  | "awaiting_approval"
-  | "creating_draft"
-  | "completed"
-  | "not_invoice"
-  | "cancelled"
-  | "operator_required"
-  | "failed";
+export const INVOICE_WORKFLOW_STATES = [
+  "queued",
+  "analyzing",
+  "awaiting_clarification",
+  "awaiting_approval",
+  "creating_draft",
+  "completed",
+  "not_invoice",
+  "cancelled",
+  "operator_required",
+  "failed",
+] as const;
+export type InvoiceWorkflowState = (typeof INVOICE_WORKFLOW_STATES)[number];
 
+export const INVOICE_WORKFLOW_NEXT_ACTIONS = [
+  "wait",
+  "clarify",
+  "approve_or_reject",
+  "draft_in_progress",
+  "none",
+  "operator",
+] as const;
 export type InvoiceWorkflowNextAction =
-  | "wait"
-  | "clarify"
-  | "approve_or_reject"
-  | "draft_in_progress"
-  | "none"
-  | "operator";
+  (typeof INVOICE_WORKFLOW_NEXT_ACTIONS)[number];
 
 export interface InvoiceWorkflowInput {
   runId: RunId;
@@ -78,22 +80,14 @@ export interface InvoiceRevisionReference {
 export type InvoiceAnalysisActivityResult =
   | {
       status: "needs_clarification";
-      resultId: ResultId;
-      snapshotId: SnapshotId;
-      inputRevisionId: InputRevisionId;
-      missingFields: InvoiceField[];
       deliveryId: DeliveryId;
     }
   | {
       status: "analysis_complete";
-      resultId: ResultId;
-      snapshotId: SnapshotId;
-      inputRevisionId: InputRevisionId;
       deliveryId: DeliveryId;
     }
   | {
       status: "not_invoice";
-      resultId: ResultId;
       deliveryId: DeliveryId;
     };
 
@@ -101,19 +95,16 @@ export type ApprovalValidationActivityResult =
   | { status: "valid" }
   | {
       status: "rejected";
-      reason: "stale" | "unauthorized" | "invalid";
       deliveryId?: DeliveryId;
     };
 
 export type RevolutDraftActivityResult =
   | {
       status: "draft_created";
-      receiptId: ReceiptId;
       deliveryId: DeliveryId;
     }
   | {
       status: "needs_clarification";
-      resultId: ResultId;
       snapshotId: SnapshotId;
       inputRevisionId: InputRevisionId;
       deliveryId: DeliveryId;
@@ -121,18 +112,18 @@ export type RevolutDraftActivityResult =
     }
   | {
       status: "operator_required";
-      reason:
-        | "auth"
-        | "idempotency"
-        | "in_progress"
-        | "invalid_output"
-        | "provider"
-        | "unknown_outcome"
-        | "unsupported_data"
-        | "verification";
-      receiptId: ReceiptId;
       deliveryId?: DeliveryId;
     };
+
+export type DraftOperatorReason =
+  | "auth"
+  | "idempotency"
+  | "in_progress"
+  | "invalid_output"
+  | "provider"
+  | "unknown_outcome"
+  | "unsupported_data"
+  | "verification";
 
 type InvoiceDeliveryActivityResult =
   | { status: "delivered" }

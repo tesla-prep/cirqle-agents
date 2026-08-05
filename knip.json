@@ -5,6 +5,7 @@
       "entry": [
         "src/main.ts",
         "src/worker-main.ts",
+        "src/config-check.ts",
         "src/temporal/workflows.ts"
       ],
       "project": [

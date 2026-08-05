@@ -3,31 +3,18 @@ import { z } from "zod";
 import {
   analyzeInvoiceInputSchema,
   analyzeInvoiceResultSchema,
-  invoiceFieldSchema,
 } from "../invoice-domain.js";
 import {
   approvalIdSchema,
   commandIdSchema,
   deliveryIdSchema,
   inputRevisionIdSchema,
-  receiptIdSchema,
-  resultIdSchema,
   runIdSchema,
   snapshotIdSchema,
 } from "./identifiers.js";
+import { INVOICE_WORKFLOW_STATES } from "../temporal/invoice-workflow-contracts.js";
 
-const invoiceWorkflowStateSchema = z.enum([
-  "queued",
-  "analyzing",
-  "awaiting_clarification",
-  "awaiting_approval",
-  "creating_draft",
-  "completed",
-  "not_invoice",
-  "cancelled",
-  "operator_required",
-  "failed",
-]);
+const invoiceWorkflowStateSchema = z.enum(INVOICE_WORKFLOW_STATES);
 const revisionReferenceSchema = z
   .object({
     runId: runIdSchema,
@@ -44,7 +31,11 @@ export const createSourceResponseSchema = z.discriminatedUnion("status", [
 export const openRunResponseSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("none") }).strict(),
   revisionReferenceSchema
-    .extend({ status: z.literal("open"), state: invoiceWorkflowStateSchema })
+    .extend({
+      status: z.literal("open"),
+      state: invoiceWorkflowStateSchema,
+      matchesSourceUpdate: z.boolean(),
+    })
     .strict(),
 ]);
 export const clarificationResponseSchema = revisionReferenceSchema
@@ -60,7 +51,7 @@ export const commandResponseSchema = z.discriminatedUnion("kind", [
     .strict(),
   z
     .object({
-      kind: z.enum(["reject", "cancel", "status"]),
+      kind: z.enum(["reject", "cancel"]),
       commandId: commandIdSchema,
     })
     .strict(),
@@ -70,26 +61,18 @@ export const analysisActivityResponseSchema = z.discriminatedUnion("status", [
   z
     .object({
       status: z.literal("needs_clarification"),
-      resultId: resultIdSchema,
-      snapshotId: snapshotIdSchema,
-      inputRevisionId: inputRevisionIdSchema,
-      missingFields: z.array(invoiceFieldSchema),
       deliveryId: deliveryIdSchema,
     })
     .strict(),
   z
     .object({
       status: z.literal("analysis_complete"),
-      resultId: resultIdSchema,
-      snapshotId: snapshotIdSchema,
-      inputRevisionId: inputRevisionIdSchema,
       deliveryId: deliveryIdSchema,
     })
     .strict(),
   z
     .object({
       status: z.literal("not_invoice"),
-      resultId: resultIdSchema,
       deliveryId: deliveryIdSchema,
     })
     .strict(),
@@ -104,7 +87,6 @@ export const approvalValidationResponseSchema = z.discriminatedUnion(
     z
       .object({
         status: z.literal("rejected"),
-        reason: z.enum(["stale", "unauthorized", "invalid"]),
         deliveryId: deliveryIdSchema.optional(),
       })
       .strict(),
@@ -117,11 +99,10 @@ export const approvedDraftInputSchema = z
   })
   .strict();
 export const draftCreatedResponseSchema = z
-  .object({ receiptId: receiptIdSchema, deliveryId: deliveryIdSchema })
+  .object({ deliveryId: deliveryIdSchema })
   .strict();
 export const draftClarificationResponseSchema = z
   .object({
-    resultId: resultIdSchema,
     snapshotId: snapshotIdSchema,
     inputRevisionId: inputRevisionIdSchema,
     deliveryId: deliveryIdSchema,
@@ -129,7 +110,6 @@ export const draftClarificationResponseSchema = z
   .strict();
 export const draftOperatorResponseSchema = z
   .object({
-    receiptId: receiptIdSchema,
     deliveryId: deliveryIdSchema.optional(),
   })
   .strict();

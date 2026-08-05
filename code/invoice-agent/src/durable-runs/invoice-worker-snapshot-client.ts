@@ -1,4 +1,3 @@
-import type { SnapshotClientConfiguration } from "../config.js";
 import type {
   AnalyzeInvoiceInput,
   AnalyzeInvoiceResult,
@@ -12,6 +11,7 @@ import {
 } from "../revolut-draft-domain.js";
 import type {
   ApprovalValidationActivityResult,
+  DraftOperatorReason,
   InvoiceAnalysisActivityResult,
   InvoiceWorkflowStatus,
   RevolutDraftActivityResult,
@@ -40,10 +40,6 @@ import {
 import { SnapshotHttpClient } from "./snapshot-http-client.js";
 
 export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
-  constructor(configuration: SnapshotClientConfiguration) {
-    super(configuration);
-  }
-
   async preflight(): Promise<void> {
     await this.request(
       "v1/durable-runs/preflight",
@@ -53,10 +49,15 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }
 
   async recordRunState(status: InvoiceWorkflowStatus): Promise<void> {
+    const { runId } = status;
     await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(status.runId)}/state`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/state`,
       "PUT",
-      status,
+      {
+        state: status.state,
+        snapshotId: status.snapshotId,
+        inputRevisionId: status.inputRevisionId,
+      },
       emptyResponseSchema,
     );
   }
@@ -66,10 +67,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
   }): Promise<AnalyzeInvoiceInput> {
+    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/analysis-input:load`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/analysis-input:load`,
       "POST",
-      options,
+      body,
       analysisInputResponseSchema,
     );
   }
@@ -80,10 +82,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     inputRevisionId: InputRevisionId;
     result: AnalyzeInvoiceResult;
   }): Promise<InvoiceAnalysisActivityResult> {
+    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/analysis-results`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/analysis-results`,
       "POST",
-      options,
+      body,
       analysisActivityResponseSchema,
     );
   }
@@ -93,10 +96,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
   }): Promise<{ deliveryId: DeliveryId }> {
+    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/review:prepare`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/review:prepare`,
       "POST",
-      options,
+      body,
       prepareReviewResponseSchema,
     );
   }
@@ -107,10 +111,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     inputRevisionId: InputRevisionId;
     approvalId: ApprovalId;
   }): Promise<ApprovalValidationActivityResult> {
+    const { runId, ...body } = options;
     const validation = await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/approvals:validate`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/approvals:validate`,
       "POST",
-      options,
+      body,
       approvalValidationResponseSchema,
     );
     if (validation.status === "valid") {
@@ -119,10 +124,9 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     return validation.deliveryId
       ? {
           status: "rejected",
-          reason: validation.reason,
           deliveryId: validation.deliveryId,
         }
-      : { status: "rejected", reason: validation.reason };
+      : { status: "rejected" };
   }
 
   async loadApprovedDraftInput(options: {
@@ -131,10 +135,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     inputRevisionId: InputRevisionId;
     approvalId: ApprovalId;
   }): Promise<{ invoice: InvoiceData; transferReasonCode?: string }> {
+    const { runId, ...body } = options;
     const draftInput = await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/draft-input:load`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/draft-input:load`,
       "POST",
-      options,
+      body,
       approvedDraftInputSchema,
     );
     return {
@@ -151,10 +156,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     inputRevisionId: InputRevisionId;
     result: RevolutDraftResult;
   }): Promise<Extract<RevolutDraftActivityResult, { status: "draft_created" }>> {
+    const { runId, result, ...body } = options;
     const saved = await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/draft-receipts`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/draft-receipts`,
       "POST",
-      { ...options, result: revolutDraftResultSchema.parse(options.result) },
+      { ...body, result: revolutDraftResultSchema.parse(result) },
       draftCreatedResponseSchema,
     );
     return { status: "draft_created", ...saved };
@@ -169,10 +175,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     questions?: Array<{ field: InvoiceField; question: string }>;
     transferReasonOptions?: TransferReasonOption[];
   }): Promise<Extract<RevolutDraftActivityResult, { status: "needs_clarification" }>> {
+    const { runId, ...body } = options;
     const saved = await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/draft-clarifications`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/draft-clarifications`,
       "POST",
-      options,
+      body,
       draftClarificationResponseSchema,
     );
     return {
@@ -187,21 +194,17 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
-    reason: Extract<
-      RevolutDraftActivityResult,
-      { status: "operator_required" }
-    >["reason"];
+    reason: DraftOperatorReason;
   }): Promise<Extract<RevolutDraftActivityResult, { status: "operator_required" }>> {
+    const { runId, ...body } = options;
     const saved = await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/draft-operator-receipts`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/draft-operator-receipts`,
       "POST",
-      options,
+      body,
       draftOperatorResponseSchema,
     );
     return {
       status: "operator_required",
-      reason: options.reason,
-      receiptId: saved.receiptId,
       ...(saved.deliveryId ? { deliveryId: saved.deliveryId } : {}),
     };
   }
@@ -213,7 +216,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     return await this.jsonRequest(
       `v1/durable-runs/${encodeURIComponent(options.runId)}/deliveries/${encodeURIComponent(options.deliveryId)}:reserve`,
       "POST",
-      options,
+      {},
       deliveryReservationSchema,
     );
   }
@@ -247,10 +250,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     runId: RunId;
     outcome: "cancelled" | "completed" | "not_invoice" | "operator_required" | "failed";
   }): Promise<{ deliveryId?: DeliveryId }> {
+    const { runId, ...body } = options;
     const finalized = await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}:finalize`,
+      `v1/durable-runs/${encodeURIComponent(runId)}:finalize`,
       "POST",
-      options,
+      body,
       finalizeResponseSchema,
     );
     return finalized.deliveryId ? { deliveryId: finalized.deliveryId } : {};
@@ -265,10 +269,11 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     },
     action: "confirm" | "ambiguous" | "rejected",
   ): Promise<void> {
+    const { runId, deliveryId, ...body } = options;
     await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/deliveries/${encodeURIComponent(options.deliveryId)}:${action}`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/deliveries/${encodeURIComponent(deliveryId)}:${action}`,
       "POST",
-      options,
+      body,
       emptyResponseSchema,
     );
   }

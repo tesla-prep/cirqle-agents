@@ -142,35 +142,6 @@ jobs:
           REVOLUT_DRAFT_MCP_CLIENT_SECRET: ${{ secrets.REVOLUT_DRAFT_MCP_CLIENT_SECRET }}
           TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
         run: |
-          test -n "$TELEGRAM_BOT_TOKEN"
-          printf '%s' "$TELEGRAM_BOT_TOKEN" | grep -Eq '^[0-9]+:[A-Za-z0-9_-]+$'
-          printf '%s' "$TELEGRAM_ALLOWED_USER_IDS" | grep -Eq '^[0-9]+(,[0-9]+)*$'
-          printf '%s' "$GBRAIN_MODEL_BASE_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$GBRAIN_MODEL_NAME" | grep -Eq '^[A-Za-z0-9._-]+$'
-          printf '%s' "$GBRAIN_MODEL_AUTH_TOKEN" | grep -Eq '^[^[:space:]]+$'
-          printf '%s' "$GBRAIN_SNAPSHOT_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$GBRAIN_MCP_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$INVOICE_MCP_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$REVOLUT_DRAFT_MCP_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$TEMPORAL_ADDRESS" | grep -Eq '^[A-Za-z0-9.-]+:[0-9]+$'
-          printf '%s' "$TEMPORAL_NAMESPACE" | grep -Eq '^[A-Za-z0-9._-]+$'
-          printf '%s' "$TEMPORAL_INVOICE_TASK_QUEUE" | grep -Eq '^[A-Za-z0-9._-]+$'
-          printf '%s' "$TEMPORAL_API_KEY" | grep -Eq '^[^[:space:]]+$'
-          printf '%s' "$GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
-          printf '%s' "$GBRAIN_SNAPSHOT_WORKER_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
-          printf '%s' "$GBRAIN_MCP_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
-          printf '%s' "$INVOICE_MCP_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
-          printf '%s' "$REVOLUT_DRAFT_MCP_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
-
-          for secret_value in \
-            "$GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET" \
-            "$GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET" \
-            "$GBRAIN_MCP_CLIENT_SECRET" \
-            "$INVOICE_MCP_CLIENT_SECRET" \
-            "$REVOLUT_DRAFT_MCP_CLIENT_SECRET"; do
-            printf '%s' "$secret_value" | grep -Eq '^[^[:space:]]+$'
-          done
-
           local_archive="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           worker_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"

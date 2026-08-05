@@ -11,6 +11,7 @@
     "start": "node dist/main.js",
     "start:ingress": "node dist/main.js",
     "start:worker": "node dist/worker-main.js",
+    "config:check": "node dist/config-check.js",
     "lint": "eslint src",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "check": "npm run lint && npm run typecheck"

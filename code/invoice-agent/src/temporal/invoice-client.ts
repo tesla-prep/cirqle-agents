@@ -1,8 +1,11 @@
 import {
   WorkflowExecutionAlreadyStartedError,
+  isGrpcDeadlineError,
+  isGrpcServiceError,
   type Client,
 } from "@temporalio/client";
 import {
+  WorkflowNotFoundError,
   WorkflowIdConflictPolicy,
   WorkflowIdReusePolicy,
 } from "@temporalio/common";
@@ -22,8 +25,10 @@ import {
 } from "../durable-runs/identifiers.js";
 import {
   INVOICE_WORKFLOW_NAME,
+  INVOICE_WORKFLOW_NEXT_ACTIONS,
   INVOICE_WORKFLOW_QUERY,
   INVOICE_WORKFLOW_SIGNALS,
+  INVOICE_WORKFLOW_STATES,
   type InvoiceWorkflowInput,
   type InvoiceWorkflowStatus,
 } from "./invoice-workflow-contracts.js";
@@ -31,28 +36,10 @@ import {
 const workflowStatusSchema = z
   .object({
     runId: runIdSchema,
-    state: z.enum([
-      "queued",
-      "analyzing",
-      "awaiting_clarification",
-      "awaiting_approval",
-      "creating_draft",
-      "completed",
-      "not_invoice",
-      "cancelled",
-      "operator_required",
-      "failed",
-    ]),
+    state: z.enum(INVOICE_WORKFLOW_STATES),
     snapshotId: snapshotIdSchema,
     inputRevisionId: inputRevisionIdSchema,
-    nextAction: z.enum([
-      "wait",
-      "clarify",
-      "approve_or_reject",
-      "draft_in_progress",
-      "none",
-      "operator",
-    ]),
+    nextAction: z.enum(INVOICE_WORKFLOW_NEXT_ACTIONS),
   })
   .strict();
 
@@ -77,42 +64,45 @@ function workflowId(runId: RunId): string {
   return `invoice:${runId}`;
 }
 
-async function withTimeout<T>(
-  operation: Promise<T>,
-  timeoutMs: number,
-): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(() => {
-      reject(new TemporalInvoiceClientError("timeout"));
-    }, timeoutMs);
-    timer.unref();
-  });
+const GRPC_STATUS = {
+  invalidArgument: 3,
+  permissionDenied: 7,
+  failedPrecondition: 9,
+  unauthenticated: 16,
+} as const;
 
-  try {
-    return await Promise.race([operation, timeout]);
-  } finally {
-    if (timer) {
-      clearTimeout(timer);
+function grpcStatusCode(error: unknown): number | undefined {
+  let current = error;
+  while (current instanceof Error) {
+    if (isGrpcServiceError(current)) {
+      return current.code;
     }
+    current = (current as Error & { cause?: unknown }).cause;
   }
+  return undefined;
 }
 
 function classifyTemporalClientFailure(error: unknown): never {
   if (error instanceof TemporalInvoiceClientError) {
     throw error;
   }
-  if (error instanceof Error && error.name === "WorkflowNotFoundError") {
+  if (error instanceof WorkflowNotFoundError) {
     throw new TemporalInvoiceClientError("not_found");
   }
-  const errorText = error instanceof Error ? `${error.name} ${error.message}` : "";
-  if (/401|403|unauthenticated|permission denied/i.test(errorText)) {
-    throw new TemporalInvoiceClientError("auth");
-  }
-  if (/deadline|timeout|timed out/i.test(errorText)) {
+  if (isGrpcDeadlineError(error)) {
     throw new TemporalInvoiceClientError("timeout");
   }
-  if (/invalid argument|failed precondition/i.test(errorText)) {
+  const status = grpcStatusCode(error);
+  if (
+    status === GRPC_STATUS.unauthenticated ||
+    status === GRPC_STATUS.permissionDenied
+  ) {
+    throw new TemporalInvoiceClientError("auth");
+  }
+  if (
+    status === GRPC_STATUS.invalidArgument ||
+    status === GRPC_STATUS.failedPrecondition
+  ) {
     throw new TemporalInvoiceClientError("invalid_state");
   }
   throw new TemporalInvoiceClientError("unavailable");
@@ -128,22 +118,37 @@ export class InvoiceTemporalClient {
   }
 
   async start(input: InvoiceWorkflowInput): Promise<void> {
+    await this.startWithReusePolicy(
+      input,
+      WorkflowIdReusePolicy.REJECT_DUPLICATE,
+    );
+  }
+
+  async recover(input: InvoiceWorkflowInput): Promise<void> {
+    await this.startWithReusePolicy(
+      input,
+      WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+    );
+  }
+
+  private async startWithReusePolicy(
+    input: InvoiceWorkflowInput,
+    workflowIdReusePolicy: WorkflowIdReusePolicy,
+  ): Promise<void> {
     try {
-      await withTimeout(
+      await this.withDeadline(() =>
         this.client.workflow.start(INVOICE_WORKFLOW_NAME, {
           workflowId: workflowId(input.runId),
           taskQueue: this.configuration.invoiceTaskQueue,
           args: [input],
-          workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+          workflowIdReusePolicy,
           workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
           memo: {
             runId: input.runId,
             runtime: "invoice",
-            status: "queued",
           },
           staticSummary: "Durable invoice processing",
         }),
-        this.configuration.rpcTimeoutMs,
       );
     } catch (error) {
       if (error instanceof WorkflowExecutionAlreadyStartedError) {
@@ -189,11 +194,10 @@ export class InvoiceTemporalClient {
 
   async status(runId: RunId): Promise<InvoiceWorkflowStatus> {
     try {
-      const result = await withTimeout(
+      const result = await this.withDeadline(() =>
         this.client.workflow
           .getHandle(workflowId(runId))
-          .query(INVOICE_WORKFLOW_QUERY),
-        this.configuration.rpcTimeoutMs,
+        .query(INVOICE_WORKFLOW_QUERY),
       );
       return workflowStatusSchema.parse(result);
     } catch (error) {
@@ -207,15 +211,21 @@ export class InvoiceTemporalClient {
     payload: object,
   ): Promise<void> {
     try {
-      await withTimeout(
+      await this.withDeadline(() =>
         this.client.workflow.getHandle(workflowId(runId)).signal(
           signalName,
           payload,
         ),
-        this.configuration.rpcTimeoutMs,
       );
     } catch (error) {
       classifyTemporalClientFailure(error);
     }
+  }
+
+  private async withDeadline<T>(operation: () => Promise<T>): Promise<T> {
+    return await this.client.withDeadline(
+      Date.now() + this.configuration.rpcTimeoutMs,
+      operation,
+    );
   }
 }

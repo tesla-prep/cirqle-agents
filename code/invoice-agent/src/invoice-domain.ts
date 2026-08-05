@@ -42,7 +42,7 @@ const inputRevisionIdSchema = z
       }),
   );
 
-export const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
+const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
 
 const invoiceDataSchema = z
   .object({

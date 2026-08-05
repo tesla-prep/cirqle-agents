@@ -1,4 +1,3 @@
-import type { SnapshotClientConfiguration } from "../config.js";
 import {
   readLocalInvoiceMedia,
   type LocalInvoiceMedia,
@@ -36,10 +35,6 @@ function telegramIdentity(message: TelegramInboundMessage): object {
 }
 
 export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
-  constructor(configuration: SnapshotClientConfiguration) {
-    super(configuration);
-  }
-
   async preflight(): Promise<void> {
     await this.request(
       "v1/durable-runs/preflight",
@@ -88,6 +83,7 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
   }
 
   async findOpenInvoiceRun(options: {
+    updateId: number;
     chatId: number;
     actorId: number;
   }): Promise<OpenRunResponse> {
@@ -112,29 +108,31 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
     inputRevisionId: InputRevisionId;
     commandId: CommandId;
   }> {
+    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/clarifications`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/clarifications`,
       "POST",
-      options,
+      body,
       clarificationResponseSchema,
     );
   }
 
   async recordCommand(options: {
     runId: RunId;
-    kind: "approve" | "reject" | "cancel" | "status";
+    kind: "approve" | "reject" | "cancel";
     updateId: number;
     messageId: number;
     chatId: number;
     actorId: number;
   }): Promise<
     | { kind: "approve"; commandId: CommandId; approvalId: ApprovalId }
-    | { kind: "reject" | "cancel" | "status"; commandId: CommandId }
+    | { kind: "reject" | "cancel"; commandId: CommandId }
   > {
+    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/durable-runs/${encodeURIComponent(options.runId)}/invoice/commands`,
+      `v1/durable-runs/${encodeURIComponent(runId)}/invoice/commands`,
       "POST",
-      options,
+      body,
       commandResponseSchema,
     );
   }

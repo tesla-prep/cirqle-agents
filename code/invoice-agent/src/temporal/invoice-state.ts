@@ -55,6 +55,17 @@ export function initialInvoiceWorkflowState(): InvoiceWorkflowState {
   return "queued";
 }
 
+export function isInvoiceWorkflowCancellable(
+  state: InvoiceWorkflowState,
+): boolean {
+  return (
+    state === "queued" ||
+    state === "analyzing" ||
+    state === "awaiting_clarification" ||
+    state === "awaiting_approval"
+  );
+}
+
 export function nextInvoiceWorkflowAction(
   state: InvoiceWorkflowState,
 ): InvoiceWorkflowNextAction {

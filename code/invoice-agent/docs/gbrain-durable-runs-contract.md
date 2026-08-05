@@ -14,8 +14,9 @@
   terminal outcome и сроки хранения.
 - `run_snapshots`: неизменяемые версионированные payload агента.
 - `run_commands`: идемпотентные команды, actor и привязка к ревизии.
-- `side_effect_receipts`: результаты внешних side effect; для Invoice Agent
-  используется тип `revolut_draft` и ключ `inputRevisionId`.
+- `side_effect_receipts`: связь run с канонической квитанцией внешнего side
+  effect; для Invoice Agent используется тип `revolut_draft` и ключ
+  `inputRevisionId`, а provider outcome хранится в `revolut_draft_receipts`.
 - `delivery_receipts`: резервирование, подтверждение или неоднозначный результат
   отправки пользователю.
 
@@ -48,7 +49,7 @@ OAuth clients с этими scopes принадлежат только Worker и
 | `POST` | `/v1/durable-runs/invoice/sources/text` | Создать исходный текстовый snapshot; ключ — `(channel, updateId)`. |
 | `POST` | `/v1/durable-runs/invoice/sources/attachment` | Создать snapshot и долговечное вложение через multipart; ключ — `(channel, updateId)`. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/clarifications` | Добавить неизменяемую ревизию; ключ — Telegram `updateId`. |
-| `POST` | `/v1/durable-runs/{runId}/invoice/commands` | Записать `approve`, `reject`, `cancel` или `status`; ключ — `(kind, updateId)`. |
+| `POST` | `/v1/durable-runs/{runId}/invoice/commands` | Записать изменяющую состояние команду `approve`, `reject` или `cancel`; ключ — `(kind, updateId)`. `/status` выполняется как Temporal Query без записи команды. |
 
 Создание источника возвращает `created`, `existing` с теми же `runId`,
 `snapshotId`, `inputRevisionId` либо `busy`, если уже открыт другой invoice
@@ -66,7 +67,7 @@ run. Approval дополнительно возвращает `approvalId`, не
 | `POST` | `/v1/durable-runs/{runId}/invoice/review:prepare` | Подготовить review после draft-specific уточнения. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/approvals:validate` | Проверить actor и точное совпадение immutable revision. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/draft-input:load` | Повторно проверить approval и вернуть Worker полный draft input. |
-| `POST` | `/v1/durable-runs/{runId}/invoice/draft-receipts` | Сохранить draft ID и полный provider result; ключ — `inputRevisionId`. |
+| `POST` | `/v1/durable-runs/{runId}/invoice/draft-receipts` | Связать run с канонической provider receipt и подготовить delivery; ключ — `inputRevisionId`. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/draft-clarifications` | Создать новую immutable revision для banking или transfer reason. |
 | `POST` | `/v1/durable-runs/{runId}/invoice/draft-operator-receipts` | Зафиксировать безопасную категорию неизвестного/неповторяемого результата. |
 | `POST` | `/v1/durable-runs/{runId}/deliveries/{deliveryId}:reserve` | Атомарно вернуть `send`, уже `confirmed` либо `operator_required`. |
@@ -78,6 +79,8 @@ run. Approval дополнительно возвращает `approvalId`, не
 Analysis endpoints идемпотентны по `(runId, snapshotId, inputRevisionId)`.
 Draft receipt идемпотентна по `inputRevisionId`. Delivery endpoints
 идемпотентны по `deliveryId`; `reserve` обязан быть атомарным.
+Идентификаторы `runId` и `deliveryId`, уже присутствующие в path, не
+дублируются в JSON body.
 
 ## Ошибки и приватность
 
@@ -87,8 +90,8 @@ Draft receipt идемпотентна по `inputRevisionId`. Delivery endpoint
 - `429`/`5xx`/timeout: временная недоступность; повтор разрешён только для
   идемпотентных storage операций.
 
-Ответы Worker содержат только opaque ID, bounded status, имена полей схемы и
-delivery ID. Тексты инвойса, вопросы, Telegram ID, invoice values, draft ID и
+Ответы Worker содержат только используемые Workflow opaque ID, bounded status
+и delivery ID. Тексты инвойса, вопросы, Telegram ID, invoice values, draft ID и
 provider payload никогда не возвращаются в Temporal Activity result.
 
 ## Хранение и удаление
