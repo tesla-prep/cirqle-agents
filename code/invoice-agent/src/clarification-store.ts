@@ -14,11 +14,13 @@ type NeedsClarificationResult = Extract<
   AnalyzeInvoiceResult,
   { status: "needs_clarification" }
 >;
+type ClarificationAnswer = ClarificationContext["answers"][number];
 
 type ReleaseAttachment = (attachmentId: string) => Promise<void>;
 
 type AnalysisClarificationRecord = ClarificationRecord & {
   kind: "analysis";
+  answers: ClarificationAnswer[];
 };
 
 interface TransferReasonRecord {
@@ -111,14 +113,35 @@ export class ClarificationStore {
       throw new Error("Clarification state has no answerable question.");
     }
 
+    const pendingAnswer = { field: currentQuestion.field, answer };
+    const answersByField = new Map(
+      record.answers.map((acceptedAnswer) => [
+        acceptedAnswer.field,
+        acceptedAnswer,
+      ]),
+    );
+    answersByField.set(pendingAnswer.field, pendingAnswer);
+    const answers = [...answersByField.values()];
+    record.answers = answers;
+    const missingFields = [
+      ...new Set([
+        ...record.missingFields,
+        ...answers.map((acceptedAnswer) => acceptedAnswer.field),
+      ]),
+    ];
+    const partialInvoice = { ...record.partialInvoice };
+    for (const acceptedAnswer of answers) {
+      partialInvoice[acceptedAnswer.field] = null;
+    }
+
     return {
       kind: "analysis",
       inputRevisionId: record.inputRevisionId,
       source: record.source,
       context: clarificationContextSchema.parse({
-        partialInvoice: record.partialInvoice,
-        missingFields: record.missingFields,
-        answers: [{ field: currentQuestion.field, answer }],
+        partialInvoice,
+        missingFields,
+        answers,
       }),
     };
   }
@@ -134,8 +157,21 @@ export class ClarificationStore {
       options.source.type === "attachment"
         ? new Date(options.source.expiresAt).getTime()
         : undefined;
+    const previous = this.records.get(options.chatId);
+    const answersByField = new Map<InvoiceField, ClarificationAnswer>();
+    if (previous?.kind === "analysis") {
+      for (const answer of previous.answers) {
+        if (
+          !options.result.missingFields.includes(answer.field) &&
+          options.result.partialInvoice[answer.field] !== null
+        ) {
+          answersByField.set(answer.field, answer);
+        }
+      }
+    }
     const record: AnalysisClarificationRecord = {
       kind: "analysis",
+      answers: [...answersByField.values()],
       ...clarificationRecordSchema.parse({
         chatId: options.chatId,
         inputRevisionId: options.result.inputRevisionId,
