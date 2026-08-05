@@ -1,10 +1,17 @@
 # Invoice Agent
 
 Invoice Agent принимает текст, PDF и фотографии из Telegram, распознаёт инвойс
-через закрытый GBrain tool `analyze_invoice` и детерминированно создаёт черновик
-платежа в Revolut. Invoice Agent использует структурированный результат MCP
-напрямую: отдельная модель больше не пересказывает и не преобразует ответ
-анализатора. Draft tool application code также вызывает напрямую.
+через OpenAI Agents SDK и детерминированно создаёт черновик платежа в Revolut.
+Модель маршрутизирует tools, но run останавливается на `analyze_invoice`:
+application code использует структурированный результат MCP напрямую, без
+модельного пересказа. Draft tool application code также вызывает напрямую.
+
+Мозг пилота — существующий Codex provider внутри GBrain. Invoice Agent использует
+стандартный `OpenAIProvider` Agents SDK против Responses-compatible GBrain
+endpoint и не запускает локальный Codex/Claude CLI. Device authentication,
+обновление токенов и model discovery остаются в GBrain. `OPENAI_API_KEY`,
+`CODEX_API_KEY` и `ANTHROPIC_API_KEY` в Invoice Agent не нужны. Hosted OpenAI
+tracing и sensitive-data logging отключены.
 
 ## Workflow и границы
 
@@ -13,13 +20,16 @@ Invoice Agent принимает текст, PDF и фотографии из Te
    revision и повторно используют исходный text/attachment.
 3. Текст передаётся inline в bounded-виде. PDF/JPEG/PNG/WEBP сначала скачивается
    во временный каталог `0700`, проверяется и загружается в attachment ingress.
-4. `analyze_invoice` получает flat v1 input: `inputRevisionId` и ровно один из
+4. Модель получает flat v1 input: `inputRevisionId` и ровно один из
    bounded `text` либо opaque `attachmentId` с `mediaType`. Bounded Telegram
    caption передаётся рядом с attachment как untrusted `supplementalText` и
    сохраняется между уточнениями. File URL, bot token и local path в MCP не
    передаются.
-5. `analysis_complete` принимается только после schema validation, проверки
-   обязательных полей и точного совпадения `inputRevisionId`.
+5. Модель видит только GBrain tools `query`, `search`, `get_page` и Invoice tool
+   `analyze_invoice`. После `analyze_invoice` Agents SDK завершает run его tool
+   result без дополнительного модельного шага. Результат принимается только
+   после schema validation, проверки обязательных полей и точного совпадения
+   `inputRevisionId`.
 6. Все недостающие поля показываются одним сообщением. Пользователь может
    ответить по одному либо сразу несколькими строками `field: value`.
 7. Отдельный MCP-клиент со scope `revolut_draft` вызывает только
@@ -36,11 +46,29 @@ Invoice Agent создаёт только черновик. Отправка, п
 одобрение платежа не входят в его capabilities. Дополнительного Telegram-
 подтверждения перед созданием черновика нет.
 
+## GBrain model endpoint
+
+GBrain должен опубликовать используемую Invoice Agent часть OpenAI Responses
+contract поверх уже существующего Codex provider: instructions/history,
+function tools, tool results, structured output и non-streaming response.
+
+Codex subscription/device authentication настраивается на стороне GBrain.
+`GBRAIN_MODEL_AUTH_TOKEN` — отдельный service credential между Invoice Agent и
+GBrain, а не upstream OpenAI API key. Consumer-side provider fallback отсутствует.
+
 ## Обязательная конфигурация
 
 ```sh
 export TELEGRAM_BOT_TOKEN='deployment secret'
 export TELEGRAM_ALLOWED_USER_IDS='123456789,987654321'
+
+export GBRAIN_MODEL_BASE_URL='https://gbrain.example/v1'
+export GBRAIN_MODEL_NAME='codex'
+export GBRAIN_MODEL_AUTH_TOKEN='deployment secret'
+
+export GBRAIN_MCP_URL='https://gbrain.example/mcp'
+export GBRAIN_MCP_CLIENT_ID='cirqle-invoice-agent'
+export GBRAIN_MCP_CLIENT_SECRET='deployment secret'
 
 export INVOICE_MCP_URL='https://invoice.example/mcp'
 export INVOICE_MCP_CLIENT_ID='cirqle-invoice-agent'
@@ -53,11 +81,11 @@ export REVOLUT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
 export ATTACHMENT_UPLOAD_URL='https://invoice.example/invoice-attachments'
 ```
 
-MCP URL могут совпадать. Два клиента остаются логически и credential-wise
-раздельными: Invoice client запрашивает scope `invoice_analysis`, Revolut draft
-client — sibling scope `revolut_draft`. Для draft client зарегистрируйте
-отдельный confidential OAuth client; административные scopes не заменяют
-`revolut_draft`. MCP SDK
+MCP URL могут совпадать. Три клиента остаются логически и credential-wise
+раздельными: GBrain client запрашивает scope `read`, Invoice client — sibling
+scope `invoice_analysis`, Revolut draft client — sibling scope
+`revolut_draft`. Для draft client зарегистрируйте отдельный confidential OAuth
+client; `read` и административные scopes не заменяют `revolut_draft`. MCP SDK
 выполняет OAuth discovery, `client_credentials`, token cache и обновление после
 `401`. Attachment ingress переиспользует bearer token и client identity Invoice
 MCP, отдельный attachment secret не нужен. Если secret хранится под другим
@@ -91,12 +119,15 @@ path metadata не принимаются. Ответ имеет camelCase v1 co
 | `MAX_MEDIA_BYTES` | `10485760` |
 | `MAX_QUEUE_SIZE` | `20` |
 | `MAX_CONCURRENT_RUNS` | `2` |
+| `MAX_MODEL_TURNS` | `8` |
 | `MCP_TIMEOUT_MS` | `30000` |
 | `RUN_TIMEOUT_MS` | `180000` |
 | `CLARIFICATION_TTL_MS` | `1800000` |
 
-Локальные model subprocesses и второй model loop отсутствуют. MCP-вызовы
-ограничены `MCP_TIMEOUT_MS`; `RUN_TIMEOUT_MS` задаёт окно очистки временных файлов.
+Локальные model subprocesses отсутствуют. После `analyze_invoice` второй
+model loop не запускается: tool result сразу становится результатом run.
+MCP-вызовы ограничены `MCP_TIMEOUT_MS`; `RUN_TIMEOUT_MS` задаёт окно очистки
+временных файлов.
 
 ## Запуск
 
@@ -109,8 +140,9 @@ npm run build --workspace @cirqle/invoice-agent
 npm start --workspace @cirqle/invoice-agent
 ```
 
-Startup завершится до polling, если обязательная MCP/attachment configuration
-невалидна либо MCP endpoint/tool contract недоступен. Одновременно
+Startup завершится до polling, если обязательная model/MCP/attachment
+configuration невалидна либо MCP endpoint/tool contract недоступен. Фактическая
+готовность GBrain model endpoint проверяется первым model request. Одновременно
 должен работать только один long-polling process с данным Telegram bot token.
 
 ## Требуемая ревизия GBrain и развёртывание

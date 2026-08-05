@@ -1,6 +1,7 @@
 import {
   connectMcpServers,
   MCPServerStreamableHttp,
+  type MCPServer,
   type MCPServers,
 } from "@openai/agents";
 import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
@@ -11,7 +12,6 @@ import type { InvoiceAgentConfiguration } from "./config.js";
 import {
   INVOICE_FIELDS,
   analyzeInvoiceResultSchema,
-  type AnalyzeInvoiceInput,
   type InvoiceData,
   type AnalyzeInvoiceResult,
 } from "./invoice-domain.js";
@@ -23,6 +23,7 @@ import {
   type RevolutDraftResult,
 } from "./revolut-draft-domain.js";
 
+const GBRAIN_TOOL_NAMES = ["query", "search", "get_page"] as const;
 const INVOICE_TOOL_NAMES = ["analyze_invoice"] as const;
 const REVOLUT_DRAFT_TOOL_NAME = "create_revolut_invoice_payment_draft";
 const REVOLUT_DRAFT_TOOL_NAMES = [REVOLUT_DRAFT_TOOL_NAME] as const;
@@ -59,11 +60,11 @@ export class McpIntegrationError extends Error {
 }
 
 function createMcpServer(options: {
-  name: "invoice" | "revolut_draft";
+  name: "gbrain" | "invoice" | "revolut_draft";
   url: string;
   clientId: string;
   clientSecret: string;
-  scope: "invoice_analysis" | "revolut_draft";
+  scope: "read" | "invoice_analysis" | "revolut_draft";
   allowedTools: readonly string[];
   timeoutMs: number;
   useStructuredContent?: boolean;
@@ -243,6 +244,7 @@ function parseMcpTextPayload(content: Array<{ type: string; [key: string]: unkno
 }
 
 export class InvoiceMcpConnections {
+  readonly gbrain: MCPServerStreamableHttp;
   readonly invoice: MCPServerStreamableHttp;
   readonly revolutDraft: MCPServerStreamableHttp;
   private managedServers: MCPServers | undefined;
@@ -253,6 +255,15 @@ export class InvoiceMcpConnections {
   constructor(configuration: InvoiceAgentConfiguration) {
     this.timeoutMs = configuration.limits.mcpTimeoutMs;
     this.invoiceMcpUrl = configuration.invoiceMcpUrl;
+    this.gbrain = createMcpServer({
+      name: "gbrain",
+      url: configuration.gbrainMcpUrl,
+      clientId: configuration.gbrainMcpClientId,
+      clientSecret: configuration.gbrainMcpClientSecret,
+      scope: "read",
+      allowedTools: GBRAIN_TOOL_NAMES,
+      timeoutMs: this.timeoutMs,
+    });
     const invoiceServer = createMcpServer({
       name: "invoice",
       url: configuration.invoiceMcpUrl,
@@ -276,8 +287,12 @@ export class InvoiceMcpConnections {
     });
   }
 
-  private get allServers(): MCPServerStreamableHttp[] {
-    return [this.invoice, this.revolutDraft];
+  get servers(): MCPServer[] {
+    return [this.gbrain, this.invoice];
+  }
+
+  private get allServers(): MCPServer[] {
+    return [...this.servers, this.revolutDraft];
   }
 
   async connectAndPreflight(): Promise<void> {
@@ -344,44 +359,6 @@ export class InvoiceMcpConnections {
     return token;
   }
 
-  async analyzeInvoice(
-    input: AnalyzeInvoiceInput,
-    signal?: AbortSignal,
-  ): Promise<AnalyzeInvoiceResult> {
-    try {
-      const callResult = await this.invoice.callToolResult(
-        "analyze_invoice",
-        input,
-        null,
-        signal ? { signal } : undefined,
-      );
-      const payload = callResult.structuredContent ??
-        parseMcpTextPayload(callResult.content);
-
-      if (callResult.isError === true) {
-        const genericError = z
-          .object({ error: z.string() })
-          .passthrough()
-          .safeParse(payload);
-        if (
-          genericError.success &&
-          (genericError.data.error === "permission_denied" ||
-            genericError.data.error === "unauthorized")
-        ) {
-          throw new McpIntegrationError("auth");
-        }
-        throw new McpIntegrationError("tool_error");
-      }
-
-      return parseAnalyzeInvoicePayload(payload, input.inputRevisionId);
-    } catch (error) {
-      if (error instanceof McpIntegrationError) {
-        throw error;
-      }
-      classifyMcpFailure(error, "invalid_output");
-    }
-  }
-
   async createRevolutInvoicePaymentDraft(options: {
     inputRevisionId: string;
     invoice: InvoiceData;
@@ -438,10 +415,12 @@ export class InvoiceMcpConnections {
 
   private async preflightToolContracts(): Promise<void> {
     try {
-      const [invoiceTools, revolutDraftTools] = await Promise.all([
+      const [gbrainTools, invoiceTools, revolutDraftTools] = await Promise.all([
+        this.gbrain.listTools(),
         this.invoice.listTools(),
         this.revolutDraft.listTools(),
       ]);
+      requireNamedTools(gbrainTools, GBRAIN_TOOL_NAMES);
       requireNamedTools(invoiceTools, INVOICE_TOOL_NAMES);
       requireAnalyzeInvoiceContract(invoiceTools);
       requireNamedTools(revolutDraftTools, REVOLUT_DRAFT_TOOL_NAMES);
@@ -452,12 +431,31 @@ export class InvoiceMcpConnections {
   }
 }
 
-function parseAnalyzeInvoicePayload(
-  payload: unknown,
+function unwrapMcpToolOutput(rawOutput: string): unknown {
+  const parsed: unknown = JSON.parse(rawOutput);
+
+  if (
+    typeof parsed === "object" &&
+    parsed !== null &&
+    "type" in parsed &&
+    parsed.type === "text" &&
+    "text" in parsed &&
+    typeof parsed.text === "string"
+  ) {
+    return JSON.parse(parsed.text);
+  }
+
+  return parsed;
+}
+
+export function parseAnalyzeInvoiceToolOutput(
+  rawOutput: string,
   expectedInputRevisionId: string,
 ): AnalyzeInvoiceResult {
   try {
-    const result = analyzeInvoiceResultSchema.parse(payload);
+    const result = analyzeInvoiceResultSchema.parse(
+      unwrapMcpToolOutput(rawOutput),
+    );
 
     if (result.inputRevisionId !== expectedInputRevisionId) {
       throw new McpIntegrationError("invalid_output");

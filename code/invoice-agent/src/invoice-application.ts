@@ -1,3 +1,5 @@
+import { MaxTurnsExceededError } from "@openai/agents";
+
 import {
   AttachmentIngressError,
   AttachmentUploader,
@@ -7,7 +9,6 @@ import { ClarificationStore } from "./clarification-store.js";
 import type { InvoiceAgentConfiguration } from "./config.js";
 import {
   type AnalyzeInvoiceInput,
-  type AnalyzeInvoiceResult,
   type InvoiceData,
   type InvoiceSource,
 } from "./invoice-domain.js";
@@ -17,9 +18,16 @@ import {
   boundedInvoiceText,
   createAnalyzeInvoiceInput,
   createInputRevisionId,
+  serializeAgentInput,
   textInvoiceSource,
   InvoiceInputError,
 } from "./invoice-input.js";
+import { createInvoiceRecognitionAgent } from "./invoice-recognition-agent.js";
+import {
+  InvoiceAgentRuntime,
+  InvoiceEvidenceError,
+  type ValidatedInvoiceRun,
+} from "./invoice-runtime.js";
 import {
   McpIntegrationError,
   type InvoiceMcpConnections,
@@ -144,6 +152,8 @@ function mapApplicationError(error: unknown): InvoiceApplicationResult {
     return { kind: "technical_error", code: "timeout" };
   }
   if (
+    error instanceof MaxTurnsExceededError ||
+    error instanceof InvoiceEvidenceError ||
     error instanceof McpIntegrationError ||
     error instanceof AttachmentIngressError ||
     error instanceof RunQueueError
@@ -158,9 +168,10 @@ export class InvoiceRecognitionApplication {
   private readonly configuration: InvoiceAgentConfiguration;
   private readonly attachmentUploader: AttachmentUploader;
   private readonly clarificationStore: ClarificationStore;
-  private readonly mcpConnections: InvoiceMcpConnections;
+  private readonly runtime: InvoiceAgentRuntime;
   private readonly queue: BoundedRunQueue;
   private readonly draftWorkflow: RevolutDraftWorkflow;
+  private readonly agent;
   private readonly activeChats = new Set<number>();
   private readonly activeChatControllers = new Map<number, AbortController>();
   private readonly chatsWithStartedDraft = new Set<number>();
@@ -170,7 +181,6 @@ export class InvoiceRecognitionApplication {
     mcpConnections: InvoiceMcpConnections,
   ) {
     this.configuration = configuration;
-    this.mcpConnections = mcpConnections;
     this.attachmentUploader = new AttachmentUploader(
       configuration,
       async (refresh) => await mcpConnections.getInvoiceAccessToken(refresh),
@@ -185,9 +195,14 @@ export class InvoiceRecognitionApplication {
       this.clarificationStore,
       mcpConnections,
     );
+    this.runtime = new InvoiceAgentRuntime(configuration);
     this.queue = new BoundedRunQueue(
       configuration.limits.maxConcurrentRuns,
       configuration.limits.maxQueueSize,
+    );
+    this.agent = createInvoiceRecognitionAgent(
+      mcpConnections.servers,
+      configuration.gbrainModelName,
     );
   }
 
@@ -251,6 +266,7 @@ export class InvoiceRecognitionApplication {
     }
     await this.queue.shutdown();
     await this.clarificationStore.clearAll();
+    await this.runtime.close();
   }
 
   private async process(
@@ -279,14 +295,16 @@ export class InvoiceRecognitionApplication {
     let attachmentTransferredToClarification = false;
 
     try {
-      const analysis = await this.mcpConnections.analyzeInvoice(
-        prepared.input,
+      const run = await this.runtime.run(
+        this.agent,
+        serializeAgentInput(prepared.input),
+        prepared.input.inputRevisionId,
         signal,
       );
       signal.throwIfAborted();
       const result = await this.handleRunResult(
         message.chatId,
-        analysis,
+        run,
         prepared.source,
         signal,
       );
@@ -398,11 +416,12 @@ export class InvoiceRecognitionApplication {
 
   private async handleRunResult(
     chatId: number,
-    analysis: AnalyzeInvoiceResult,
+    run: ValidatedInvoiceRun,
     source: InvoiceSource,
     signal?: AbortSignal,
   ): Promise<InvoiceApplicationResult> {
     signal?.throwIfAborted();
+    const analysis = run.result;
     if (analysis.status === "needs_clarification") {
       const questionsByField = new Map(
         analysis.questions.map((question) => [question.field, question]),
