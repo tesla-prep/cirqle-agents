@@ -27,6 +27,13 @@ const invoiceAgentEnvironmentSchema = z.object({
     .trim()
     .min(1)
     .default("INVOICE_MCP_CLIENT_SECRET"),
+  REVOLUT_DRAFT_MCP_URL: z.url(),
+  REVOLUT_DRAFT_MCP_CLIENT_ID: z.string().trim().min(1),
+  REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("REVOLUT_DRAFT_MCP_CLIENT_SECRET"),
   ATTACHMENT_UPLOAD_URL: z.url(),
   MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
   MAX_MEDIA_BYTES: positiveInteger
@@ -54,6 +61,9 @@ export interface InvoiceAgentConfiguration {
   gbrainMcpClientSecret: string;
   invoiceMcpClientId: string;
   invoiceMcpClientSecret: string;
+  revolutDraftMcpUrl: string;
+  revolutDraftMcpClientId: string;
+  revolutDraftMcpClientSecret: string;
   attachmentUploadUrl: string;
   limits: {
     maxTextCharacters: number;
@@ -132,6 +142,12 @@ export function readInvoiceAgentConfiguration(
       invoiceMcpClientSecret: readSecretReference(
         environment,
         parsed.INVOICE_MCP_CLIENT_SECRET_ENV,
+      ),
+      revolutDraftMcpUrl: parsed.REVOLUT_DRAFT_MCP_URL,
+      revolutDraftMcpClientId: parsed.REVOLUT_DRAFT_MCP_CLIENT_ID,
+      revolutDraftMcpClientSecret: readSecretReference(
+        environment,
+        parsed.REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV,
       ),
       attachmentUploadUrl: parsed.ATTACHMENT_UPLOAD_URL,
       limits: {
