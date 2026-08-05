@@ -421,17 +421,20 @@ export class InvoiceRecognitionApplication {
     signal?: AbortSignal,
   ): Promise<InvoiceApplicationResult> {
     signal?.throwIfAborted();
-    if (run.result.status === "needs_clarification") {
-      const result = run.result;
-      const question = result.questions.find((candidate) =>
-        result.missingFields.includes(candidate.field),
+    const analysis = run.result;
+    if (analysis.status === "needs_clarification") {
+      const questionsByField = new Map(
+        analysis.questions.map((question) => [question.field, question]),
       );
-      if (!question) {
+      const questions = analysis.missingFields
+        .map((field) => questionsByField.get(field))
+        .filter((question) => question !== undefined);
+      if (questions.length !== analysis.missingFields.length) {
         throw new McpIntegrationError("invalid_output");
       }
       await this.clarificationStore.set({
         chatId,
-        result,
+        result: analysis,
         source,
       });
       if (signal?.aborted) {
@@ -440,19 +443,21 @@ export class InvoiceRecognitionApplication {
       }
       return {
         kind: "needs_clarification",
-        questions: [question.question],
+        questions: questions.map(
+          (question) => `${question.field}: ${question.question}`,
+        ),
       };
     }
 
-    if (run.result.status === "not_invoice") {
+    if (analysis.status === "not_invoice") {
       await this.clarificationStore.clear(chatId);
       return { kind: "not_invoice" };
     }
 
     return await this.createDraft({
       chatId,
-      inputRevisionId: run.result.inputRevisionId,
-      invoice: run.result.invoice,
+      inputRevisionId: analysis.inputRevisionId,
+      invoice: analysis.invoice,
       source,
       ...(signal ? { signal } : {}),
     });

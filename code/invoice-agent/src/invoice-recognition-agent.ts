@@ -1,6 +1,6 @@
 import { Agent, type MCPServer } from "@openai/agents";
 
-import { invoiceAgentFinalOutputSchema } from "./invoice-domain.js";
+const ANALYZE_INVOICE_TOOL_NAME = "mcp_invoice__analyze_invoice";
 
 const INVOICE_AGENT_INSTRUCTIONS = `
 You are the specialized CIRQLE Invoice Agent.
@@ -18,19 +18,18 @@ first call mcp_gbrain__query, mcp_gbrain__search, or mcp_gbrain__get_page when
 internal knowledge is genuinely needed, but GBrain output never replaces the
 invoice analyzer.
 
-Do not invent, infer, or silently change invoice values. After the analyzer
-returns, emit a final structured output under the result property that exactly
-preserves schemaVersion, status, inputRevisionId, invoice or partialInvoice,
-fieldAssessments, missingFields, field-bound questions, blockingAmbiguities,
-and not-invoice reason/evidence as applicable. Do not expose or request banking,
-payment, shell, browser, file-write, or administration capabilities. This agent
-never creates or sends a payment and never asks for pre-draft human approval.
+Do not invent, infer, or silently change invoice values. The application uses
+the validated analyze_invoice tool result directly and ends the run as soon as
+that tool completes, so do not restate or transform its output. Do not expose or
+request banking, payment, shell, browser, file-write, or administration
+capabilities. This agent never creates or sends a payment and never asks for
+pre-draft human approval.
 `.trim();
 
 export function createInvoiceRecognitionAgent(
   mcpServers: MCPServer[],
   modelName: string,
-): Agent<unknown, typeof invoiceAgentFinalOutputSchema> {
+): Agent<unknown> {
   return new Agent({
     name: "CIRQLE Invoice Agent",
     instructions: INVOICE_AGENT_INSTRUCTIONS,
@@ -45,6 +44,8 @@ export function createInvoiceRecognitionAgent(
       includeServerInToolNames: true,
       errorFunction: null,
     },
-    outputType: invoiceAgentFinalOutputSchema,
+    toolUseBehavior: {
+      stopAtToolNames: [ANALYZE_INVOICE_TOOL_NAME],
+    },
   });
 }

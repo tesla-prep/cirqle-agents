@@ -133,8 +133,7 @@ export class RevolutDraftWorkflow {
   ): Promise<RevolutDraftWorkflowResult | undefined> {
     if (error.code === "revolut_counterparty_details_required") {
       const clarification = parseBankingClarification(error.details);
-      const question = clarification?.questions[0];
-      if (clarification && question) {
+      if (clarification && clarification.questions.length > 0) {
         await this.clarificationStore.setBanking({
           chatId: options.chatId,
           inputRevisionId: options.inputRevisionId,
@@ -145,7 +144,9 @@ export class RevolutDraftWorkflow {
         });
         return {
           kind: "banking_clarification",
-          questions: [question.question],
+          questions: clarification.questions.map(
+            (question) => `${question.field}: ${question.question}`,
+          ),
         };
       }
     }

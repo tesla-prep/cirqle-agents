@@ -2,8 +2,9 @@
 
 Invoice Agent принимает текст, PDF и фотографии из Telegram, распознаёт инвойс
 через OpenAI Agents SDK и детерминированно создаёт черновик платежа в Revolut.
-Модель участвует только в распознавании и уточнении полей; draft tool вызывает
-application code напрямую после проверки результата анализатора.
+Модель маршрутизирует tools, но run останавливается на `analyze_invoice`:
+application code использует структурированный результат MCP напрямую, без
+модельного пересказа. Draft tool application code также вызывает напрямую.
 
 Мозг пилота — существующий Codex provider внутри GBrain. Invoice Agent использует
 стандартный `OpenAIProvider` Agents SDK против Responses-compatible GBrain
@@ -19,16 +20,18 @@ tracing и sensitive-data logging отключены.
    revision и повторно используют исходный text/attachment.
 3. Текст передаётся inline в bounded-виде. PDF/JPEG/PNG/WEBP сначала скачивается
    во временный каталог `0700`, проверяется и загружается в attachment ingress.
-4. Модель получает только flat v1 input: `inputRevisionId` и ровно один из
+4. Модель получает flat v1 input: `inputRevisionId` и ровно один из
    bounded `text` либо opaque `attachmentId` с `mediaType`. Bounded Telegram
    caption передаётся рядом с attachment как untrusted `supplementalText` и
-   сохраняется между уточнениями. File URL, bot token, local path, Base64 и
-   document bytes модели не передаются.
-5. Модель видит только `gbrain` tools `query`, `search`, `get_page` и Invoice tool
-   `analyze_invoice`. Agents SDK публикует их с server prefix.
-6. `analysis_complete` принимается только при наличии успешного
-   `analyze_invoice` для текущей revision и полном совпадении final output с
-   validated tool evidence.
+   сохраняется между уточнениями. File URL, bot token и local path в MCP не
+   передаются.
+5. Модель видит только GBrain tools `query`, `search`, `get_page` и Invoice tool
+   `analyze_invoice`. После `analyze_invoice` Agents SDK завершает run его tool
+   result без дополнительного модельного шага. Результат принимается только
+   после schema validation, проверки обязательных полей и точного совпадения
+   `inputRevisionId`.
+6. Все недостающие поля показываются одним сообщением. Пользователь может
+   ответить по одному либо сразу несколькими строками `field: value`.
 7. Отдельный MCP-клиент со scope `revolut_draft` вызывает только
    `create_revolut_invoice_payment_draft`. Этот клиент и tool не передаются
    модели.
@@ -64,9 +67,10 @@ export GBRAIN_MODEL_NAME='codex'
 export GBRAIN_MODEL_AUTH_TOKEN='deployment secret'
 
 export GBRAIN_MCP_URL='https://gbrain.example/mcp'
-export INVOICE_MCP_URL='https://invoice.example/mcp'
 export GBRAIN_MCP_CLIENT_ID='cirqle-invoice-agent'
 export GBRAIN_MCP_CLIENT_SECRET='deployment secret'
+
+export INVOICE_MCP_URL='https://invoice.example/mcp'
 export INVOICE_MCP_CLIENT_ID='cirqle-invoice-agent'
 export INVOICE_MCP_CLIENT_SECRET='deployment secret'
 
@@ -120,8 +124,10 @@ path metadata не принимаются. Ответ имеет camelCase v1 co
 | `RUN_TIMEOUT_MS` | `180000` |
 | `CLARIFICATION_TTL_MS` | `1800000` |
 
-Локальные model subprocesses отсутствуют. Model request ограничивается общим
-`RUN_TIMEOUT_MS`; tool loop дополнительно ограничен `MAX_MODEL_TURNS`.
+Локальные model subprocesses отсутствуют. После `analyze_invoice` второй
+model loop не запускается: tool result сразу становится результатом run.
+MCP-вызовы ограничены `MCP_TIMEOUT_MS`; `RUN_TIMEOUT_MS` задаёт окно очистки
+временных файлов.
 
 ## Запуск
 
@@ -141,12 +147,10 @@ configuration невалидна либо MCP endpoint/tool contract недос�
 
 ## Требуемая ревизия GBrain и развёртывание
 
-До merge draft tool в основную ветку GBrain разворачивайте revision
-`195f15ee3ef9d2b6543d16396d0e377748c0d002` из ветки
-`codex/add-revolut-invoice-payment-draft-tool`. Она содержит закрытый входной
-контракт `create_revolut_invoice_payment_draft`, sibling scope
-`revolut_draft`, provider read-back и идемпотентность по OAuth client ID и
-`inputRevisionId`. Более ранний GBrain не пройдёт startup preflight.
+GBrain должен содержать закрытые контракты `analyze_invoice` с
+`supplementalText` и `create_revolut_invoice_payment_draft`, sibling scopes
+`invoice_analysis`/`revolut_draft`, provider read-back и идемпотентность по OAuth
+client ID и `inputRevisionId`. Более ранняя версия не пройдёт startup preflight.
 
 Порядок controlled smoke в staging:
 

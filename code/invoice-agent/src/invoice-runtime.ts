@@ -6,11 +6,7 @@ import {
 } from "@openai/agents";
 
 import type { InvoiceAgentConfiguration } from "./config.js";
-import {
-  analyzeInvoiceResultSchema,
-  invoiceAgentFinalOutputSchema,
-  type AnalyzeInvoiceResult,
-} from "./invoice-domain.js";
+import type { AnalyzeInvoiceResult } from "./invoice-domain.js";
 import { parseAnalyzeInvoiceToolOutput } from "./mcp-clients.js";
 
 interface ObservedToolCall {
@@ -39,19 +35,9 @@ export interface ValidatedInvoiceRun {
 }
 
 export class InvoiceEvidenceError extends Error {
-  readonly code:
-    | "analyzer_missing"
-    | "final_mismatch"
-    | "invalid_final"
-    | "stale_revision";
+  readonly code: "analyzer_missing" | "stale_revision";
 
-  constructor(
-    code:
-      | "analyzer_missing"
-      | "final_mismatch"
-      | "invalid_final"
-      | "stale_revision",
-  ) {
+  constructor(code: "analyzer_missing" | "stale_revision") {
     super(`Invoice evidence gate rejected the run: ${code}.`);
     this.name = "InvoiceEvidenceError";
     this.code = code;
@@ -74,33 +60,13 @@ function isAnalyzeInvoiceTool(toolName: string): boolean {
   return toolName === "mcp_invoice__analyze_invoice";
 }
 
-function validateFinalEvidence(
-  state: InvoiceRunState,
-  finalOutput: unknown,
-): ValidatedInvoiceRun {
-  let finalResult: AnalyzeInvoiceResult;
-
-  try {
-    finalResult = invoiceAgentFinalOutputSchema.parse(finalOutput).result;
-  } catch {
-    throw new InvoiceEvidenceError("invalid_final");
-  }
-
+function validateAnalyzerEvidence(state: InvoiceRunState): ValidatedInvoiceRun {
   const evidence = state.analyzerEvidence;
   if (!evidence) {
     throw new InvoiceEvidenceError("analyzer_missing");
   }
-  if (
-    evidence.result.inputRevisionId !== state.inputRevisionId ||
-    finalResult.inputRevisionId !== state.inputRevisionId
-  ) {
+  if (evidence.result.inputRevisionId !== state.inputRevisionId) {
     throw new InvoiceEvidenceError("stale_revision");
-  }
-  if (
-    JSON.stringify(analyzeInvoiceResultSchema.parse(finalResult)) !==
-    JSON.stringify(evidence.result)
-  ) {
-    throw new InvoiceEvidenceError("final_mismatch");
   }
 
   return {
@@ -184,7 +150,7 @@ export class InvoiceAgentRuntime {
   }
 
   async run(
-    agent: Agent<unknown, typeof invoiceAgentFinalOutputSchema>,
+    agent: Agent<unknown>,
     serializedInput: string,
     inputRevisionId: string,
     signal?: AbortSignal,
@@ -198,12 +164,12 @@ export class InvoiceAgentRuntime {
     const runSignal = signal
       ? AbortSignal.any([signal, timeoutSignal])
       : timeoutSignal;
-    const result = await this.runner.run(agent, serializedInput, {
+    await this.runner.run(agent, serializedInput, {
       context: state,
       maxTurns: this.maxTurns,
       signal: runSignal,
     });
 
-    return validateFinalEvidence(state, result.finalOutput);
+    return validateAnalyzerEvidence(state);
   }
 }
