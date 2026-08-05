@@ -1,117 +1,271 @@
 import { z } from "zod";
 
-const decimalAmountSchema = z.string().regex(/^\d+(?:\.\d{1,4})?$/);
-const isoCurrencySchema = z.string().regex(/^[A-Z]{3}$/);
-const isoDateSchema = z.string().date();
+const INVOICE_FIELDS = [
+  "supplierName",
+  "supplierAddress",
+  "supplierTaxId",
+  "supplierRegistrationId",
+  "paymentRecipientName",
+  "invoiceNumber",
+  "invoiceDate",
+  "amount",
+  "currency",
+  "dueDate",
+  "paymentReference",
+  "paymentPurpose",
+  "iban",
+  "bicSwift",
+  "accountNumber",
+  "routingCode",
+  "bankName",
+] as const;
 
-const invoiceDataSchema = z.object({
-  supplier: z.string().trim().min(1).optional(),
-  invoiceNumber: z.string().trim().min(1).optional(),
-  invoiceDate: isoDateSchema.optional(),
-  amount: decimalAmountSchema.optional(),
-  currency: isoCurrencySchema.optional(),
-  dueDate: isoDateSchema.optional(),
-  paymentReference: z.string().trim().min(1).optional(),
-  iban: z.string().trim().min(1).optional(),
-  bicSwift: z.string().trim().min(1).optional(),
-  accountNumber: z.string().trim().min(1).optional(),
-  routingCode: z.string().trim().min(1).optional(),
-  bankName: z.string().trim().min(1).optional(),
-});
+const supportedMediaTypeSchema = z.enum([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+const nullableInvoiceValueSchema = z.string().trim().min(1).max(10_000).nullable();
 
-const completeInvoiceDataSchema = invoiceDataSchema.extend({
-  supplier: z.string().trim().min(1),
-  amount: decimalAmountSchema,
-  currency: isoCurrencySchema,
-  paymentReference: z.string().trim().min(1),
-});
+const inputRevisionIdSchema = z
+  .string()
+  .min(1)
+  .max(200)
+  .refine(
+    (value) =>
+      value.trim().length > 0 &&
+      ![...value].some((character) => {
+        const codePoint = character.codePointAt(0) ?? 0;
+        return codePoint <= 31 || codePoint === 127;
+      }),
+  );
 
-const invoiceEvidenceSchema = z.object({
-  field: z.string().trim().min(1),
-  confidence: z.number().min(0).max(1),
-  sourceReference: z.string().trim().min(1),
-  observedValue: z.string().optional(),
-});
+const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
 
-const analysisIdentitySchema = z.object({
-  inputRevisionId: z.uuid(),
-  evidence: z.array(invoiceEvidenceSchema),
+const invoiceDataSchema = z
+  .object({
+    supplierName: nullableInvoiceValueSchema,
+    supplierAddress: nullableInvoiceValueSchema,
+    supplierTaxId: nullableInvoiceValueSchema,
+    supplierRegistrationId: nullableInvoiceValueSchema,
+    paymentRecipientName: nullableInvoiceValueSchema,
+    invoiceNumber: nullableInvoiceValueSchema,
+    invoiceDate: nullableInvoiceValueSchema,
+    amount: nullableInvoiceValueSchema,
+    currency: nullableInvoiceValueSchema,
+    dueDate: nullableInvoiceValueSchema,
+    paymentReference: nullableInvoiceValueSchema,
+    paymentPurpose: nullableInvoiceValueSchema,
+    iban: nullableInvoiceValueSchema,
+    bicSwift: nullableInvoiceValueSchema,
+    accountNumber: nullableInvoiceValueSchema,
+    routingCode: nullableInvoiceValueSchema,
+    bankName: nullableInvoiceValueSchema,
+  })
+  .strict();
+
+const evidenceItemSchema = z
+  .object({
+    source: z.enum(["document", "clarification"]),
+    page: z.number().int().positive().nullable(),
+    text: z.string().trim().min(1),
+  })
+  .strict();
+
+const fieldAssessmentSchema = z
+  .object({
+    field: invoiceFieldSchema,
+    confidence: z.enum(["high", "medium", "low"]),
+    evidence: z.array(evidenceItemSchema).min(1).max(4),
+  })
+  .strict();
+
+const clarificationQuestionSchema = z
+  .object({
+    field: invoiceFieldSchema,
+    question: z.string().trim().min(1),
+  })
+  .strict();
+
+export const clarificationContextSchema = z
+  .object({
+    partialInvoice: invoiceDataSchema,
+    missingFields: z.array(invoiceFieldSchema).max(INVOICE_FIELDS.length),
+    answers: z
+      .array(
+        z
+          .object({
+            field: invoiceFieldSchema,
+            answer: z.string().trim().min(1).max(5_000),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(INVOICE_FIELDS.length),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    if (JSON.stringify(value).length > 100_000) {
+      context.addIssue({
+        code: "custom",
+        message: "clarificationContext exceeds 100,000 characters",
+      });
+    }
+
+    const missingFields = new Set(value.missingFields);
+    if (missingFields.size !== value.missingFields.length) {
+      context.addIssue({
+        code: "custom",
+        path: ["missingFields"],
+        message: "missingFields must be unique",
+      });
+    }
+
+    const answeredFields = new Set<InvoiceField>();
+    for (const [index, answer] of value.answers.entries()) {
+      if (!missingFields.has(answer.field)) {
+        context.addIssue({
+          code: "custom",
+          path: ["answers", index, "field"],
+          message: "answer field must be present in missingFields",
+        });
+      }
+      if (answeredFields.has(answer.field)) {
+        context.addIssue({
+          code: "custom",
+          path: ["answers", index, "field"],
+          message: "answers must contain at most one answer per field",
+        });
+      }
+      answeredFields.add(answer.field);
+    }
+
+    for (const field of missingFields) {
+      if (value.partialInvoice[field] !== null) {
+        context.addIssue({
+          code: "custom",
+          path: ["partialInvoice", field],
+          message: "a missing field must be null in partialInvoice",
+        });
+      }
+    }
+  });
+
+export const analyzeInvoiceInputSchema = z
+  .object({
+    inputRevisionId: inputRevisionIdSchema,
+    text: z
+      .string()
+      .min(1)
+      .max(100_000)
+      .refine((value) => value.trim().length > 0)
+      .nullable()
+      .optional(),
+    attachmentId: z.string().regex(/^[a-f0-9]{64}$/).nullable().optional(),
+    mediaType: supportedMediaTypeSchema.nullable().optional(),
+    clarificationContext: clarificationContextSchema.nullable().optional(),
+  })
+  .strict()
+  .superRefine((value, context) => {
+    const hasText = typeof value.text === "string" && value.text.length > 0;
+    const hasAttachment = typeof value.attachmentId === "string";
+
+    if (hasText === hasAttachment) {
+      context.addIssue({
+        code: "custom",
+        message: "Exactly one of text or attachmentId is required",
+      });
+    }
+    if (hasAttachment && !value.mediaType) {
+      context.addIssue({
+        code: "custom",
+        path: ["mediaType"],
+        message: "mediaType is required with attachmentId",
+      });
+    }
+    if (!hasAttachment && value.mediaType) {
+      context.addIssue({
+        code: "custom",
+        path: ["mediaType"],
+        message: "mediaType is only valid with attachmentId",
+      });
+    }
+  });
+
+const baseResultSchema = z.object({
+  schemaVersion: z.literal("1"),
+  inputRevisionId: z.string(),
 });
 
 export const analyzeInvoiceResultSchema = z.discriminatedUnion("status", [
-  analysisIdentitySchema.extend({
-    status: z.literal("analysis_complete"),
-    invoice: completeInvoiceDataSchema,
-    blockingAmbiguities: z.array(z.string()).max(0),
-  }),
-  analysisIdentitySchema.extend({
-    status: z.literal("needs_clarification"),
-    partialInvoice: invoiceDataSchema,
-    missingFields: z.array(z.string().trim().min(1)).min(1),
-    questions: z.array(z.string().trim().min(1)).min(1),
-  }),
-  analysisIdentitySchema.extend({
-    status: z.literal("not_invoice"),
-  }),
+  baseResultSchema
+    .extend({
+      status: z.literal("analysis_complete"),
+      invoice: invoiceDataSchema,
+      fieldAssessments: z.array(fieldAssessmentSchema),
+      blockingAmbiguities: z.array(z.string()).length(0),
+    })
+    .strict(),
+  baseResultSchema
+    .extend({
+      status: z.literal("needs_clarification"),
+      partialInvoice: invoiceDataSchema,
+      missingFields: z.array(invoiceFieldSchema),
+      questions: z.array(clarificationQuestionSchema),
+      fieldAssessments: z.array(fieldAssessmentSchema),
+      blockingAmbiguities: z.array(z.string()),
+    })
+    .strict(),
+  baseResultSchema
+    .extend({
+      status: z.literal("not_invoice"),
+      reason: z.string().trim().min(1),
+      evidence: z.array(evidenceItemSchema).max(4),
+    })
+    .strict(),
 ]);
 
-export const invoiceAgentFinalOutputSchema = z.object({
-  result: analyzeInvoiceResultSchema,
-});
+export const invoiceAgentFinalOutputSchema = z
+  .object({
+    result: analyzeInvoiceResultSchema,
+  })
+  .strict();
 
-export const clarificationContextSchema = z.object({
-  partialInvoice: invoiceDataSchema,
-  missingFields: z.array(z.string().trim().min(1)).min(1),
-  questions: z.array(z.string().trim().min(1)).min(1),
-  latestAnswer: z.string().trim().min(1).optional(),
-  attachment: z
+const invoiceSourceSchema = z.discriminatedUnion("type", [
+  z
     .object({
-      attachmentId: z.string().trim().min(1),
-      mediaType: z.enum([
-        "application/pdf",
-        "image/jpeg",
-        "image/png",
-        "image/webp",
-      ]),
+      type: z.literal("text"),
+      text: z.string().min(1).max(100_000),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("attachment"),
+      attachmentId: z.string().regex(/^[a-f0-9]{64}$/),
+      mediaType: supportedMediaTypeSchema,
       expiresAt: z.string().datetime({ offset: true }),
     })
-    .optional(),
-});
-
-export const clarificationRecordSchema = z.object({
-  chatId: z.number().int(),
-  inputRevisionId: z.uuid(),
-  context: clarificationContextSchema.omit({ latestAnswer: true }),
-  expiresAtEpochMs: z.number().int().positive(),
-});
-
-const analyzeInvoiceSourceSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("text"),
-    text: z.string().trim().min(1),
-  }),
-  z.object({
-    type: z.literal("attachment"),
-    attachmentId: z.string().trim().min(1),
-    mediaType: z.enum([
-      "application/pdf",
-      "image/jpeg",
-      "image/png",
-      "image/webp",
-    ]),
-    caption: z.string().trim().min(1).optional(),
-  }),
+    .strict(),
 ]);
 
-export const analyzeInvoiceInputSchema = z.object({
-  inputRevisionId: z.uuid(),
-  source: analyzeInvoiceSourceSchema,
-  clarification: clarificationContextSchema.optional(),
-});
+export const clarificationRecordSchema = z
+  .object({
+    chatId: z.number().int(),
+    inputRevisionId: inputRevisionIdSchema,
+    source: invoiceSourceSchema,
+    partialInvoice: invoiceDataSchema,
+    missingFields: z.array(invoiceFieldSchema),
+    questions: z.array(clarificationQuestionSchema),
+    expiresAtEpochMs: z.number().int().positive(),
+  })
+  .strict();
 
-export type CompleteInvoiceData = z.infer<typeof completeInvoiceDataSchema>;
-export type InvoiceEvidence = z.infer<typeof invoiceEvidenceSchema>;
+type InvoiceField = z.infer<typeof invoiceFieldSchema>;
+export type InvoiceData = z.infer<typeof invoiceDataSchema>;
+export type FieldAssessment = z.infer<typeof fieldAssessmentSchema>;
 export type AnalyzeInvoiceInput = z.infer<typeof analyzeInvoiceInputSchema>;
 export type AnalyzeInvoiceResult = z.infer<typeof analyzeInvoiceResultSchema>;
 export type ClarificationContext = z.infer<typeof clarificationContextSchema>;
+export type InvoiceSource = z.infer<typeof invoiceSourceSchema>;
 export type ClarificationRecord = z.infer<typeof clarificationRecordSchema>;

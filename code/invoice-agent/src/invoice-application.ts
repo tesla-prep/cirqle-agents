@@ -9,16 +9,19 @@ import { ClarificationStore } from "./clarification-store.js";
 import type { InvoiceAgentConfiguration } from "./config.js";
 import {
   type AnalyzeInvoiceInput,
-  type CompleteInvoiceData,
-  type InvoiceEvidence,
+  type FieldAssessment,
+  type InvoiceData,
+  type InvoiceSource,
 } from "./invoice-domain.js";
 import {
+  attachmentInvoiceSource,
   authorizeTelegramSender,
-  createAttachmentAnalyzeInvoiceInput,
+  boundedInvoiceText,
+  createAnalyzeInvoiceInput,
   createInputRevisionId,
-  createTextAnalyzeInvoiceInput,
-  InvoiceInputError,
   serializeAgentInput,
+  textInvoiceSource,
+  InvoiceInputError,
 } from "./invoice-input.js";
 import { createInvoiceRecognitionAgent } from "./invoice-recognition-agent.js";
 import {
@@ -42,10 +45,10 @@ import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
 interface AnalysisCompleted {
   kind: "analysis_completed";
   inputRevisionId: string;
-  invoice: CompleteInvoiceData;
+  invoice: InvoiceData;
   evidence: {
     analyzerCallId: string;
-    fields: InvoiceEvidence[];
+    fields: FieldAssessment[];
   };
 }
 
@@ -61,14 +64,22 @@ export type InvoiceApplicationResult =
 
 interface PreparedRun {
   input: AnalyzeInvoiceInput;
-  attachment?: RemoteInvoiceAttachment;
+  source: InvoiceSource;
+  attachmentOwnership?: "run" | "clarification";
   localMedia?: LocalInvoiceMedia;
 }
 
-function caption(message: TelegramInboundMessage): string | undefined {
-  return message.content.kind === "text"
-    ? undefined
-    : message.content.caption;
+function remoteAttachment(
+  source: InvoiceSource,
+): RemoteInvoiceAttachment | undefined {
+  if (source.type === "text") {
+    return undefined;
+  }
+  return {
+    attachmentId: source.attachmentId,
+    mediaType: source.mediaType,
+    expiresAt: new Date(source.expiresAt),
+  };
 }
 
 function mapApplicationError(error: unknown): InvoiceApplicationResult {
@@ -149,7 +160,10 @@ export class InvoiceRecognitionApplication {
     mcpConnections: InvoiceMcpConnections,
   ) {
     this.configuration = configuration;
-    this.attachmentUploader = new AttachmentUploader(configuration);
+    this.attachmentUploader = new AttachmentUploader(
+      configuration,
+      async (refresh) => await mcpConnections.getInvoiceAccessToken(refresh),
+    );
     this.clarificationStore = new ClarificationStore(
       configuration.limits.clarificationTtlMs,
       async (attachmentId) => {
@@ -206,7 +220,6 @@ export class InvoiceRecognitionApplication {
         try {
           return await this.process(message, signal);
         } catch (error) {
-          await this.clarificationStore.clear(message.chatId);
           return mapApplicationError(error);
         }
       });
@@ -232,7 +245,7 @@ export class InvoiceRecognitionApplication {
     signal: AbortSignal,
   ): Promise<InvoiceApplicationResult> {
     const prepared = await this.prepareRun(message, signal);
-    let retainAttachment = false;
+    let attachmentTransferredToClarification = false;
 
     try {
       const run = await this.runtime.run(
@@ -245,10 +258,12 @@ export class InvoiceRecognitionApplication {
       const result = await this.handleRunResult(
         message.chatId,
         run,
-        prepared.attachment,
+        prepared.source,
         signal,
       );
-      retainAttachment = result.kind === "needs_clarification";
+      attachmentTransferredToClarification =
+        prepared.attachmentOwnership === "run" &&
+        result.kind === "needs_clarification";
       return result;
     } finally {
       if (prepared.localMedia) {
@@ -256,9 +271,14 @@ export class InvoiceRecognitionApplication {
           () => undefined,
         );
       }
-      if (prepared.attachment && !retainAttachment) {
+      const attachment = remoteAttachment(prepared.source);
+      if (
+        attachment &&
+        prepared.attachmentOwnership === "run" &&
+        !attachmentTransferredToClarification
+      ) {
         await this.attachmentUploader
-          .delete(prepared.attachment.attachmentId)
+          .delete(attachment.attachmentId)
           .catch(() => undefined);
       }
     }
@@ -269,44 +289,36 @@ export class InvoiceRecognitionApplication {
     signal: AbortSignal,
   ): Promise<PreparedRun> {
     if (message.content.kind === "text") {
+      const isClarification = await this.clarificationStore.has(message.chatId);
+      const text = boundedInvoiceText(
+        message.content.text,
+        isClarification
+          ? Math.min(this.configuration.limits.maxTextCharacters, 5_000)
+          : this.configuration.limits.maxTextCharacters,
+      );
       const clarification = await this.clarificationStore.get(
         message.chatId,
-        message.content.text,
+        text,
       );
       const inputRevisionId =
         clarification?.inputRevisionId ?? createInputRevisionId();
+      const source = clarification?.source ?? textInvoiceSource(text);
       return {
-        input: createTextAnalyzeInvoiceInput({
+        source,
+        input: createAnalyzeInvoiceInput({
           inputRevisionId,
-          text: message.content.text,
-          maxCharacters: this.configuration.limits.maxTextCharacters,
-          ...(clarification ? { clarification: clarification.context } : {}),
+          source,
+          ...(clarification
+            ? { clarificationContext: clarification.context }
+            : {}),
         }),
-        ...(clarification?.context.attachment
-          ? {
-              attachment: {
-                attachmentId:
-                  clarification.context.attachment.attachmentId,
-                mediaType: clarification.context.attachment.mediaType,
-                expiresAt: new Date(
-                  clarification.context.attachment.expiresAt,
-                ),
-              },
-            }
+        ...(source.type === "attachment"
+          ? { attachmentOwnership: "clarification" as const }
           : {}),
       };
     }
 
     const inputRevisionId = createInputRevisionId();
-    const mediaCaption = caption(message);
-    if (
-      mediaCaption &&
-      mediaCaption.trim().length >
-        this.configuration.limits.maxTextCharacters
-    ) {
-      throw new InvoiceInputError("text_too_long");
-    }
-    await this.clarificationStore.clear(message.chatId);
     const localMedia = await downloadTelegramInvoiceMedia({
       message,
       botToken: this.configuration.telegramBotToken,
@@ -314,23 +326,28 @@ export class InvoiceRecognitionApplication {
       signal,
     });
 
+    let attachment: RemoteInvoiceAttachment | undefined;
     try {
-      const attachment = await this.attachmentUploader.upload({
+      attachment = await this.attachmentUploader.upload({
         localMedia,
         inputRevisionId,
         signal,
       });
+      const source = attachmentInvoiceSource(attachment);
+      const input = createAnalyzeInvoiceInput({ inputRevisionId, source });
+      await this.clarificationStore.clear(message.chatId);
       return {
         localMedia,
-        attachment,
-        input: createAttachmentAnalyzeInvoiceInput({
-          inputRevisionId,
-          attachment,
-          maxCharacters: this.configuration.limits.maxTextCharacters,
-          ...(mediaCaption ? { caption: mediaCaption } : {}),
-        }),
+        source,
+        input,
+        attachmentOwnership: "run",
       };
     } catch (error) {
+      if (attachment) {
+        await this.attachmentUploader
+          .delete(attachment.attachmentId)
+          .catch(() => undefined);
+      }
       await removeLocalInvoiceMedia(localMedia.directory).catch(() => undefined);
       throw error;
     }
@@ -339,15 +356,22 @@ export class InvoiceRecognitionApplication {
   private async handleRunResult(
     chatId: number,
     run: ValidatedInvoiceRun,
-    attachment?: RemoteInvoiceAttachment,
+    source: InvoiceSource,
     signal?: AbortSignal,
   ): Promise<InvoiceApplicationResult> {
     signal?.throwIfAborted();
     if (run.result.status === "needs_clarification") {
+      const result = run.result;
+      const question = result.questions.find((candidate) =>
+        result.missingFields.includes(candidate.field),
+      );
+      if (!question) {
+        throw new McpIntegrationError("invalid_output");
+      }
       await this.clarificationStore.set({
         chatId,
-        result: run.result,
-        ...(attachment ? { attachment } : {}),
+        result,
+        source,
       });
       if (signal?.aborted) {
         await this.clarificationStore.clear(chatId);
@@ -355,7 +379,7 @@ export class InvoiceRecognitionApplication {
       }
       return {
         kind: "needs_clarification",
-        questions: run.result.questions,
+        questions: [question.question],
       };
     }
 
@@ -371,7 +395,7 @@ export class InvoiceRecognitionApplication {
       invoice: run.result.invoice,
       evidence: {
         analyzerCallId: run.analyzerCallId,
-        fields: run.result.evidence,
+        fields: run.result.fieldAssessments,
       },
     };
   }
@@ -384,9 +408,9 @@ export function invoiceResultToTelegramReply(
     case "analysis_completed":
       return [
         "Инвойс распознан и готов к созданию банковского драфта.",
-        `Поставщик: ${result.invoice.supplier}`,
-        `Сумма: ${result.invoice.amount} ${result.invoice.currency}`,
-        `Назначение: ${result.invoice.paymentReference}`,
+        `Поставщик: ${result.invoice.supplierName ?? "не указан"}`,
+        `Сумма: ${result.invoice.amount ?? "не указана"} ${result.invoice.currency ?? ""}`.trim(),
+        `Назначение: ${result.invoice.paymentReference ?? "не указано"}`,
         ...(result.invoice.dueDate
           ? [`Срок оплаты: ${result.invoice.dueDate}`]
           : []),

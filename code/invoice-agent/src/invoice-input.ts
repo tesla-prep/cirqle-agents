@@ -4,6 +4,7 @@ import {
   analyzeInvoiceInputSchema,
   type AnalyzeInvoiceInput,
   type ClarificationContext,
+  type InvoiceSource,
 } from "./invoice-domain.js";
 import type { RemoteInvoiceAttachment } from "./attachment-uploader.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
@@ -34,7 +35,10 @@ export function createInputRevisionId(): string {
   return randomUUID();
 }
 
-function boundedText(text: string, maxCharacters: number): string {
+export function boundedInvoiceText(
+  text: string,
+  maxCharacters: number,
+): string {
   const normalized = text.trim();
   if (!normalized) {
     throw new InvoiceInputError("text_empty");
@@ -45,44 +49,43 @@ function boundedText(text: string, maxCharacters: number): string {
   return normalized;
 }
 
-export function createTextAnalyzeInvoiceInput(options: {
-  inputRevisionId: string;
-  text: string;
-  maxCharacters: number;
-  clarification?: ClarificationContext;
-}): AnalyzeInvoiceInput {
-  return analyzeInvoiceInputSchema.parse({
-    inputRevisionId: options.inputRevisionId,
-    source: {
-      type: "text",
-      text: boundedText(options.text, options.maxCharacters),
-    },
-    ...(options.clarification ? { clarification: options.clarification } : {}),
-  });
+export function textInvoiceSource(text: string): InvoiceSource {
+  return { type: "text", text };
 }
 
-export function createAttachmentAnalyzeInvoiceInput(options: {
+export function attachmentInvoiceSource(
+  attachment: RemoteInvoiceAttachment,
+): InvoiceSource {
+  return {
+    type: "attachment",
+    attachmentId: attachment.attachmentId,
+    mediaType: attachment.mediaType,
+    expiresAt: attachment.expiresAt.toISOString(),
+  };
+}
+
+export function createAnalyzeInvoiceInput(options: {
   inputRevisionId: string;
-  attachment: RemoteInvoiceAttachment;
-  caption?: string;
-  maxCharacters: number;
+  source: InvoiceSource;
+  clarificationContext?: ClarificationContext;
 }): AnalyzeInvoiceInput {
+  const source =
+    options.source.type === "text"
+      ? { text: options.source.text }
+      : {
+          attachmentId: options.source.attachmentId,
+          mediaType: options.source.mediaType,
+        };
+
   return analyzeInvoiceInputSchema.parse({
     inputRevisionId: options.inputRevisionId,
-    source: {
-      type: "attachment",
-      attachmentId: options.attachment.attachmentId,
-      mediaType: options.attachment.mediaType,
-      ...(options.caption
-        ? { caption: boundedText(options.caption, options.maxCharacters) }
-        : {}),
-    },
+    ...source,
+    ...(options.clarificationContext
+      ? { clarificationContext: options.clarificationContext }
+      : {}),
   });
 }
 
 export function serializeAgentInput(input: AnalyzeInvoiceInput): string {
-  return JSON.stringify({
-    task: "analyze_invoice",
-    input,
-  });
+  return JSON.stringify(input);
 }

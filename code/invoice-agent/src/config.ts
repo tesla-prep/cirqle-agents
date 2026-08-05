@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
+const MAX_INVOICE_MEDIA_BYTES = 10 * 1024 * 1024;
 
 const invoiceAgentEnvironmentSchema = z.object({
   TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
@@ -27,9 +28,10 @@ const invoiceAgentEnvironmentSchema = z.object({
     .min(1)
     .default("INVOICE_MCP_CLIENT_SECRET"),
   ATTACHMENT_UPLOAD_URL: z.url(),
-  ATTACHMENT_AUTH_TOKEN_ENV: z.string().trim().min(1).default("ATTACHMENT_AUTH_TOKEN"),
-  MAX_TEXT_CHARACTERS: positiveInteger.default(20_000),
-  MAX_MEDIA_BYTES: positiveInteger.default(20 * 1024 * 1024),
+  MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+  MAX_MEDIA_BYTES: positiveInteger
+    .max(MAX_INVOICE_MEDIA_BYTES)
+    .default(MAX_INVOICE_MEDIA_BYTES),
   MAX_QUEUE_SIZE: positiveInteger.default(20),
   MAX_CONCURRENT_RUNS: positiveInteger.default(2),
   MAX_MODEL_TURNS: positiveInteger.default(8),
@@ -53,7 +55,6 @@ export interface InvoiceAgentConfiguration {
   invoiceMcpClientId: string;
   invoiceMcpClientSecret: string;
   attachmentUploadUrl: string;
-  attachmentAuthToken: string;
   limits: {
     maxTextCharacters: number;
     maxMediaBytes: number;
@@ -133,10 +134,6 @@ export function readInvoiceAgentConfiguration(
         parsed.INVOICE_MCP_CLIENT_SECRET_ENV,
       ),
       attachmentUploadUrl: parsed.ATTACHMENT_UPLOAD_URL,
-      attachmentAuthToken: readSecretReference(
-        environment,
-        parsed.ATTACHMENT_AUTH_TOKEN_ENV,
-      ),
       limits: {
         maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
         maxMediaBytes: parsed.MAX_MEDIA_BYTES,

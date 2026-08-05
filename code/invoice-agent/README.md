@@ -15,10 +15,12 @@ tracing и sensitive-data logging отключены.
 ## Workflow и границы
 
 1. Application code проверяет обязательный Telegram user allowlist.
-2. Для каждого сообщения создаётся новый `inputRevisionId`.
+2. Для нового инвойса создаётся `inputRevisionId`; ответы на уточнения сохраняют
+   revision и повторно используют исходный text/attachment.
 3. Текст передаётся inline в bounded-виде. PDF/JPEG/PNG/WEBP сначала скачивается
    во временный каталог `0700`, проверяется и загружается в attachment ingress.
-4. Модель получает только текст либо opaque `attachment_id` с metadata. Telegram
+4. Модель получает только flat v1 input: `inputRevisionId` и ровно один из
+   bounded `text` либо opaque `attachmentId` с `mediaType`. Telegram caption,
    file URL, bot token, local path, Base64 и document bytes модели не передаются.
 5. Модель видит только `gbrain` tools `query`, `search`, `get_page` и Invoice tool
    `analyze_invoice`. Agents SDK публикует их с server prefix.
@@ -58,29 +60,33 @@ export GBRAIN_MCP_CLIENT_SECRET='deployment secret'
 export INVOICE_MCP_CLIENT_ID='cirqle-invoice-agent'
 export INVOICE_MCP_CLIENT_SECRET='deployment secret'
 
-export ATTACHMENT_UPLOAD_URL='https://invoice.example/attachments'
-export ATTACHMENT_AUTH_TOKEN='deployment secret'
+export ATTACHMENT_UPLOAD_URL='https://invoice.example/invoice-attachments'
 ```
 
 `GBRAIN_MCP_URL` и `INVOICE_MCP_URL` могут совпадать. Клиенты всё равно остаются
-логически раздельными и используют разные OAuth clients/tool filters. MCP SDK
-выполняет OAuth discovery, `client_credentials`, token cache и обновление после
-`401`. Клиентам достаточно scope `read`. Если secret хранится под другим именем,
-задайте reference, например `GBRAIN_MCP_CLIENT_SECRET_ENV=MY_GBRAIN_SECRET`;
-в модель попадает только каталог tools, но не credential.
+логически раздельными и используют разные OAuth clients/tool filters. GBrain
+client запрашивает scope `read`, Invoice client — sibling scope
+`invoice_analysis`. MCP SDK выполняет OAuth discovery, `client_credentials`,
+token cache и обновление после `401`. Attachment ingress переиспользует bearer
+token и client identity Invoice MCP, отдельный attachment secret не нужен. Если
+secret хранится под другим именем, задайте reference, например
+`GBRAIN_MCP_CLIENT_SECRET_ENV=MY_GBRAIN_SECRET`; в модель попадает только каталог
+tools, но не credential.
 
-Attachment ingress принимает authenticated `POST multipart/form-data` с полями
-`file` и `input_revision_id` и возвращает:
+Attachment ingress принимает authenticated `POST` raw media body с MIME в
+`Content-Type` и revision в `X-Input-Revision-Id`. Multipart, filename, URL и
+path metadata не принимаются. Ответ имеет camelCase v1 contract:
 
 ```json
 {
-  "attachment_id": "opaque_short_lived_id",
-  "media_type": "application/pdf",
-  "expires_at": "2026-08-04T18:00:00Z"
+  "attachmentId": "64-character-lowercase-hex-id",
+  "inputRevisionId": "current-revision-id",
+  "mediaType": "application/pdf",
+  "expiresAt": "2026-08-04T18:00:00Z"
 }
 ```
 
-Удаление выполняется `DELETE {ATTACHMENT_UPLOAD_URL}/{attachment_id}`. Ответы
+Удаление выполняется `DELETE {ATTACHMENT_UPLOAD_URL}/{attachmentId}`. Ответы
 `404` и `410` считаются уже очищенным/истёкшим attachment.
 
 ## Limits
@@ -90,7 +96,7 @@ Attachment ingress принимает authenticated `POST multipart/form-data` �
 | Переменная | Default |
 | --- | ---: |
 | `MAX_TEXT_CHARACTERS` | `20000` |
-| `MAX_MEDIA_BYTES` | `20971520` |
+| `MAX_MEDIA_BYTES` | `10485760` |
 | `MAX_QUEUE_SIZE` | `20` |
 | `MAX_CONCURRENT_RUNS` | `2` |
 | `MAX_MODEL_TURNS` | `8` |
