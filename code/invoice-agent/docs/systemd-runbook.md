@@ -16,8 +16,8 @@ this runbook or merging the PR does not start the workflow.
 ```
 
 Both environment files must be owned by the runtime user and have mode `0600`.
-The ingress environment must not contain model, `invoice_analysis`, or
-`revolut_draft` credentials.
+The ingress environment must not contain model, invoice-analysis MCP, or
+Revolut-draft MCP credentials.
 
 ## Ingress unit
 

@@ -97,7 +97,7 @@ export interface InvoiceApiConfiguration {
   baseUrl: string;
   clientId: string;
   clientSecret: string;
-  scope: "invoice_ingress" | "invoice_worker";
+  scope: "invoice";
   timeoutMs: number;
 }
 
@@ -210,7 +210,7 @@ export function readInvoiceIngressConfiguration(
           environment,
           parsed.GBRAIN_INGRESS_CLIENT_SECRET_ENV,
         ),
-        scope: "invoice_ingress",
+        scope: "invoice",
         timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
       },
       limits: {
@@ -245,7 +245,7 @@ export function readInvoiceWorkerConfiguration(
           environment,
           parsed.GBRAIN_WORKER_CLIENT_SECRET_ENV,
         ),
-        scope: "invoice_worker",
+        scope: "invoice",
         timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
       },
       gbrainModelBaseUrl: parsed.GBRAIN_MODEL_BASE_URL,

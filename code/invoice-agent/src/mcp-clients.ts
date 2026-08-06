@@ -65,7 +65,7 @@ function createMcpServer(options: {
   url: string;
   clientId: string;
   clientSecret: string;
-  scope: "read" | "invoice_analysis" | "revolut_draft";
+  scope: "read" | "invoice";
   allowedTools: readonly string[];
   timeoutMs: number;
   useStructuredContent?: boolean;
@@ -259,7 +259,7 @@ export class InvoiceMcpConnections {
       url: configuration.invoiceMcpUrl,
       clientId: configuration.invoiceMcpClientId,
       clientSecret: configuration.invoiceMcpClientSecret,
-      scope: "invoice_analysis",
+      scope: "invoice",
       allowedTools: INVOICE_TOOL_NAMES,
       timeoutMs: this.timeoutMs,
       useStructuredContent: true,
@@ -271,7 +271,7 @@ export class InvoiceMcpConnections {
       url: configuration.revolutDraftMcpUrl,
       clientId: configuration.revolutDraftMcpClientId,
       clientSecret: configuration.revolutDraftMcpClientSecret,
-      scope: "revolut_draft",
+      scope: "invoice",
       allowedTools: REVOLUT_DRAFT_TOOL_NAMES,
       timeoutMs: this.timeoutMs,
     });
@@ -328,7 +328,7 @@ export class InvoiceMcpConnections {
       try {
         await auth(this.invoiceAuthProvider, {
           serverUrl: this.invoiceMcpUrl,
-          scope: "invoice_analysis",
+          scope: "invoice",
           fetchFn: async (input, init) => {
             const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
             const signal = init?.signal

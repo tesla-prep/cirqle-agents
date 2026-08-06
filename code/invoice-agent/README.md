@@ -47,16 +47,17 @@ Telegram ingress                         Invoice Worker
 ----------------                         --------------
 Telegram allowlist                       OpenAI Agents runtime
 GBrain invoice write                    GBrain read MCP
-Temporal Client start/signal/query       invoice_analysis MCP
-                                         revolut_draft MCP
+Temporal Client start/signal/query       invoice MCP (`analyze_invoice`)
+                                         invoice MCP (Revolut draft tool)
                                          GBrain invoice read/write
                                          Telegram delivery
                                          Temporal Worker
 ```
 
-Ingress никогда не получает model, `invoice_analysis` или `revolut_draft`
+Ingress никогда не получает model, invoice-analysis MCP или Revolut-draft MCP
 credentials. Модель видит только GBrain read tools и `analyze_invoice`; draft
-tool в её список не входит.
+tool в её список не входит. Все invoice-клиенты запрашивают единый scope
+`invoice`, но используют разные credentials и локальные allowlists инструментов.
 
 Полный [контракт GBrain invoice](https://factory.8090.ai/blueprints/4e672e64-ce76-4ec6-a6e0-825f133c34d5)
 хранится в Software Factory как Blueprint `GBrain Invoice API Contract`; он
@@ -90,8 +91,7 @@ export TEMPORAL_API_KEY='deployment secret'
 export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 ```
 
-Ingress GBrain OAuth client запрашивает только scope
-`invoice_ingress`.
+Ingress GBrain OAuth client запрашивает scope `invoice`.
 
 ## Конфигурация Worker
 
@@ -126,9 +126,9 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 export INVOICE_WORKER_HEALTH_FILE='/run/cirqle-invoice-worker/healthy'
 ```
 
-Worker GBrain OAuth client запрашивает `invoice_worker`; MCP clients
-остаются credential-wise раздельными со scopes `read`, `invoice_analysis` и
-`revolut_draft`. Если secret хранится под другим именем, используется
+Worker GBrain OAuth client и оба специализированных MCP clients запрашивают
+`invoice`; GBrain read MCP client запрашивает `read`. Все четыре clients остаются
+credential-wise раздельными. Если secret хранится под другим именем, используется
 соответствующая `*_SECRET_ENV` переменная-reference.
 
 Temporal без API key разрешён только для `localhost`, `127.0.0.1` или `::1`.
@@ -175,7 +175,7 @@ bot token. Worker допускает горизонтальное масштаб
 
 GBrain должен содержать invoice API, закрытые контракты `analyze_invoice` с
 `supplementalText` и `create_revolut_invoice_payment_draft`, sibling scopes
-`invoice_ingress`/`invoice_worker`/`invoice_analysis`/`revolut_draft`,
+`invoice` и `model_invocation`,
 provider read-back и идемпотентность по OAuth client ID и `inputRevisionId`.
 Более ранняя версия не пройдёт startup preflight.
 
@@ -194,8 +194,8 @@ Rollback выполняется fail closed:
 2. Оставить Worker работающим, чтобы начатые Workflow дошли до подтверждённого
    результата или безопасного `operator_required`.
 3. Исправить причину и сделать roll forward.
-4. Для немедленной остановки новых drafts отозвать Worker OAuth client со scope
-   `revolut_draft`.
+4. Для немедленной остановки новых drafts отозвать OAuth client, заданный через
+   `REVOLUT_DRAFT_MCP_CLIENT_ID`.
 
 Нельзя возвращать старый автоматический draft path или повторять ревизию с
 неизвестным исходом до ручной проверки Revolut.
