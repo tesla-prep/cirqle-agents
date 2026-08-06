@@ -45,7 +45,7 @@ export const consoleTelegramIngressLogger: TelegramIngressLogger = {
 
 type OnTelegramInboundMessage = (
   message: TelegramInboundMessage,
-) => Promise<string>;
+) => Promise<string | undefined>;
 
 interface CreateInvoiceTelegramBotOptions {
   token: string;
@@ -94,7 +94,7 @@ export function createInvoiceTelegramBot({
         }, MEDIA_GROUP_DEDUP_TTL_MS).unref();
       }
 
-      let reply: string;
+      let reply: string | undefined;
       try {
         reply = await onInboundMessage(inboundMessage);
       } catch (error) {
@@ -102,7 +102,9 @@ export function createInvoiceTelegramBot({
         throw new TelegramInboundProcessingError(inboundMessage, error);
       }
 
-      await context.reply(reply);
+      if (reply) {
+        await context.reply(reply);
+      }
     },
   );
 
