@@ -16,18 +16,20 @@ import {
   type AnalyzeInvoiceResult,
 } from "./invoice-domain.js";
 import {
-  createRevolutDraftInput,
-  revolutDraftErrorEnvelopeSchema,
-  revolutDraftResultSchema,
-  RevolutDraftToolError,
-  type RevolutDraftResult,
-} from "./revolut-draft-domain.js";
+  createPaymentDraftInput,
+  paymentDraftErrorEnvelopeSchema,
+  paymentDraftProviderSchema,
+  paymentDraftResultSchema,
+  paymentDraftToolNames,
+  PaymentDraftToolError,
+  type PaymentDraftProvider,
+  type PaymentDraftResult,
+} from "./payment-draft-domain.js";
 import { createClientCredentialsProvider } from "./oauth-client-credentials.js";
 
 const GBRAIN_TOOL_NAMES = ["query", "search", "get_page"] as const;
 const INVOICE_TOOL_NAMES = ["analyze_invoice"] as const;
-const REVOLUT_DRAFT_TOOL_NAME = "create_revolut_invoice_payment_draft";
-const REVOLUT_DRAFT_TOOL_NAMES = [REVOLUT_DRAFT_TOOL_NAME] as const;
+const PAYMENT_DRAFT_TOOL_NAMES = Object.values(paymentDraftToolNames);
 const REQUIRED_COMPLETE_INVOICE_FIELDS = [
   "supplierName",
   "paymentRecipientName",
@@ -61,7 +63,7 @@ export class McpIntegrationError extends Error {
 }
 
 function createMcpServer(options: {
-  name: "gbrain" | "invoice" | "revolut_draft";
+  name: "gbrain" | "invoice" | "payment_draft";
   url: string;
   clientId: string;
   clientSecret: string;
@@ -167,52 +169,47 @@ function hasExactSchemaType(value: unknown, expected: readonly string[]): boolea
   );
 }
 
-function requireRevolutDraftContract(
+function requirePaymentDraftContracts(
   availableTools: McpToolDefinition[],
 ): void {
-  const tool = availableTools.find(
-    (candidate) => candidate.name === REVOLUT_DRAFT_TOOL_NAME,
-  );
-  const topLevelProperties = tool?.inputSchema.properties;
-  const invoiceProperty = topLevelProperties?.invoice;
-  const invoiceSchema = schemaProperty(invoiceProperty) as
-    | {
-          type?: unknown;
-          properties?: Record<string, unknown>;
-          required?: string[];
-          additionalProperties?: unknown;
-        }
-    | undefined;
-
-  if (
-    !tool ||
-    tool.inputSchema.additionalProperties !== false ||
-    !exactStringSet(tool.inputSchema.required, ["inputRevisionId", "invoice"]) ||
-    !topLevelProperties ||
-    !exactStringSet(Object.keys(topLevelProperties), [
-      "inputRevisionId",
-      "invoice",
-      "transferReasonCode",
-    ]) ||
-    !hasExactSchemaType(topLevelProperties.inputRevisionId, ["string"]) ||
-    !hasExactSchemaType(topLevelProperties.transferReasonCode, [
-      "string",
-      "null",
-    ]) ||
-    invoiceSchema?.type !== "object" ||
-    invoiceSchema.additionalProperties !== false ||
-    !invoiceSchema.properties ||
-    !exactStringSet(Object.keys(invoiceSchema.properties), INVOICE_FIELDS) ||
-    !exactStringSet(invoiceSchema.required, INVOICE_FIELDS) ||
-    INVOICE_FIELDS.some(
-      (field) =>
-        !hasExactSchemaType(invoiceSchema.properties?.[field], [
-          "string",
-          "null",
-        ]),
-    )
-  ) {
-    throw new McpIntegrationError("tool_missing");
+  for (const provider of paymentDraftProviderSchema.options) {
+    const tool = availableTools.find(
+      (candidate) => candidate.name === paymentDraftToolNames[provider],
+    );
+    const topLevelProperties = tool?.inputSchema.properties;
+    const invoiceSchema = schemaProperty(topLevelProperties?.invoice) as
+      | {
+            type?: unknown;
+            properties?: Record<string, unknown>;
+            required?: string[];
+            additionalProperties?: unknown;
+          }
+      | undefined;
+    const expectedProperties = provider === "revolut"
+      ? ["inputRevisionId", "invoice", "transferReasonCode"]
+      : ["inputRevisionId", "invoice"];
+    if (
+      !tool ||
+      tool.inputSchema.additionalProperties !== false ||
+      !exactStringSet(tool.inputSchema.required, ["inputRevisionId", "invoice"]) ||
+      !topLevelProperties ||
+      !exactStringSet(Object.keys(topLevelProperties), expectedProperties) ||
+      !hasExactSchemaType(topLevelProperties.inputRevisionId, ["string"]) ||
+      (provider === "revolut" && !hasExactSchemaType(
+        topLevelProperties.transferReasonCode,
+        ["string", "null"],
+      )) ||
+      invoiceSchema?.type !== "object" ||
+      invoiceSchema.additionalProperties !== false ||
+      !invoiceSchema.properties ||
+      !exactStringSet(Object.keys(invoiceSchema.properties), INVOICE_FIELDS) ||
+      !exactStringSet(invoiceSchema.required, INVOICE_FIELDS) ||
+      INVOICE_FIELDS.some(
+        (field) => !hasExactSchemaType(invoiceSchema.properties?.[field], ["string", "null"]),
+      )
+    ) {
+      throw new McpIntegrationError("tool_missing");
+    }
   }
 }
 
@@ -236,7 +233,7 @@ function parseMcpTextPayload(content: Array<{ type: string; [key: string]: unkno
 export class InvoiceMcpConnections {
   readonly gbrain: MCPServerStreamableHttp;
   readonly invoice: MCPServerStreamableHttp;
-  readonly revolutDraft: MCPServerStreamableHttp;
+  readonly paymentDraft: MCPServerStreamableHttp;
   private managedServers: MCPServers | undefined;
   private readonly timeoutMs: number;
   private readonly invoiceAuthProvider: ClientCredentialsProvider;
@@ -266,13 +263,13 @@ export class InvoiceMcpConnections {
     });
     this.invoice = invoiceServer;
     this.invoiceAuthProvider = invoiceServer.authProvider;
-    this.revolutDraft = createMcpServer({
-      name: "revolut_draft",
-      url: configuration.revolutDraftMcpUrl,
-      clientId: configuration.revolutDraftMcpClientId,
-      clientSecret: configuration.revolutDraftMcpClientSecret,
+    this.paymentDraft = createMcpServer({
+      name: "payment_draft",
+      url: configuration.paymentDraftMcpUrl,
+      clientId: configuration.paymentDraftMcpClientId,
+      clientSecret: configuration.paymentDraftMcpClientSecret,
       scope: "invoice",
-      allowedTools: REVOLUT_DRAFT_TOOL_NAMES,
+      allowedTools: PAYMENT_DRAFT_TOOL_NAMES,
       timeoutMs: this.timeoutMs,
     });
   }
@@ -282,7 +279,7 @@ export class InvoiceMcpConnections {
   }
 
   private get allServers(): MCPServer[] {
-    return [...this.servers, this.revolutDraft];
+    return [...this.servers, this.paymentDraft];
   }
 
   async connectAndPreflight(): Promise<void> {
@@ -349,16 +346,17 @@ export class InvoiceMcpConnections {
     return token;
   }
 
-  async createRevolutInvoicePaymentDraft(options: {
+  async createInvoicePaymentDraft(options: {
+    provider: PaymentDraftProvider;
     inputRevisionId: string;
     invoice: InvoiceData;
     transferReasonCode?: string;
     signal?: AbortSignal;
-  }): Promise<RevolutDraftResult> {
+  }): Promise<PaymentDraftResult> {
     try {
-      const callResult = await this.revolutDraft.callToolResult(
-        REVOLUT_DRAFT_TOOL_NAME,
-        createRevolutDraftInput(options),
+      const callResult = await this.paymentDraft.callToolResult(
+        paymentDraftToolNames[options.provider],
+        createPaymentDraftInput(options),
         null,
         options.signal ? { signal: options.signal } : undefined,
       );
@@ -377,24 +375,28 @@ export class InvoiceMcpConnections {
           throw new McpIntegrationError("auth");
         }
 
-        const errorEnvelope = revolutDraftErrorEnvelopeSchema.safeParse(payload);
+        const errorEnvelope = paymentDraftErrorEnvelopeSchema.safeParse(payload);
         if (!errorEnvelope.success) {
           throw new McpIntegrationError("tool_error");
         }
-        throw new RevolutDraftToolError(
+        throw new PaymentDraftToolError(
+          options.provider,
           errorEnvelope.data.error,
           errorEnvelope.data.details,
         );
       }
 
-      const result = revolutDraftResultSchema.parse(payload);
-      if (result.inputRevisionId !== options.inputRevisionId) {
+      const result = paymentDraftResultSchema.parse(payload);
+      if (
+        result.inputRevisionId !== options.inputRevisionId ||
+        result.provider !== options.provider
+      ) {
         throw new McpIntegrationError("invalid_output");
       }
       return result;
     } catch (error) {
       if (
-        error instanceof RevolutDraftToolError ||
+        error instanceof PaymentDraftToolError ||
         error instanceof McpIntegrationError
       ) {
         throw error;
@@ -405,16 +407,16 @@ export class InvoiceMcpConnections {
 
   private async preflightToolContracts(): Promise<void> {
     try {
-      const [gbrainTools, invoiceTools, revolutDraftTools] = await Promise.all([
+      const [gbrainTools, invoiceTools, paymentDraftTools] = await Promise.all([
         this.gbrain.listTools(),
         this.invoice.listTools(),
-        this.revolutDraft.listTools(),
+        this.paymentDraft.listTools(),
       ]);
       requireNamedTools(gbrainTools, GBRAIN_TOOL_NAMES);
       requireNamedTools(invoiceTools, INVOICE_TOOL_NAMES);
       requireAnalyzeInvoiceContract(invoiceTools);
-      requireNamedTools(revolutDraftTools, REVOLUT_DRAFT_TOOL_NAMES);
-      requireRevolutDraftContract(revolutDraftTools);
+      requireNamedTools(paymentDraftTools, PAYMENT_DRAFT_TOOL_NAMES);
+      requirePaymentDraftContracts(paymentDraftTools);
     } catch (error) {
       classifyMcpFailure(error, "tool_missing");
     }

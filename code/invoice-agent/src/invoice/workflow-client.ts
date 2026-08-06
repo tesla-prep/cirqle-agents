@@ -11,6 +11,10 @@ import { z } from "zod";
 
 import type { TemporalConfiguration } from "../config.js";
 import {
+  paymentDraftProviderSchema,
+  type PaymentDraftProvider,
+} from "../payment-draft-domain.js";
+import {
   commandIdSchema,
   inputRevisionIdSchema,
   runIdSchema,
@@ -112,10 +116,12 @@ export class InvoiceTemporalClient {
     runId: RunId;
     commandId: CommandId;
     approvalId: ApprovalId;
+    provider: PaymentDraftProvider;
   }): Promise<void> {
     await this.signal(input.runId, INVOICE_WORKFLOW_SIGNALS.approval, {
       commandId: input.commandId,
       approvalId: input.approvalId,
+      provider: paymentDraftProviderSchema.parse(input.provider),
     });
   }
 

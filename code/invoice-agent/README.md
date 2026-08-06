@@ -3,11 +3,14 @@
 Invoice Agent принимает текст, PDF и фотографии из Telegram, сохраняет вход в
 GBrain до обработки и запускает долговечный Temporal Workflow. Перезапуск
 Telegram ingress или Worker не теряет анализ, уточнение или подтверждение.
-Черновик Revolut создаётся только после `/approve` для точной неизменяемой
-ревизии.
+Провайдерский объект создаётся только после явной команды
+`/approve revolut`, `/approve mercury` или `/approve wise` для точной
+неизменяемой ревизии.
 
-Система создаёт только черновик. Отправка, одобрение, планирование или исполнение
-платежа не входят в capabilities.
+Revolut создаёт только payment draft, Mercury — запрос платежа, ожидающий
+одобрения другим человеком, Wise — неподтверждённый и непрофинансированный
+transfer. Отправка, одобрение, funding, планирование или исполнение платежа не
+входят в capabilities.
 
 ## Пользовательский поток
 
@@ -19,7 +22,7 @@ queued -> analyzing --------------------------------------+
               +-> not_invoice
               |
               v
-       awaiting_approval -- /approve --> creating_draft
+       awaiting_approval -- /approve <provider> --> creating_draft
               |                               |
         /reject или /cancel                   +-> completed
               |                               +-> operator_required
@@ -30,8 +33,9 @@ queued -> analyzing --------------------------------------+
 После полного анализа агент отправляет review отдельным сообщением. Доступные
 команды:
 
-- `/approve` — подтвердить текущую показанную ревизию и разрешить один draft
-  Activity;
+- `/approve revolut` — разрешить один payment draft Revolut;
+- `/approve mercury` — разрешить один Mercury send-money approval request;
+- `/approve wise` — разрешить один unfunded Wise transfer;
 - `/reject` — закрыть запуск без создания черновика;
 - `/cancel` — отменить запуск до начала draft Activity;
 - `/status` — получить coarse state без полей инвойса.
@@ -48,13 +52,13 @@ Telegram ingress                         Invoice Worker
 Telegram allowlist                       OpenAI Agents runtime
 GBrain invoice write                    GBrain read MCP
 Temporal Client start/signal/query       invoice MCP (`analyze_invoice`)
-                                         invoice MCP (Revolut draft tool)
+                                         protected payment-draft MCP (3 tools)
                                          GBrain invoice read/write
                                          Telegram delivery
                                          Temporal Worker
 ```
 
-Ingress никогда не получает model, invoice-analysis MCP или Revolut-draft MCP
+Ingress никогда не получает model, invoice-analysis MCP или payment-draft MCP
 credentials. Модель видит только GBrain read tools и `analyze_invoice`; draft
 tool в её список не входит. Все invoice-клиенты запрашивают единый scope
 `invoice`, но используют разные credentials и локальные allowlists инструментов.
@@ -68,11 +72,11 @@ retention.
 
 Workflow input, Signals, Queries, Activity inputs/results, memo и логи содержат
 только opaque `runId`, `snapshotId`, `inputRevisionId`, `commandId`,
-`approvalId`, `resultId`, `receiptId`, `deliveryId`, bounded state и имена полей
-схемы.
+`approvalId`, обязательный enum `provider`, `resultId`, `receiptId`,
+`deliveryId`, bounded state и имена полей схемы.
 
 Текст и вложения инвойса, банковские значения, вопросы, Telegram chat/user ID,
-Revolut draft ID, MCP payload и secrets хранятся и читаются только через GBrain.
+Provider resource ID, MCP payload и secrets хранятся и читаются только через GBrain.
 Sensitive-data logging и hosted tracing OpenAI Agents отключены.
 
 ## Конфигурация ingress
@@ -114,9 +118,9 @@ export INVOICE_MCP_URL='https://invoice.example/mcp'
 export INVOICE_MCP_CLIENT_ID='cirqle-invoice-worker-analysis'
 export INVOICE_MCP_CLIENT_SECRET='deployment secret'
 
-export REVOLUT_DRAFT_MCP_URL='https://gbrain.example/mcp'
-export REVOLUT_DRAFT_MCP_CLIENT_ID='cirqle-invoice-worker-revolut-draft'
-export REVOLUT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
+export PAYMENT_DRAFT_MCP_URL='https://gbrain.example/mcp'
+export PAYMENT_DRAFT_MCP_CLIENT_ID='cirqle-invoice-worker-payment-drafts'
+export PAYMENT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
 
 export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
 export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
@@ -130,6 +134,13 @@ Worker GBrain OAuth client и оба специализированных MCP cl
 `invoice`; GBrain read MCP client запрашивает `read`. Все четыре clients остаются
 credential-wise раздельными. Если secret хранится под другим именем, используется
 соответствующая `*_SECRET_ENV` переменная-reference.
+
+Payment-draft connection exact-allowlist'ит только три операции
+`create_revolut_invoice_payment_draft`,
+`create_mercury_invoice_payment_draft` и
+`create_wise_invoice_payment_draft`. Флаги провайдеров независимы: выключенный
+provider не мешает запуску и обработке включённых, но команда для него не создаёт
+approval.
 
 Temporal без API key разрешён только для `localhost`, `127.0.0.1` или `::1`.
 Cloud configuration всегда включает TLS, API key и routing metadata полного
@@ -174,7 +185,7 @@ bot token. Worker допускает горизонтальное масштаб
 ## Rollout и rollback
 
 GBrain должен содержать invoice API, закрытые контракты `analyze_invoice` с
-`supplementalText` и `create_revolut_invoice_payment_draft`, sibling scopes
+`supplementalText` и все три `create_*_invoice_payment_draft`, sibling scopes
 `invoice` и `model_invocation`,
 provider read-back и идемпотентность по OAuth client ID и `inputRevisionId`.
 Более ранняя версия не пройдёт startup preflight.
@@ -194,8 +205,8 @@ Rollback выполняется fail closed:
 2. Оставить Worker работающим, чтобы начатые Workflow дошли до подтверждённого
    результата или безопасного `operator_required`.
 3. Исправить причину и сделать roll forward.
-4. Для немедленной остановки новых drafts отозвать OAuth client, заданный через
-   `REVOLUT_DRAFT_MCP_CLIENT_ID`.
+4. Для остановки всех новых объектов отозвать OAuth client, заданный через
+   `PAYMENT_DRAFT_MCP_CLIENT_ID`.
 
 Нельзя возвращать старый автоматический draft path или повторять ревизию с
-неизвестным исходом до ручной проверки Revolut.
+неизвестным исходом до ручной проверки выбранного провайдера.

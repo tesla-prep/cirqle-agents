@@ -72,13 +72,13 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     .trim()
     .min(1)
     .default("INVOICE_MCP_CLIENT_SECRET"),
-  REVOLUT_DRAFT_MCP_URL: serviceUrl,
-  REVOLUT_DRAFT_MCP_CLIENT_ID: gbrainClientId,
-  REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV: z
+  PAYMENT_DRAFT_MCP_URL: serviceUrl,
+  PAYMENT_DRAFT_MCP_CLIENT_ID: gbrainClientId,
+  PAYMENT_DRAFT_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
-    .default("REVOLUT_DRAFT_MCP_CLIENT_SECRET"),
+    .default("PAYMENT_DRAFT_MCP_CLIENT_SECRET"),
   MAX_MODEL_TURNS: positiveInteger.default(8),
   MCP_TIMEOUT_MS: positiveInteger.default(30_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
@@ -126,9 +126,9 @@ export interface InvoiceWorkerConfiguration {
   gbrainMcpClientSecret: string;
   invoiceMcpClientId: string;
   invoiceMcpClientSecret: string;
-  revolutDraftMcpUrl: string;
-  revolutDraftMcpClientId: string;
-  revolutDraftMcpClientSecret: string;
+  paymentDraftMcpUrl: string;
+  paymentDraftMcpClientId: string;
+  paymentDraftMcpClientSecret: string;
   healthFilePath?: string;
   limits: {
     maxModelTurns: number;
@@ -266,11 +266,11 @@ export function readInvoiceWorkerConfiguration(
         environment,
         parsed.INVOICE_MCP_CLIENT_SECRET_ENV,
       ),
-      revolutDraftMcpUrl: parsed.REVOLUT_DRAFT_MCP_URL,
-      revolutDraftMcpClientId: parsed.REVOLUT_DRAFT_MCP_CLIENT_ID,
-      revolutDraftMcpClientSecret: readSecretReference(
+      paymentDraftMcpUrl: parsed.PAYMENT_DRAFT_MCP_URL,
+      paymentDraftMcpClientId: parsed.PAYMENT_DRAFT_MCP_CLIENT_ID,
+      paymentDraftMcpClientSecret: readSecretReference(
         environment,
-        parsed.REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV,
+        parsed.PAYMENT_DRAFT_MCP_CLIENT_SECRET_ENV,
       ),
       ...(parsed.INVOICE_WORKER_HEALTH_FILE
         ? { healthFilePath: parsed.INVOICE_WORKER_HEALTH_FILE }

@@ -5,6 +5,9 @@ import {
   analyzeInvoiceResultSchema,
 } from "../invoice-domain.js";
 import {
+  paymentDraftProviderSchema,
+} from "../payment-draft-domain.js";
+import {
   approvalIdSchema,
   commandIdSchema,
   deliveryIdSchema,
@@ -47,6 +50,7 @@ export const commandResponseSchema = z.discriminatedUnion("kind", [
       kind: z.literal("approve"),
       commandId: commandIdSchema,
       approvalId: approvalIdSchema,
+      provider: paymentDraftProviderSchema,
     })
     .strict(),
   z
@@ -95,6 +99,7 @@ export const approvalValidationResponseSchema = z.discriminatedUnion(
 export const approvedDraftInputSchema = z
   .object({
     invoice: analyzeInvoiceResultSchema.options[0].shape.invoice,
+    provider: paymentDraftProviderSchema,
     transferReasonCode: z.string().trim().min(1).max(100).optional(),
   })
   .strict();

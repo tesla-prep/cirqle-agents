@@ -2,8 +2,21 @@ import { z } from "zod";
 
 import type { InvoiceData, InvoiceField } from "./invoice-domain.js";
 
-const revolutDraftErrorCodes = [
+export const paymentDraftProviderSchema = z.enum(["revolut", "mercury", "wise"]);
+export type PaymentDraftProvider = z.infer<typeof paymentDraftProviderSchema>;
+export const paymentDraftProviders = paymentDraftProviderSchema.options;
+
+export const paymentDraftToolNames = {
+  revolut: "create_revolut_invoice_payment_draft",
+  mercury: "create_mercury_invoice_payment_draft",
+  wise: "create_wise_invoice_payment_draft",
+} as const satisfies Readonly<Record<PaymentDraftProvider, string>>;
+
+const paymentDraftErrorCodes = [
   "invalid_params",
+  "idempotency_conflict",
+  "draft_creation_in_progress",
+  "rate_limited",
   "revolut_source_account_not_found",
   "revolut_source_account_ambiguous",
   "revolut_counterparty_ambiguous",
@@ -15,29 +28,53 @@ const revolutDraftErrorCodes = [
   "revolut_counterparty_verification_failed",
   "revolut_transfer_reason_required",
   "revolut_transfer_reason_invalid",
-  "idempotency_conflict",
-  "draft_creation_in_progress",
   "revolut_draft_outcome_unknown",
   "revolut_auth_unavailable",
-  "rate_limited",
   "revolut_provider_error",
   "revolut_draft_verification_failed",
+  "mercury_source_account_not_found",
+  "mercury_source_account_ambiguous",
+  "mercury_recipient_not_found",
+  "mercury_recipient_ambiguous",
+  "mercury_recipient_details_required",
+  "mercury_draft_outcome_unknown",
+  "mercury_auth_unavailable",
+  "mercury_provider_error",
+  "mercury_draft_verification_failed",
+  "wise_profile_not_found",
+  "wise_source_balance_not_found",
+  "wise_source_balance_ambiguous",
+  "wise_corridor_not_allowed",
+  "wise_recipient_ambiguous",
+  "wise_recipient_details_required",
+  "wise_recipient_outcome_unknown",
+  "wise_quote_invalid",
+  "wise_quote_fee_exceeded",
+  "wise_draft_outcome_unknown",
+  "wise_auth_unavailable",
+  "wise_provider_error",
+  "wise_draft_verification_failed",
 ] as const;
 
-export const revolutDraftResultSchema = z
+const baseDraftResultSchema = z
   .object({
     schemaVersion: z.literal("1"),
     inputRevisionId: z.string().min(1).max(200),
     status: z.literal("draft_created"),
-    provider: z.literal("revolut"),
     draftId: z.string().trim().min(1),
     idempotentReplay: z.boolean(),
   })
   .strict();
 
-export const revolutDraftErrorEnvelopeSchema = z
+export const paymentDraftResultSchema = z.discriminatedUnion("provider", [
+  baseDraftResultSchema.extend({ provider: z.literal("revolut") }).strict(),
+  baseDraftResultSchema.extend({ provider: z.literal("mercury") }).strict(),
+  baseDraftResultSchema.extend({ provider: z.literal("wise") }).strict(),
+]);
+
+export const paymentDraftErrorEnvelopeSchema = z
   .object({
-    error: z.enum(revolutDraftErrorCodes),
+    error: z.enum(paymentDraftErrorCodes),
     message: z.string(),
     details: z.record(z.string(), z.unknown()).optional(),
   })
@@ -56,48 +93,46 @@ const transferReasonOptionsSchema = z
   .max(100)
   .superRefine((options, context) => {
     if (new Set(options.map((option) => option.code)).size !== options.length) {
-      context.addIssue({
-        code: "custom",
-        message: "Transfer reason codes must be unique.",
-      });
+      context.addIssue({ code: "custom", message: "Transfer reason codes must be unique." });
     }
   });
 
-export type RevolutDraftResult = z.infer<typeof revolutDraftResultSchema>;
-export type RevolutDraftErrorCode = z.infer<
-  typeof revolutDraftErrorEnvelopeSchema
->["error"];
+export type PaymentDraftResult = z.infer<typeof paymentDraftResultSchema>;
+export type PaymentDraftErrorCode = z.infer<typeof paymentDraftErrorEnvelopeSchema>["error"];
 export type TransferReasonOption = z.infer<typeof transferReasonOptionSchema>;
 
-export class RevolutDraftToolError extends Error {
-  readonly code: RevolutDraftErrorCode;
-  readonly details: Readonly<Record<string, unknown>> | undefined;
-
+export class PaymentDraftToolError extends Error {
   constructor(
-    code: RevolutDraftErrorCode,
-    details?: Readonly<Record<string, unknown>>,
+    readonly provider: PaymentDraftProvider,
+    readonly code: PaymentDraftErrorCode,
+    readonly details?: Readonly<Record<string, unknown>>,
   ) {
-    super(`Revolut draft tool failed: ${code}.`);
-    this.name = "RevolutDraftToolError";
-    this.code = code;
-    this.details = details;
+    super(`${provider} payment-draft tool failed: ${code}.`);
+    this.name = "PaymentDraftToolError";
   }
 }
 
 const providerFieldToInvoiceField = {
   bankCountry: "bankCountry",
   bank_country: "bankCountry",
+  country: "bankCountry",
   iban: "iban",
+  IBAN: "iban",
   bic: "bicSwift",
   bicSwift: "bicSwift",
   bic_swift: "bicSwift",
+  swift: "bicSwift",
+  swiftCode: "bicSwift",
   accountNumber: "accountNumber",
   account_no: "accountNumber",
   account_number: "accountNumber",
   routingCode: "routingCode",
+  sortCode: "routingCode",
   sort_code: "routingCode",
+  routingNumber: "routingCode",
   routing_number: "routingCode",
   routing_code: "routingCode",
+  abartn: "routingCode",
 } as const satisfies Readonly<Record<string, InvoiceField>>;
 
 export interface BankingClarification {
@@ -139,10 +174,7 @@ function bankingQuestion(
     bankName: "Укажите название банка получателя.",
     bankCountry: "Укажите двухбуквенный ISO-код страны банка получателя.",
   };
-  const options = unique(
-    providerNames.flatMap((name) => stringArray(availableOptions?.[name]) ?? []),
-  );
-
+  const options = unique(providerNames.flatMap((name) => stringArray(availableOptions?.[name]) ?? []));
   return options.length > 0
     ? `${prompt[field]} Допустимые значения: ${options.join(", ")}.`
     : prompt[field];
@@ -151,29 +183,18 @@ function bankingQuestion(
 export function parseBankingClarification(
   details: Readonly<Record<string, unknown>> | undefined,
 ): BankingClarification | undefined {
-  if (!details) {
-    return undefined;
-  }
-
-  const missingFields = stringArray(details.missingFields) ?? [];
-  const invalidFields = stringArray(details.invalidFields) ?? [];
-  const requestedProviderFields = unique([...missingFields, ...invalidFields]);
-  if (requestedProviderFields.length === 0) {
-    return undefined;
-  }
-
-  const mapped = requestedProviderFields.map(
+  if (!details) return undefined;
+  const requested = unique([
+    ...(stringArray(details.missingFields) ?? []),
+    ...(stringArray(details.invalidFields) ?? []),
+  ]);
+  if (requested.length === 0) return undefined;
+  const mapped = requested.map(
     (field) => providerFieldToInvoiceField[field as keyof typeof providerFieldToInvoiceField],
   );
-  if (mapped.some((field) => field === undefined)) {
-    return undefined;
-  }
-
-  const availableOptions = z
-    .record(z.string(), z.unknown())
-    .safeParse(details.availableOptions);
+  if (mapped.some((field) => field === undefined)) return undefined;
+  const availableOptions = z.record(z.string(), z.unknown()).safeParse(details.availableOptions);
   const fields = unique(mapped as InvoiceField[]);
-
   return {
     fields,
     questions: fields.map((field) => ({
@@ -181,7 +202,7 @@ export function parseBankingClarification(
       question: bankingQuestion(
         field,
         availableOptions.success ? availableOptions.data : undefined,
-        requestedProviderFields.filter(
+        requested.filter(
           (providerField) =>
             providerFieldToInvoiceField[
               providerField as keyof typeof providerFieldToInvoiceField
@@ -199,7 +220,8 @@ export function parseTransferReasonOptions(
   return parsed.success ? parsed.data : undefined;
 }
 
-export function createRevolutDraftInput(options: {
+export function createPaymentDraftInput(options: {
+  provider: PaymentDraftProvider;
   inputRevisionId: string;
   invoice: InvoiceData;
   transferReasonCode?: string;
@@ -207,7 +229,7 @@ export function createRevolutDraftInput(options: {
   return {
     inputRevisionId: options.inputRevisionId,
     invoice: options.invoice,
-    ...(options.transferReasonCode
+    ...(options.provider === "revolut" && options.transferReasonCode
       ? { transferReasonCode: options.transferReasonCode }
       : {}),
   };

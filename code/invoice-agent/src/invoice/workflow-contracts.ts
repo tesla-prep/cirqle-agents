@@ -6,6 +6,7 @@ import type {
   RunId,
   SnapshotId,
 } from "./identifiers.js";
+import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 
 export const INVOICE_WORKFLOW_NAME = "invoiceWorkflow";
 export const INVOICE_WORKFLOW_QUERY = "getInvoiceWorkflowStatus";
@@ -57,6 +58,7 @@ export interface InvoiceClarificationSignal {
 export interface InvoiceApprovalSignal {
   commandId: CommandId;
   approvalId: ApprovalId;
+  provider: PaymentDraftProvider;
 }
 
 export interface InvoiceCommandSignal {
@@ -98,7 +100,7 @@ export type ApprovalValidationActivityResult =
       deliveryId?: DeliveryId;
     };
 
-export type RevolutDraftActivityResult =
+export type PaymentDraftActivityResult =
   | {
       status: "draft_created";
       deliveryId: DeliveryId;
@@ -146,11 +148,19 @@ export interface InvoiceWorkflowActivities {
     input: InvoiceRevisionReference,
   ): Promise<PrepareInvoiceReviewActivityResult>;
   validateInvoiceApproval(
-    input: InvoiceRevisionReference & { approvalId: ApprovalId },
+    input: InvoiceRevisionReference & {
+      commandId: CommandId;
+      approvalId: ApprovalId;
+      provider: PaymentDraftProvider;
+    },
   ): Promise<ApprovalValidationActivityResult>;
-  createRevolutDraft(
-    input: InvoiceRevisionReference & { approvalId: ApprovalId },
-  ): Promise<RevolutDraftActivityResult>;
+  createPaymentDraft(
+    input: InvoiceRevisionReference & {
+      commandId: CommandId;
+      approvalId: ApprovalId;
+      provider: PaymentDraftProvider;
+    },
+  ): Promise<PaymentDraftActivityResult>;
   deliverInvoiceMessage(input: {
     runId: RunId;
     deliveryId: DeliveryId;
