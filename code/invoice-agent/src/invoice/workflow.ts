@@ -96,8 +96,8 @@ const { analyzeInvoice } = proxyActivities<
   },
 });
 
-const { createRevolutDraft } = proxyActivities<
-  Pick<InvoiceWorkflowActivities, "createRevolutDraft">
+const { createPaymentDraft } = proxyActivities<
+  Pick<InvoiceWorkflowActivities, "createPaymentDraft">
 >({
   startToCloseTimeout: "2 minutes",
   scheduleToCloseTimeout: "8 minutes",
@@ -143,6 +143,8 @@ export async function invoiceWorkflow(
   let cancellationRequested = false;
   let resumeAfterClarification: "analysis" | "draft" = "analysis";
   let draftApprovalId: InvoiceApprovalSignal["approvalId"] | undefined;
+  let draftCommandId: InvoiceApprovalSignal["commandId"] | undefined;
+  let draftProvider: InvoiceApprovalSignal["provider"] | undefined;
   const processedCommandIds = new Set<CommandId>();
 
   const currentStatus = (): InvoiceWorkflowStatus => ({
@@ -168,7 +170,13 @@ export async function invoiceWorkflow(
     }
   });
   setHandler(approvalSignal, (command) => {
-    if (state === "awaiting_approval" && acceptCommand(command.commandId)) {
+    const providerValid = command.provider === "revolut" ||
+      command.provider === "mercury" || command.provider === "wise";
+    if (
+      providerValid &&
+      state === "awaiting_approval" &&
+      acceptCommand(command.commandId)
+    ) {
       pendingApproval = command;
     }
   });
@@ -243,12 +251,16 @@ export async function invoiceWorkflow(
   };
 
   const attemptDraft = async (
+    commandId: InvoiceApprovalSignal["commandId"],
     approvalId: InvoiceApprovalSignal["approvalId"],
+    provider: InvoiceApprovalSignal["provider"],
   ): Promise<InvoiceWorkflowStatus | undefined> => {
     await moveTo("creating_draft");
-    const draft = await createRevolutDraft({
+    const draft = await createPaymentDraft({
       ...revision(),
+      commandId,
       approvalId,
+      provider,
     });
     if (draft.status === "draft_created") {
       return await finish("completed", draft.deliveryId);
@@ -265,6 +277,12 @@ export async function invoiceWorkflow(
     resumeAfterClarification = draft.resumeAfterClarification;
     draftApprovalId = draft.resumeAfterClarification === "draft"
       ? approvalId
+      : undefined;
+    draftCommandId = draft.resumeAfterClarification === "draft"
+      ? commandId
+      : undefined;
+    draftProvider = draft.resumeAfterClarification === "draft"
+      ? provider
       : undefined;
     await moveTo("awaiting_clarification");
     if (!(await deliver(draft.deliveryId))) {
@@ -330,11 +348,15 @@ export async function invoiceWorkflow(
         }
 
         const approvalId = draftApprovalId;
+        const commandId = draftCommandId;
+        const provider = draftProvider;
         draftApprovalId = undefined;
-        if (!approvalId) {
+        draftCommandId = undefined;
+        draftProvider = undefined;
+        if (!commandId || !approvalId || !provider) {
           throw new Error("Draft clarification has no approval reference.");
         }
-        const draftStatus = await attemptDraft(approvalId);
+        const draftStatus = await attemptDraft(commandId, approvalId, provider);
         if (draftStatus) {
           return draftStatus;
         }
@@ -357,7 +379,9 @@ export async function invoiceWorkflow(
         }
         const validation = await stateActivities.validateInvoiceApproval({
           ...revision(),
+          commandId: approval.commandId,
           approvalId: approval.approvalId,
+          provider: approval.provider,
         });
         if (validation.status === "rejected") {
           if (
@@ -369,7 +393,11 @@ export async function invoiceWorkflow(
           continue;
         }
 
-        const draftStatus = await attemptDraft(approval.approvalId);
+        const draftStatus = await attemptDraft(
+          approval.commandId,
+          approval.approvalId,
+          approval.provider,
+        );
         if (draftStatus) {
           return draftStatus;
         }

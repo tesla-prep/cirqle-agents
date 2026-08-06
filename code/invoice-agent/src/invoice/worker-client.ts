@@ -5,19 +5,21 @@ import type {
   InvoiceField,
 } from "../invoice-domain.js";
 import {
-  revolutDraftResultSchema,
-  type RevolutDraftResult,
+  paymentDraftResultSchema,
+  type PaymentDraftProvider,
+  type PaymentDraftResult,
   type TransferReasonOption,
-} from "../revolut-draft-domain.js";
+} from "../payment-draft-domain.js";
 import type {
   ApprovalValidationActivityResult,
   DraftOperatorReason,
   InvoiceAnalysisActivityResult,
   InvoiceWorkflowStatus,
-  RevolutDraftActivityResult,
+  PaymentDraftActivityResult,
 } from "./workflow-contracts.js";
 import type {
   ApprovalId,
+  CommandId,
   DeliveryId,
   InputRevisionId,
   RunId,
@@ -109,7 +111,9 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
+    commandId: CommandId;
     approvalId: ApprovalId;
+    provider: PaymentDraftProvider;
   }): Promise<ApprovalValidationActivityResult> {
     const { runId, ...body } = options;
     const validation = await this.jsonRequest(
@@ -133,8 +137,14 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
+    commandId: CommandId;
     approvalId: ApprovalId;
-  }): Promise<{ invoice: InvoiceData; transferReasonCode?: string }> {
+    provider: PaymentDraftProvider;
+  }): Promise<{
+    invoice: InvoiceData;
+    provider: PaymentDraftProvider;
+    transferReasonCode?: string;
+  }> {
     const { runId, ...body } = options;
     const draftInput = await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/draft-input:load`,
@@ -144,6 +154,7 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     );
     return {
       invoice: draftInput.invoice,
+      provider: draftInput.provider,
       ...(draftInput.transferReasonCode
         ? { transferReasonCode: draftInput.transferReasonCode }
         : {}),
@@ -154,13 +165,13 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
-    result: RevolutDraftResult;
-  }): Promise<Extract<RevolutDraftActivityResult, { status: "draft_created" }>> {
+    result: PaymentDraftResult;
+  }): Promise<Extract<PaymentDraftActivityResult, { status: "draft_created" }>> {
     const { runId, result, ...body } = options;
     const saved = await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/draft-receipts`,
       "POST",
-      { ...body, result: revolutDraftResultSchema.parse(result) },
+      { ...body, result: paymentDraftResultSchema.parse(result) },
       draftCreatedResponseSchema,
     );
     return { status: "draft_created", ...saved };
@@ -170,11 +181,12 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
+    provider: PaymentDraftProvider;
     kind: "banking" | "transfer_reason";
     fields?: InvoiceField[];
     questions?: Array<{ field: InvoiceField; question: string }>;
     transferReasonOptions?: TransferReasonOption[];
-  }): Promise<Extract<RevolutDraftActivityResult, { status: "needs_clarification" }>> {
+  }): Promise<Extract<PaymentDraftActivityResult, { status: "needs_clarification" }>> {
     const { runId, ...body } = options;
     const saved = await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/draft-clarifications`,
@@ -194,8 +206,9 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
+    provider: PaymentDraftProvider;
     reason: DraftOperatorReason;
-  }): Promise<Extract<RevolutDraftActivityResult, { status: "operator_required" }>> {
+  }): Promise<Extract<PaymentDraftActivityResult, { status: "operator_required" }>> {
     const { runId, ...body } = options;
     const saved = await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/draft-operator-receipts`,

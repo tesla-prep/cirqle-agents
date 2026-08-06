@@ -19,9 +19,9 @@ import {
 import {
   parseBankingClarification,
   parseTransferReasonOptions,
-  RevolutDraftToolError,
-  type RevolutDraftErrorCode,
-} from "../revolut-draft-domain.js";
+  PaymentDraftToolError,
+  type PaymentDraftErrorCode,
+} from "../payment-draft-domain.js";
 import type {
   DraftOperatorReason,
   InvoiceWorkflowActivities,
@@ -94,28 +94,20 @@ async function persistSideEffectOutcome<T>(
 }
 
 function operatorReason(
-  errorCode: RevolutDraftErrorCode,
+  errorCode: PaymentDraftErrorCode,
 ): DraftOperatorReason {
-  switch (errorCode) {
-    case "revolut_auth_unavailable":
-      return "auth";
-    case "idempotency_conflict":
-      return "idempotency";
-    case "draft_creation_in_progress":
-    case "revolut_counterparty_creation_in_progress":
-      return "in_progress";
-    case "revolut_counterparty_outcome_unknown":
-    case "revolut_draft_outcome_unknown":
-      return "unknown_outcome";
-    case "revolut_counterparty_verification_failed":
-    case "revolut_draft_verification_failed":
-      return "verification";
-    case "invalid_params":
-    case "revolut_counterparty_details_required":
-      return "unsupported_data";
-    default:
-      return "provider";
+  if (errorCode.endsWith("_auth_unavailable")) return "auth";
+  if (errorCode === "idempotency_conflict") return "idempotency";
+  if (
+    errorCode === "draft_creation_in_progress" ||
+    errorCode === "revolut_counterparty_creation_in_progress"
+  ) return "in_progress";
+  if (errorCode.endsWith("_outcome_unknown")) return "unknown_outcome";
+  if (errorCode.endsWith("_verification_failed")) return "verification";
+  if (errorCode === "invalid_params" || errorCode.endsWith("_details_required")) {
+    return "unsupported_data";
   }
+  return "provider";
 }
 
 export function createInvoiceActivities(
@@ -178,8 +170,21 @@ export function createInvoiceActivities(
       }
     },
 
-    async createRevolutDraft(input) {
+    async createPaymentDraft(input) {
       try {
+        if (!dependencies.mcp.enabledPaymentDraftProviders.has(input.provider)) {
+          return await persistSideEffectOutcome(
+            async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
+              runId: input.runId,
+              snapshotId: input.snapshotId,
+              inputRevisionId: input.inputRevisionId,
+              provider: input.provider,
+              reason: "provider",
+            }),
+            "Disabled provider outcome could not be recorded.",
+            "draft_unknown_outcome",
+          );
+        }
         const approval = await dependencies.invoiceApi.validateApproval(input);
         if (approval.status !== "valid") {
           throw ApplicationFailure.nonRetryable(
@@ -188,7 +193,14 @@ export function createInvoiceActivities(
           );
         }
         const draftInput = await dependencies.invoiceApi.loadApprovedDraftInput(input);
-        const result = await dependencies.mcp.createRevolutInvoicePaymentDraft({
+        if (draftInput.provider !== input.provider) {
+          throw ApplicationFailure.nonRetryable(
+            "Approved provider does not match Activity input.",
+            "approval_invalid",
+          );
+        }
+        const result = await dependencies.mcp.createInvoicePaymentDraft({
+          provider: input.provider,
           inputRevisionId: input.inputRevisionId,
           invoice: draftInput.invoice,
           ...(draftInput.transferReasonCode
@@ -212,8 +224,8 @@ export function createInvoiceActivities(
         if (error instanceof InvoiceHttpError) {
           throw invoiceApiFailure(error);
         }
-        if (error instanceof RevolutDraftToolError) {
-          if (error.code === "revolut_counterparty_details_required") {
+        if (error instanceof PaymentDraftToolError) {
+          if (error.code.endsWith("_details_required")) {
             const clarification = parseBankingClarification(error.details);
             if (clarification) {
               return await persistSideEffectOutcome(
@@ -221,6 +233,7 @@ export function createInvoiceActivities(
                   runId: input.runId,
                   snapshotId: input.snapshotId,
                   inputRevisionId: input.inputRevisionId,
+                  provider: input.provider,
                   kind: "banking",
                   fields: clarification.fields,
                   questions: clarification.questions,
@@ -238,6 +251,7 @@ export function createInvoiceActivities(
                   runId: input.runId,
                   snapshotId: input.snapshotId,
                   inputRevisionId: input.inputRevisionId,
+                  provider: input.provider,
                   kind: "transfer_reason",
                   transferReasonOptions: options,
                 }),
@@ -251,6 +265,7 @@ export function createInvoiceActivities(
               runId: input.runId,
               snapshotId: input.snapshotId,
               inputRevisionId: input.inputRevisionId,
+              provider: input.provider,
               reason: operatorReason(error.code),
             }),
             "Draft operator outcome could not be recorded.",
@@ -263,6 +278,7 @@ export function createInvoiceActivities(
               runId: input.runId,
               snapshotId: input.snapshotId,
               inputRevisionId: input.inputRevisionId,
+              provider: input.provider,
               reason:
                 error.code === "auth"
                   ? "auth"
@@ -279,6 +295,7 @@ export function createInvoiceActivities(
             runId: input.runId,
             snapshotId: input.snapshotId,
             inputRevisionId: input.inputRevisionId,
+            provider: input.provider,
             reason: "unknown_outcome",
           }),
           "Draft operator outcome could not be recorded.",

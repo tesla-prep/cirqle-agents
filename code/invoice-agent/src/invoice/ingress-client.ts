@@ -10,6 +10,7 @@ import type {
   RunId,
   SnapshotId,
 } from "./identifiers.js";
+import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 import {
   clarificationResponseSchema,
   commandResponseSchema,
@@ -120,12 +121,18 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
   async recordCommand(options: {
     runId: RunId;
     kind: "approve" | "reject" | "cancel";
+    provider?: PaymentDraftProvider;
     updateId: number;
     messageId: number;
     chatId: number;
     actorId: number;
   }): Promise<
-    | { kind: "approve"; commandId: CommandId; approvalId: ApprovalId }
+    | {
+        kind: "approve";
+        commandId: CommandId;
+        approvalId: ApprovalId;
+        provider: PaymentDraftProvider;
+      }
     | { kind: "reject" | "cancel"; commandId: CommandId }
   > {
     const { runId, ...body } = options;

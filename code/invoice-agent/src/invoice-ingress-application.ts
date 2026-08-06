@@ -23,8 +23,16 @@ import {
   TelegramMediaError,
 } from "./telegram-media.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
+import {
+  paymentDraftProviderSchema,
+  type PaymentDraftProvider,
+} from "./payment-draft-domain.js";
 
 type InvoiceCommand = "approve" | "reject" | "status" | "cancel";
+type ParsedInvoiceCommand =
+  | { command: "approve"; provider: PaymentDraftProvider }
+  | { command: "reject" | "status" | "cancel" }
+  | { command: "approval_provider_invalid" };
 
 export type InvoiceIngressResult =
   | { kind: "accepted" }
@@ -34,6 +42,10 @@ export type InvoiceIngressResult =
   | { kind: "no_active_run" }
   | { kind: "draft_in_progress" }
   | { kind: "invalid_state"; state: InvoiceWorkflowState }
+  | {
+      kind: "provider_selection_required";
+      providers: readonly PaymentDraftProvider[];
+    }
   | { kind: "access_denied" }
   | { kind: "busy" }
   | { kind: "input_error"; code: "empty" | "size" | "type" }
@@ -46,14 +58,21 @@ function telegramActorId(message: TelegramInboundMessage): number {
   return message.senderTelegramUserId;
 }
 
-function parseCommand(message: TelegramInboundMessage): InvoiceCommand | undefined {
+function parseCommand(message: TelegramInboundMessage): ParsedInvoiceCommand | undefined {
   if (message.content.kind !== "text") {
     return undefined;
   }
-  const match = /^\/(approve|reject|status|cancel)(?:@[A-Za-z0-9_]+)?$/.exec(
+  const match = /^\/(approve|reject|status|cancel)(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/.exec(
     message.content.text.trim(),
   );
-  return match?.[1] as InvoiceCommand | undefined;
+  const command = match?.[1] as InvoiceCommand | undefined;
+  if (!command) return undefined;
+  const argument = match?.[2];
+  if (command !== "approve") return argument ? undefined : { command };
+  const provider = paymentDraftProviderSchema.safeParse(argument);
+  return provider.success
+    ? { command: "approve", provider: provider.data }
+    : { command: "approval_provider_invalid" };
 }
 
 function mapIngressError(error: unknown): InvoiceIngressResult {
@@ -142,6 +161,16 @@ export class InvoiceIngressApplication {
       if (command) {
         if (openRun.status === "none") {
           return { kind: "no_active_run" };
+        }
+        if (
+          command.command === "approval_provider_invalid" ||
+          (command.command === "approve" &&
+            !this.configuration.enabledPaymentDraftProviders.has(command.provider))
+        ) {
+          return {
+            kind: "provider_selection_required",
+            providers: [...this.configuration.enabledPaymentDraftProviders],
+          };
         }
         return await this.handleCommand(message, openRun, actorId, command);
       }
@@ -239,8 +268,9 @@ export class InvoiceIngressApplication {
     message: TelegramInboundMessage,
     openRun: OpenInvoiceRun,
     actorId: number,
-    command: InvoiceCommand,
+    parsed: Exclude<ParsedInvoiceCommand, { command: "approval_provider_invalid" }>,
   ): Promise<InvoiceIngressResult> {
+    const command = parsed.command;
     if (command === "status") {
       return {
         kind: "status",
@@ -261,6 +291,7 @@ export class InvoiceIngressApplication {
     const recorded = await this.invoiceApi.recordCommand({
       runId: openRun.runId,
       kind: command,
+      ...(parsed.command === "approve" ? { provider: parsed.provider } : {}),
       updateId: message.updateId,
       messageId: message.messageId,
       chatId: message.chatId,
@@ -272,6 +303,7 @@ export class InvoiceIngressApplication {
         runId: openRun.runId,
         commandId: recorded.commandId,
         approvalId: recorded.approvalId,
+        provider: recorded.provider,
       });
       return { kind: "command_accepted", command: "approve" };
     }
@@ -322,6 +354,10 @@ export function invoiceIngressResultToTelegramReply(
       return "Создание черновика уже выполняется и не может быть отменено автоматически.";
     case "invalid_state":
       return `Команда недоступна: инвойс сейчас ${stateLabels[result.state]}.`;
+    case "provider_selection_required":
+      return result.providers.length > 0
+        ? `Укажите банк явно: ${result.providers.map((provider) => `/approve ${provider}`).join(", ")}.`
+        : "Создание платёжных объектов сейчас отключено для всех банков.";
     case "access_denied":
       return "Доступ к Invoice Agent не разрешён.";
     case "busy":
