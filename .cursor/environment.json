@@ -1,0 +1,4 @@
+{
+  "name": "cirqle-agents",
+  "install": "export NVM_DIR=\"$HOME/.nvm\"; [ -s \"$NVM_DIR/nvm.sh\" ] && . \"$NVM_DIR/nvm.sh\"; nvm install 24 && nvm use 24 && export PATH=\"$(dirname \"$(nvm which 24)\"):$PATH\" && npm ci && npm run build:orchestration && npm run build:invoice-agent"
+}
