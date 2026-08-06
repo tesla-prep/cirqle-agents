@@ -6,7 +6,7 @@ import {
   setHandler,
 } from "@temporalio/workflow";
 
-import type { CommandId, DeliveryId } from "../invoice-snapshots/identifiers.js";
+import type { CommandId, DeliveryId } from "../invoice/identifiers.js";
 import {
   INVOICE_WORKFLOW_QUERY,
   INVOICE_WORKFLOW_SIGNALS,
@@ -53,9 +53,9 @@ const stateActivities = proxyActivities<
     initialInterval: "1 second",
     maximumInterval: "10 seconds",
     nonRetryableErrorTypes: [
-      "snapshot_auth",
-      "snapshot_contract",
-      "snapshot_invalid_input",
+      "invoice_api_auth",
+      "invoice_api_contract",
+      "invoice_api_invalid_input",
     ],
   },
 });
@@ -71,9 +71,9 @@ const projectionActivities = proxyActivities<
     initialInterval: "1 second",
     maximumInterval: "1 minute",
     nonRetryableErrorTypes: [
-      "snapshot_auth",
-      "snapshot_contract",
-      "snapshot_invalid_input",
+      "invoice_api_auth",
+      "invoice_api_contract",
+      "invoice_api_invalid_input",
     ],
   },
 });
@@ -90,8 +90,8 @@ const { analyzeInvoice } = proxyActivities<
     nonRetryableErrorTypes: [
       "analysis_contract",
       "analysis_invalid_input",
-      "snapshot_auth",
-      "snapshot_contract",
+      "invoice_api_auth",
+      "invoice_api_contract",
     ],
   },
 });
@@ -109,8 +109,8 @@ const { createRevolutDraft } = proxyActivities<
       "approval_invalid",
       "draft_contract",
       "draft_unknown_outcome",
-      "snapshot_auth",
-      "snapshot_contract",
+      "invoice_api_auth",
+      "invoice_api_contract",
     ],
   },
 });
@@ -127,7 +127,7 @@ const { deliverInvoiceMessage } = proxyActivities<
     nonRetryableErrorTypes: [
       "delivery_contract",
       "delivery_ambiguous",
-      "snapshot_auth",
+      "invoice_api_auth",
     ],
   },
 });

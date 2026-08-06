@@ -26,30 +26,30 @@ const temporalEnvironmentSchema = z.object({
 const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
   TELEGRAM_BOT_TOKEN: telegramBotToken,
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
-  GBRAIN_SNAPSHOT_URL: serviceUrl,
-  GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID: gbrainClientId,
-  GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET_ENV: z
+  GBRAIN_URL: serviceUrl,
+  GBRAIN_INGRESS_CLIENT_ID: gbrainClientId,
+  GBRAIN_INGRESS_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
-    .default("GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET"),
+    .default("GBRAIN_INGRESS_CLIENT_SECRET"),
   MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
   MAX_MEDIA_BYTES: positiveInteger
     .max(MAX_INVOICE_MEDIA_BYTES)
     .default(MAX_INVOICE_MEDIA_BYTES),
-  SNAPSHOT_TIMEOUT_MS: positiveInteger.default(30_000),
+  GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
   INVOICE_IDLE_TIMEOUT_MS: positiveInteger.default(30 * 24 * 60 * 60 * 1_000),
 });
 
 const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
   TELEGRAM_BOT_TOKEN: telegramBotToken,
-  GBRAIN_SNAPSHOT_URL: serviceUrl,
-  GBRAIN_SNAPSHOT_WORKER_CLIENT_ID: gbrainClientId,
-  GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET_ENV: z
+  GBRAIN_URL: serviceUrl,
+  GBRAIN_WORKER_CLIENT_ID: gbrainClientId,
+  GBRAIN_WORKER_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
-    .default("GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET"),
+    .default("GBRAIN_WORKER_CLIENT_SECRET"),
   GBRAIN_MODEL_BASE_URL: serviceUrl,
   GBRAIN_MODEL_NAME: z.string().trim().min(1).default("codex"),
   GBRAIN_MODEL_AUTH_TOKEN_ENV: z
@@ -81,7 +81,7 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
   MAX_MODEL_TURNS: positiveInteger.default(8),
   MCP_TIMEOUT_MS: positiveInteger.default(30_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
-  SNAPSHOT_TIMEOUT_MS: positiveInteger.default(30_000),
+  GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
   MAX_CONCURRENT_ACTIVITIES: positiveInteger.default(2),
   INVOICE_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
 });
@@ -96,7 +96,7 @@ export interface TemporalConfiguration {
   rpcTimeoutMs: number;
 }
 
-export interface SnapshotClientConfiguration {
+export interface InvoiceApiConfiguration {
   baseUrl: string;
   clientId: string;
   clientSecret: string;
@@ -108,7 +108,7 @@ export interface InvoiceIngressConfiguration {
   telegramBotToken: string;
   allowedTelegramUserIds: ReadonlySet<number>;
   temporal: TemporalConfiguration;
-  snapshot: SnapshotClientConfiguration;
+  invoiceApi: InvoiceApiConfiguration;
   limits: {
     maxTextCharacters: number;
     maxMediaBytes: number;
@@ -119,7 +119,7 @@ export interface InvoiceIngressConfiguration {
 export interface InvoiceWorkerConfiguration {
   telegramBotToken: string;
   temporal: TemporalConfiguration;
-  snapshot: SnapshotClientConfiguration;
+  invoiceApi: InvoiceApiConfiguration;
   gbrainModelBaseUrl: string;
   gbrainModelName: string;
   gbrainModelAuthToken: string;
@@ -206,15 +206,15 @@ export function readInvoiceIngressConfiguration(
         parsed.TELEGRAM_ALLOWED_USER_IDS,
       ),
       temporal: temporalConfiguration(parsed),
-      snapshot: {
-        baseUrl: parsed.GBRAIN_SNAPSHOT_URL,
-        clientId: parsed.GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID,
+      invoiceApi: {
+        baseUrl: parsed.GBRAIN_URL,
+        clientId: parsed.GBRAIN_INGRESS_CLIENT_ID,
         clientSecret: readSecretReference(
           environment,
-          parsed.GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET_ENV,
+          parsed.GBRAIN_INGRESS_CLIENT_SECRET_ENV,
         ),
         scope: "invoice_ingress",
-        timeoutMs: parsed.SNAPSHOT_TIMEOUT_MS,
+        timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
       },
       limits: {
         maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
@@ -241,15 +241,15 @@ export function readInvoiceWorkerConfiguration(
     return {
       telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
       temporal: temporalConfiguration(parsed),
-      snapshot: {
-        baseUrl: parsed.GBRAIN_SNAPSHOT_URL,
-        clientId: parsed.GBRAIN_SNAPSHOT_WORKER_CLIENT_ID,
+      invoiceApi: {
+        baseUrl: parsed.GBRAIN_URL,
+        clientId: parsed.GBRAIN_WORKER_CLIENT_ID,
         clientSecret: readSecretReference(
           environment,
-          parsed.GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET_ENV,
+          parsed.GBRAIN_WORKER_CLIENT_SECRET_ENV,
         ),
         scope: "invoice_worker",
-        timeoutMs: parsed.SNAPSHOT_TIMEOUT_MS,
+        timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
       },
       gbrainModelBaseUrl: parsed.GBRAIN_MODEL_BASE_URL,
       gbrainModelName: parsed.GBRAIN_MODEL_NAME,

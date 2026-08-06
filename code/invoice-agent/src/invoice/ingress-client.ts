@@ -18,8 +18,8 @@ import {
   openRunResponseSchema,
   type CreateSourceResponse,
   type OpenRunResponse,
-} from "./snapshot-contracts.js";
-import { SnapshotHttpClient } from "./snapshot-http-client.js";
+} from "./contracts.js";
+import { InvoiceHttpClient } from "./http-client.js";
 
 function telegramIdentity(message: TelegramInboundMessage): object {
   return {
@@ -34,7 +34,7 @@ function telegramIdentity(message: TelegramInboundMessage): object {
   };
 }
 
-export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
+export class InvoiceIngressClient extends InvoiceHttpClient {
   async preflight(): Promise<void> {
     await this.request(
       "v1/invoice/preflight",

@@ -1,9 +1,9 @@
 import type { InvoiceIngressConfiguration } from "./config.js";
 import {
-  InvoiceIngressSnapshotClient,
+  InvoiceIngressClient,
   type OpenInvoiceRun,
-} from "./invoice-snapshots/invoice-ingress-snapshot-client.js";
-import { SnapshotClientError } from "./invoice-snapshots/snapshot-http-client.js";
+} from "./invoice/ingress-client.js";
+import { InvoiceHttpError } from "./invoice/http-client.js";
 import {
   authorizeTelegramSender,
   boundedInvoiceText,
@@ -76,7 +76,7 @@ function mapIngressError(error: unknown): InvoiceIngressResult {
       code: error.code === "type" ? "type" : "size",
     };
   }
-  if (error instanceof SnapshotClientError) {
+  if (error instanceof InvoiceHttpError) {
     if (error.code === "auth") {
       return { kind: "technical_error", code: "auth" };
     }
@@ -104,16 +104,16 @@ function mapIngressError(error: unknown): InvoiceIngressResult {
 
 export class InvoiceIngressApplication {
   private readonly configuration: InvoiceIngressConfiguration;
-  private readonly snapshot: InvoiceIngressSnapshotClient;
+  private readonly invoiceApi: InvoiceIngressClient;
   private readonly temporal: InvoiceTemporalClient;
 
   constructor(
     configuration: InvoiceIngressConfiguration,
-    snapshot: InvoiceIngressSnapshotClient,
+    invoiceApi: InvoiceIngressClient,
     temporal: InvoiceTemporalClient,
   ) {
     this.configuration = configuration;
-    this.snapshot = snapshot;
+    this.invoiceApi = invoiceApi;
     this.temporal = temporal;
   }
 
@@ -122,7 +122,7 @@ export class InvoiceIngressApplication {
       authorizeTelegramSender(message, this.configuration.allowedTelegramUserIds);
       const actorId = telegramActorId(message);
       const command = parseCommand(message);
-      const openRun = await this.snapshot.findOpenInvoiceRun({
+      const openRun = await this.invoiceApi.findOpenInvoiceRun({
         updateId: message.updateId,
         chatId: message.chatId,
         actorId,
@@ -162,7 +162,7 @@ export class InvoiceIngressApplication {
   ): Promise<InvoiceIngressResult> {
     const source =
       message.content.kind === "text"
-        ? await this.snapshot.createTextSource(
+        ? await this.invoiceApi.createTextSource(
             message,
             boundedInvoiceText(
               message.content.text,
@@ -198,7 +198,7 @@ export class InvoiceIngressApplication {
             this.configuration.limits.maxTextCharacters,
           )
         : undefined;
-      return await this.snapshot.createAttachmentSource(
+      return await this.invoiceApi.createAttachmentSource(
         message,
         localMedia,
         supplementalText,
@@ -221,7 +221,7 @@ export class InvoiceIngressApplication {
         ? { kind: "draft_in_progress" }
         : { kind: "busy" };
     }
-    const clarification = await this.snapshot.appendClarification({
+    const clarification = await this.invoiceApi.appendClarification({
       runId: openRun.runId,
       updateId: message.updateId,
       messageId: message.messageId,
@@ -259,7 +259,7 @@ export class InvoiceIngressApplication {
         ? { kind: "draft_in_progress" }
         : { kind: "invalid_state", state: openRun.state };
     }
-    const recorded = await this.snapshot.recordCommand({
+    const recorded = await this.invoiceApi.recordCommand({
       runId: openRun.runId,
       kind: command,
       updateId: message.updateId,

@@ -3,9 +3,9 @@ import { ApplicationFailure } from "@temporalio/common";
 import { Bot, GrammyError } from "grammy";
 
 import {
-  SnapshotClientError,
-} from "../invoice-snapshots/snapshot-http-client.js";
-import { InvoiceWorkerSnapshotClient } from "../invoice-snapshots/invoice-worker-snapshot-client.js";
+  InvoiceHttpError,
+} from "../invoice/http-client.js";
+import { InvoiceWorkerClient } from "../invoice/worker-client.js";
 import { serializeAgentInput } from "../invoice-input.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import {
@@ -28,31 +28,31 @@ import type {
 } from "./invoice-workflow-contracts.js";
 
 interface InvoiceActivityDependencies {
-  snapshot: InvoiceWorkerSnapshotClient;
+  invoiceApi: InvoiceWorkerClient;
   runtime: InvoiceAgentRuntime;
   agent: ReturnType<typeof createInvoiceRecognitionAgent>;
   mcp: InvoiceMcpConnections;
   telegramBot: Bot;
 }
 
-function snapshotFailure(error: SnapshotClientError): ApplicationFailure {
+function invoiceApiFailure(error: InvoiceHttpError): ApplicationFailure {
   switch (error.code) {
     case "auth":
-      return ApplicationFailure.nonRetryable("Snapshot authorization failed.", "snapshot_auth");
+      return ApplicationFailure.nonRetryable("Invoice API authorization failed.", "invoice_api_auth");
     case "contract":
-      return ApplicationFailure.nonRetryable("Snapshot contract failed.", "snapshot_contract");
+      return ApplicationFailure.nonRetryable("Invoice API contract failed.", "invoice_api_contract");
     case "invalid_input":
     case "conflict":
-      return ApplicationFailure.nonRetryable("Snapshot input was rejected.", "snapshot_invalid_input");
+      return ApplicationFailure.nonRetryable("Invoice API input was rejected.", "invoice_api_invalid_input");
     case "timeout":
     case "unavailable":
-      return ApplicationFailure.retryable("Snapshot service is unavailable.", "snapshot_unavailable");
+      return ApplicationFailure.retryable("Invoice API is unavailable.", "invoice_api_unavailable");
   }
 }
 
 function analysisFailure(error: unknown): ApplicationFailure {
-  if (error instanceof SnapshotClientError) {
-    return snapshotFailure(error);
+  if (error instanceof InvoiceHttpError) {
+    return invoiceApiFailure(error);
   }
   if (
     error instanceof InvoiceEvidenceError ||
@@ -67,16 +67,16 @@ function analysisFailure(error: unknown): ApplicationFailure {
   return ApplicationFailure.retryable("Invoice analysis dependency is unavailable.", "analysis_transient");
 }
 
-async function persistSnapshotOutcome<T>(
+async function persistInvoiceApiOutcome<T>(
   operation: () => Promise<T>,
   failureMessage: string,
 ): Promise<T> {
   try {
     return await operation();
   } catch (error) {
-    throw error instanceof SnapshotClientError
-      ? snapshotFailure(error)
-      : ApplicationFailure.retryable(failureMessage, "snapshot_unavailable");
+    throw error instanceof InvoiceHttpError
+      ? invoiceApiFailure(error)
+      : ApplicationFailure.retryable(failureMessage, "invoice_api_unavailable");
   }
 }
 
@@ -123,20 +123,20 @@ export function createInvoiceActivities(
   return {
     async recordInvoiceRunState(input) {
       try {
-        await dependencies.snapshot.recordRunState(input);
+        await dependencies.invoiceApi.recordRunState(input);
       } catch (error) {
-        throw error instanceof SnapshotClientError
-          ? snapshotFailure(error)
-          : ApplicationFailure.retryable("Run state could not be recorded.", "snapshot_unavailable");
+        throw error instanceof InvoiceHttpError
+          ? invoiceApiFailure(error)
+          : ApplicationFailure.retryable("Run state could not be recorded.", "invoice_api_unavailable");
       }
     },
 
     async analyzeInvoice(input) {
       try {
-        const analysisInput = await dependencies.snapshot.loadAnalysisInput(input);
+        const analysisInput = await dependencies.invoiceApi.loadAnalysisInput(input);
         if (analysisInput.inputRevisionId !== input.inputRevisionId) {
           throw ApplicationFailure.nonRetryable(
-            "Snapshot revision does not match Activity input.",
+            "Invoice revision does not match Activity input.",
             "analysis_invalid_input",
           );
         }
@@ -145,7 +145,7 @@ export function createInvoiceActivities(
           serializeAgentInput(analysisInput),
           input.inputRevisionId,
         );
-        return await dependencies.snapshot.saveAnalysisResult({
+        return await dependencies.invoiceApi.saveAnalysisResult({
           ...input,
           result: run.result,
         });
@@ -159,34 +159,34 @@ export function createInvoiceActivities(
 
     async prepareInvoiceReview(input) {
       try {
-        return await dependencies.snapshot.prepareReview(input);
+        return await dependencies.invoiceApi.prepareReview(input);
       } catch (error) {
-        throw error instanceof SnapshotClientError
-          ? snapshotFailure(error)
-          : ApplicationFailure.retryable("Invoice review could not be prepared.", "snapshot_unavailable");
+        throw error instanceof InvoiceHttpError
+          ? invoiceApiFailure(error)
+          : ApplicationFailure.retryable("Invoice review could not be prepared.", "invoice_api_unavailable");
       }
     },
 
     async validateInvoiceApproval(input) {
       try {
-        return await dependencies.snapshot.validateApproval(input);
+        return await dependencies.invoiceApi.validateApproval(input);
       } catch (error) {
-        throw error instanceof SnapshotClientError
-          ? snapshotFailure(error)
+        throw error instanceof InvoiceHttpError
+          ? invoiceApiFailure(error)
           : ApplicationFailure.nonRetryable("Approval validation failed.", "approval_invalid");
       }
     },
 
     async createRevolutDraft(input) {
       try {
-        const approval = await dependencies.snapshot.validateApproval(input);
+        const approval = await dependencies.invoiceApi.validateApproval(input);
         if (approval.status !== "valid") {
           throw ApplicationFailure.nonRetryable(
             "Approval no longer matches the invoice revision.",
             "approval_invalid",
           );
         }
-        const draftInput = await dependencies.snapshot.loadApprovedDraftInput(input);
+        const draftInput = await dependencies.invoiceApi.loadApprovedDraftInput(input);
         const result = await dependencies.mcp.createRevolutInvoicePaymentDraft({
           inputRevisionId: input.inputRevisionId,
           invoice: draftInput.invoice,
@@ -195,7 +195,7 @@ export function createInvoiceActivities(
             : {}),
         });
         return await persistSideEffectOutcome(
-          async () => await dependencies.snapshot.saveDraftCreated({
+          async () => await dependencies.invoiceApi.saveDraftCreated({
             runId: input.runId,
             snapshotId: input.snapshotId,
             inputRevisionId: input.inputRevisionId,
@@ -208,15 +208,15 @@ export function createInvoiceActivities(
         if (error instanceof ApplicationFailure) {
           throw error;
         }
-        if (error instanceof SnapshotClientError) {
-          throw snapshotFailure(error);
+        if (error instanceof InvoiceHttpError) {
+          throw invoiceApiFailure(error);
         }
         if (error instanceof RevolutDraftToolError) {
           if (error.code === "revolut_counterparty_details_required") {
             const clarification = parseBankingClarification(error.details);
             if (clarification) {
               return await persistSideEffectOutcome(
-                async () => await dependencies.snapshot.saveDraftClarification({
+                async () => await dependencies.invoiceApi.saveDraftClarification({
                   runId: input.runId,
                   snapshotId: input.snapshotId,
                   inputRevisionId: input.inputRevisionId,
@@ -233,7 +233,7 @@ export function createInvoiceActivities(
             const options = parseTransferReasonOptions(error.details);
             if (options) {
               return await persistSideEffectOutcome(
-                async () => await dependencies.snapshot.saveDraftClarification({
+                async () => await dependencies.invoiceApi.saveDraftClarification({
                   runId: input.runId,
                   snapshotId: input.snapshotId,
                   inputRevisionId: input.inputRevisionId,
@@ -246,7 +246,7 @@ export function createInvoiceActivities(
             }
           }
           return await persistSideEffectOutcome(
-            async () => await dependencies.snapshot.saveDraftOperatorRequired({
+            async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
               runId: input.runId,
               snapshotId: input.snapshotId,
               inputRevisionId: input.inputRevisionId,
@@ -258,7 +258,7 @@ export function createInvoiceActivities(
         }
         if (error instanceof McpIntegrationError) {
           return await persistSideEffectOutcome(
-            async () => await dependencies.snapshot.saveDraftOperatorRequired({
+            async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
               runId: input.runId,
               snapshotId: input.snapshotId,
               inputRevisionId: input.inputRevisionId,
@@ -274,7 +274,7 @@ export function createInvoiceActivities(
           );
         }
         return await persistSideEffectOutcome(
-          async () => await dependencies.snapshot.saveDraftOperatorRequired({
+          async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
             runId: input.runId,
             snapshotId: input.snapshotId,
             inputRevisionId: input.inputRevisionId,
@@ -289,11 +289,11 @@ export function createInvoiceActivities(
     async deliverInvoiceMessage(input) {
       let reservation;
       try {
-        reservation = await dependencies.snapshot.reserveDelivery(input);
+        reservation = await dependencies.invoiceApi.reserveDelivery(input);
       } catch (error) {
-        throw error instanceof SnapshotClientError
-          ? snapshotFailure(error)
-          : ApplicationFailure.retryable("Delivery could not be reserved.", "snapshot_unavailable");
+        throw error instanceof InvoiceHttpError
+          ? invoiceApiFailure(error)
+          : ApplicationFailure.retryable("Delivery could not be reserved.", "invoice_api_unavailable");
       }
       if (reservation.status === "confirmed") {
         return { status: "delivered" };
@@ -307,8 +307,8 @@ export function createInvoiceActivities(
           reservation.telegramChatId,
           reservation.text,
         );
-        await persistSnapshotOutcome(
-          async () => await dependencies.snapshot.confirmDelivery({
+        await persistInvoiceApiOutcome(
+          async () => await dependencies.invoiceApi.confirmDelivery({
             ...input,
             reservationToken: reservation.reservationToken,
             telegramMessageId: message.message_id,
@@ -319,7 +319,7 @@ export function createInvoiceActivities(
       } catch (error) {
         if (error instanceof GrammyError) {
           await persistSideEffectOutcome(
-            async () => await dependencies.snapshot.markDeliveryRejected({
+            async () => await dependencies.invoiceApi.markDeliveryRejected({
               ...input,
               reservationToken: reservation.reservationToken,
             }),
@@ -329,7 +329,7 @@ export function createInvoiceActivities(
           return { status: "operator_required" };
         }
         await persistSideEffectOutcome(
-          async () => await dependencies.snapshot.markDeliveryAmbiguous({
+          async () => await dependencies.invoiceApi.markDeliveryAmbiguous({
             ...input,
             reservationToken: reservation.reservationToken,
           }),
@@ -342,11 +342,11 @@ export function createInvoiceActivities(
 
     async finalizeInvoiceRun(input) {
       try {
-        return await dependencies.snapshot.finalizeRun(input);
+        return await dependencies.invoiceApi.finalizeRun(input);
       } catch (error) {
-        throw error instanceof SnapshotClientError
-          ? snapshotFailure(error)
-          : ApplicationFailure.retryable("Invoice run could not be finalized.", "snapshot_unavailable");
+        throw error instanceof InvoiceHttpError
+          ? invoiceApiFailure(error)
+          : ApplicationFailure.retryable("Invoice run could not be finalized.", "invoice_api_unavailable");
       }
     },
   };

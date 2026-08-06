@@ -5,7 +5,7 @@ import { Bot } from "grammy";
 import { Worker, type NativeConnection } from "@temporalio/worker";
 
 import type { InvoiceWorkerConfiguration } from "../config.js";
-import { InvoiceWorkerSnapshotClient } from "../invoice-snapshots/invoice-worker-snapshot-client.js";
+import { InvoiceWorkerClient } from "../invoice/worker-client.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import { InvoiceAgentRuntime } from "../invoice-runtime.js";
 import { InvoiceMcpConnections } from "../mcp-clients.js";
@@ -26,13 +26,13 @@ interface WorkerResources {
 export async function startInvoiceWorker(
   configuration: InvoiceWorkerConfiguration,
 ): Promise<InvoiceWorkerHandle> {
-  const snapshot = new InvoiceWorkerSnapshotClient(configuration.snapshot);
+  const invoiceApi = new InvoiceWorkerClient(configuration.invoiceApi);
   const mcp = new InvoiceMcpConnections(configuration);
   const runtime = new InvoiceAgentRuntime(configuration);
   let connection: NativeConnection | undefined;
 
   try {
-    await snapshot.preflight();
+    await invoiceApi.preflight();
     await mcp.connectAndPreflight();
     connection = await connectInvoiceTemporalWorker(configuration.temporal);
     const agent = createInvoiceRecognitionAgent(
@@ -40,7 +40,7 @@ export async function startInvoiceWorker(
       configuration.gbrainModelName,
     );
     const activities = createInvoiceActivities({
-      snapshot,
+      invoiceApi,
       runtime,
       agent,
       mcp,

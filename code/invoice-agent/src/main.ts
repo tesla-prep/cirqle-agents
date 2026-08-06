@@ -7,7 +7,7 @@ import {
   InvoiceAgentConfigurationError,
   readInvoiceIngressConfiguration,
 } from "./config.js";
-import { InvoiceIngressSnapshotClient } from "./invoice-snapshots/invoice-ingress-snapshot-client.js";
+import { InvoiceIngressClient } from "./invoice/ingress-client.js";
 import {
   InvoiceIngressApplication,
   invoiceIngressResultToTelegramReply,
@@ -31,11 +31,11 @@ async function run(): Promise<void> {
   const temporalConnection = await connectInvoiceTemporalClient(
     configuration.temporal,
   );
-  const snapshot = new InvoiceIngressSnapshotClient(configuration.snapshot);
-  await snapshot.preflight();
+  const invoiceApi = new InvoiceIngressClient(configuration.invoiceApi);
+  await invoiceApi.preflight();
   const application = new InvoiceIngressApplication(
     configuration,
-    snapshot,
+    invoiceApi,
     new InvoiceTemporalClient(temporalConnection.client, configuration.temporal),
   );
   const logger = consoleTelegramIngressLogger;

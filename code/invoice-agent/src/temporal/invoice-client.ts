@@ -22,7 +22,7 @@ import {
   type InputRevisionId,
   type RunId,
   type SnapshotId,
-} from "../invoice-snapshots/identifiers.js";
+} from "../invoice/identifiers.js";
 import {
   INVOICE_WORKFLOW_NAME,
   INVOICE_WORKFLOW_NEXT_ACTIONS,

@@ -46,10 +46,10 @@ queued -> analyzing --------------------------------------+
 Telegram ingress                         Invoice Worker
 ----------------                         --------------
 Telegram allowlist                       OpenAI Agents runtime
-GBrain snapshot write                    GBrain read MCP
+GBrain invoice write                    GBrain read MCP
 Temporal Client start/signal/query       invoice_analysis MCP
                                          revolut_draft MCP
-                                         GBrain snapshot read/write
+                                         GBrain invoice read/write
                                          Telegram delivery
                                          Temporal Worker
 ```
@@ -79,9 +79,9 @@ Sensitive-data logging и hosted tracing OpenAI Agents отключены.
 export TELEGRAM_BOT_TOKEN='deployment secret'
 export TELEGRAM_ALLOWED_USER_IDS='123456789,987654321'
 
-export GBRAIN_SNAPSHOT_URL='https://gbrain.example/'
-export GBRAIN_SNAPSHOT_INGRESS_CLIENT_ID='cirqle-invoice-ingress'
-export GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET='deployment secret'
+export GBRAIN_URL='https://gbrain.example/'
+export GBRAIN_INGRESS_CLIENT_ID='cirqle-invoice-ingress'
+export GBRAIN_INGRESS_CLIENT_SECRET='deployment secret'
 
 export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
 export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
@@ -89,7 +89,7 @@ export TEMPORAL_API_KEY='deployment secret'
 export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 ```
 
-Ingress snapshot OAuth client запрашивает только scope
+Ingress GBrain OAuth client запрашивает только scope
 `invoice_ingress`.
 
 ## Конфигурация Worker
@@ -97,9 +97,9 @@ Ingress snapshot OAuth client запрашивает только scope
 ```sh
 export TELEGRAM_BOT_TOKEN='deployment secret'
 
-export GBRAIN_SNAPSHOT_URL='https://gbrain.example/'
-export GBRAIN_SNAPSHOT_WORKER_CLIENT_ID='cirqle-invoice-worker-snapshot'
-export GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET='deployment secret'
+export GBRAIN_URL='https://gbrain.example/'
+export GBRAIN_WORKER_CLIENT_ID='cirqle-invoice-worker-gbrain'
+export GBRAIN_WORKER_CLIENT_SECRET='deployment secret'
 
 export GBRAIN_MODEL_BASE_URL='https://gbrain.example/v1'
 export GBRAIN_MODEL_NAME='codex'
@@ -125,7 +125,7 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 export INVOICE_WORKER_HEALTH_FILE='/run/cirqle-invoice-worker/healthy'
 ```
 
-Worker snapshot OAuth client запрашивает `invoice_worker`; MCP clients
+Worker GBrain OAuth client запрашивает `invoice_worker`; MCP clients
 остаются credential-wise раздельными со scopes `read`, `invoice_analysis` и
 `revolut_draft`. Если secret хранится под другим именем, используется
 соответствующая `*_SECRET_ENV` переменная-reference.
@@ -140,7 +140,7 @@ namespace.
 | --- | --- | ---: |
 | `MAX_TEXT_CHARACTERS` | ingress | `20000` |
 | `MAX_MEDIA_BYTES` | ingress | `10485760` |
-| `SNAPSHOT_TIMEOUT_MS` | оба | `30000` |
+| `GBRAIN_TIMEOUT_MS` | оба | `30000` |
 | `TEMPORAL_RPC_TIMEOUT_MS` | оба | `10000` |
 | `INVOICE_IDLE_TIMEOUT_MS` | ingress/Workflow | `2592000000` (30 дней) |
 | `MAX_MODEL_TURNS` | Worker | `8` |
@@ -160,7 +160,7 @@ npm run start:worker --workspace @cirqle/invoice-agent
 npm run start:ingress --workspace @cirqle/invoice-agent
 ```
 
-Worker выполняет preflight Temporal, snapshot и MCP/tool contracts до polling
+Worker выполняет preflight Temporal, GBrain invoice API и MCP/tool contracts до polling
 `invoice-v1`. При провале preflight процесс завершается. После успешного старта
 он обновляет `INVOICE_WORKER_HEALTH_FILE` каждые 30 секунд, если путь задан.
 Ingress и Worker закрывают собственные Temporal connections при `SIGINT` или

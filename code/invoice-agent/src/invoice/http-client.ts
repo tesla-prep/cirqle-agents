@@ -2,12 +2,12 @@ import type { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { z } from "zod";
 
-import type { SnapshotClientConfiguration } from "../config.js";
+import type { InvoiceApiConfiguration } from "../config.js";
 import { createClientCredentialsProvider } from "../oauth-client-credentials.js";
 
 const MAX_RESPONSE_BYTES = 512 * 1024;
 
-export type SnapshotClientErrorCode =
+export type InvoiceHttpErrorCode =
   | "auth"
   | "conflict"
   | "contract"
@@ -15,19 +15,19 @@ export type SnapshotClientErrorCode =
   | "timeout"
   | "unavailable";
 
-export class SnapshotClientError extends Error {
-  readonly code: SnapshotClientErrorCode;
+export class InvoiceHttpError extends Error {
+  readonly code: InvoiceHttpErrorCode;
 
-  constructor(code: SnapshotClientErrorCode) {
-    super(`GBrain snapshot request failed: ${code}.`);
-    this.name = "SnapshotClientError";
+  constructor(code: InvoiceHttpErrorCode) {
+    super(`GBrain invoice request failed: ${code}.`);
+    this.name = "InvoiceHttpError";
     this.code = code;
   }
 }
 
 async function boundedJson(response: Response): Promise<unknown> {
   if (!response.body) {
-    throw new SnapshotClientError("contract");
+    throw new InvoiceHttpError("contract");
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -40,35 +40,35 @@ async function boundedJson(response: Response): Promise<unknown> {
     byteLength += chunk.value.byteLength;
     if (byteLength > MAX_RESPONSE_BYTES) {
       await reader.cancel();
-      throw new SnapshotClientError("contract");
+      throw new InvoiceHttpError("contract");
     }
     chunks.push(chunk.value);
   }
   try {
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));
   } catch {
-    throw new SnapshotClientError("contract");
+    throw new InvoiceHttpError("contract");
   }
 }
 
 function classifyNetworkFailure(error: unknown): never {
-  if (error instanceof SnapshotClientError) {
+  if (error instanceof InvoiceHttpError) {
     throw error;
   }
   if (
     error instanceof DOMException &&
     (error.name === "AbortError" || error.name === "TimeoutError")
   ) {
-    throw new SnapshotClientError("timeout");
+    throw new InvoiceHttpError("timeout");
   }
-  throw new SnapshotClientError("unavailable");
+  throw new InvoiceHttpError("unavailable");
 }
 
-export class SnapshotHttpClient {
-  private readonly configuration: SnapshotClientConfiguration;
+export class InvoiceHttpClient {
+  private readonly configuration: InvoiceApiConfiguration;
   private readonly authProvider: ClientCredentialsProvider;
 
-  constructor(configuration: SnapshotClientConfiguration) {
+  constructor(configuration: InvoiceApiConfiguration) {
     this.configuration = configuration;
     this.authProvider = createClientCredentialsProvider({
       clientId: configuration.clientId,
@@ -117,30 +117,30 @@ export class SnapshotHttpClient {
         }
         if (response.status === 401 || response.status === 403) {
           await response.body?.cancel().catch(() => undefined);
-          throw new SnapshotClientError("auth");
+          throw new InvoiceHttpError("auth");
         }
         if (response.status === 409) {
           await response.body?.cancel().catch(() => undefined);
-          throw new SnapshotClientError("conflict");
+          throw new InvoiceHttpError("conflict");
         }
         if (response.status === 400 || response.status === 422) {
           await response.body?.cancel().catch(() => undefined);
-          throw new SnapshotClientError("invalid_input");
+          throw new InvoiceHttpError("invalid_input");
         }
         if (!response.ok) {
           await response.body?.cancel().catch(() => undefined);
-          throw new SnapshotClientError("unavailable");
+          throw new InvoiceHttpError("unavailable");
         }
         try {
           return schema.parse(await boundedJson(response));
         } catch (error) {
-          if (error instanceof SnapshotClientError) {
+          if (error instanceof InvoiceHttpError) {
             throw error;
           }
-          throw new SnapshotClientError("contract");
+          throw new InvoiceHttpError("contract");
         }
       }
-      throw new SnapshotClientError("auth");
+      throw new InvoiceHttpError("auth");
     } catch (error) {
       classifyNetworkFailure(error);
     }
@@ -176,7 +176,7 @@ export class SnapshotHttpClient {
     }
     const token = this.authProvider.tokens()?.access_token;
     if (!token) {
-      throw new SnapshotClientError("auth");
+      throw new InvoiceHttpError("auth");
     }
     return token;
   }

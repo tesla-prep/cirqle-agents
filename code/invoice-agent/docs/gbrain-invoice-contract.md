@@ -1,12 +1,12 @@
 # GBrain invoice contract
 
-Контракт HTTP API GBrain для invoice processing: исходные snapshots,
+Контракт HTTP API GBrain для invoice processing: исходные версии инвойса,
 уточнения, approvals, side-effect receipts и deliveries. Поля и машина
 состояний Invoice Agent остаются локальными для этого агента.
 
 Исполняемые схемы запросов и ответов клиента находятся в
-`src/invoice-snapshots/snapshot-contracts.ts`, а семантические opaque ID — в
-`src/invoice-snapshots/identifiers.ts`.
+`src/invoice/contracts.ts`, а семантические opaque ID — в
+`src/invoice/identifiers.ts`.
 
 ## Логическая модель
 
@@ -28,7 +28,7 @@
 
 Все endpoints требуют OAuth 2.0 client credentials.
 
-- `invoice_ingress`: поиск открытого запуска, создание исходного snapshot,
+- `invoice_ingress`: поиск открытого запуска, создание исходного invoiceApi,
   добавление уточнения и запись пользовательской команды.
 - `invoice_worker`: preflight, чтение snapshot, запись state/результатов,
   проверка approval, запись side-effect receipt, доставка и finalize.

@@ -36,10 +36,10 @@ import {
   finalizeResponseSchema,
   prepareReviewResponseSchema,
   type DeliveryReservation,
-} from "./snapshot-contracts.js";
-import { SnapshotHttpClient } from "./snapshot-http-client.js";
+} from "./contracts.js";
+import { InvoiceHttpClient } from "./http-client.js";
 
-export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
+export class InvoiceWorkerClient extends InvoiceHttpClient {
   async preflight(): Promise<void> {
     await this.request(
       "v1/invoice/preflight",
