@@ -6,7 +6,7 @@ import {
   WorkflowIdConflictPolicy,
   WorkflowIdReusePolicy,
 } from "@temporalio/common";
-import { classifyTemporalClientFailure } from "@cirqle/temporal";
+import { classifyTemporalClientFailure } from "@cirqle/orchestration";
 import { z } from "zod";
 
 import type { TemporalConfiguration } from "../config.js";
@@ -20,7 +20,7 @@ import {
   type InputRevisionId,
   type RunId,
   type SnapshotId,
-} from "../invoice/identifiers.js";
+} from "./identifiers.js";
 import {
   INVOICE_WORKFLOW_NAME,
   INVOICE_WORKFLOW_NEXT_ACTIONS,
@@ -29,7 +29,7 @@ import {
   INVOICE_WORKFLOW_STATES,
   type InvoiceWorkflowInput,
   type InvoiceWorkflowStatus,
-} from "./invoice-workflow-contracts.js";
+} from "./workflow-contracts.js";
 
 const workflowStatusSchema = z
   .object({

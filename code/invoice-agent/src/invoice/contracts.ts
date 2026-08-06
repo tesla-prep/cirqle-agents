@@ -12,7 +12,7 @@ import {
   runIdSchema,
   snapshotIdSchema,
 } from "./identifiers.js";
-import { INVOICE_WORKFLOW_STATES } from "../temporal/invoice-workflow-contracts.js";
+import { INVOICE_WORKFLOW_STATES } from "./workflow-contracts.js";
 
 const invoiceWorkflowStateSchema = z.enum(INVOICE_WORKFLOW_STATES);
 const revisionReferenceSchema = z

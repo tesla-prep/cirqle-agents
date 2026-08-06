@@ -1,4 +1,4 @@
-import { TemporalClientError } from "@cirqle/temporal";
+import { TemporalClientError } from "@cirqle/orchestration";
 
 import type { InvoiceIngressConfiguration } from "./config.js";
 import {
@@ -11,12 +11,12 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
-import { InvoiceTemporalClient } from "./temporal/invoice-client.js";
+import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 import type {
   InvoiceWorkflowState,
   InvoiceWorkflowStatus,
-} from "./temporal/invoice-workflow-contracts.js";
-import { isInvoiceWorkflowCancellable } from "./temporal/invoice-state.js";
+} from "./invoice/workflow-contracts.js";
+import { isInvoiceWorkflowCancellable } from "./invoice/state.js";
 import {
   downloadTelegramInvoiceMedia,
   removeLocalInvoiceMedia,

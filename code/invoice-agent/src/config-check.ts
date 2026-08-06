@@ -1,4 +1,4 @@
-import { assertTemporalConnectionConfiguration } from "@cirqle/temporal";
+import { assertTemporalConnectionConfiguration } from "@cirqle/orchestration";
 
 import {
   readInvoiceIngressConfiguration,

@@ -1,7 +1,7 @@
 import type {
   InvoiceWorkflowNextAction,
   InvoiceWorkflowState,
-} from "./invoice-workflow-contracts.js";
+} from "./workflow-contracts.js";
 
 const allowedTransitions: Readonly<
   Record<InvoiceWorkflowState, ReadonlySet<InvoiceWorkflowState>>

@@ -6,7 +6,7 @@ import {
   setHandler,
 } from "@temporalio/workflow";
 
-import type { CommandId, DeliveryId } from "../invoice/identifiers.js";
+import type { CommandId, DeliveryId } from "./identifiers.js";
 import {
   INVOICE_WORKFLOW_QUERY,
   INVOICE_WORKFLOW_SIGNALS,
@@ -18,12 +18,12 @@ import {
   type InvoiceWorkflowInput,
   type InvoiceWorkflowState,
   type InvoiceWorkflowStatus,
-} from "./invoice-workflow-contracts.js";
+} from "./workflow-contracts.js";
 import {
   initialInvoiceWorkflowState,
   nextInvoiceWorkflowAction,
   transitionInvoiceState,
-} from "./invoice-state.js";
+} from "./state.js";
 
 const clarificationSignal = defineSignal<[InvoiceClarificationSignal]>(
   INVOICE_WORKFLOW_SIGNALS.clarification,

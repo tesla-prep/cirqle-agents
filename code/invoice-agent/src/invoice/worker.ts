@@ -1,16 +1,16 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { connectTemporalWorker } from "@cirqle/temporal";
+import { connectTemporalWorker } from "@cirqle/orchestration";
 import { Worker, type NativeConnection } from "@temporalio/worker";
 import { Bot } from "grammy";
 
 import type { InvoiceWorkerConfiguration } from "../config.js";
-import { InvoiceWorkerClient } from "../invoice/worker-client.js";
+import { InvoiceWorkerClient } from "./worker-client.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import { InvoiceAgentRuntime } from "../invoice-runtime.js";
 import { InvoiceMcpConnections } from "../mcp-clients.js";
-import { createInvoiceActivities } from "./invoice-activities.js";
+import { createInvoiceActivities } from "./activities.js";
 
 export interface InvoiceWorkerHandle {
   completion: Promise<void>;

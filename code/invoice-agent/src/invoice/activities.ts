@@ -4,8 +4,8 @@ import { Bot, GrammyError } from "grammy";
 
 import {
   InvoiceHttpError,
-} from "../invoice/http-client.js";
-import { InvoiceWorkerClient } from "../invoice/worker-client.js";
+} from "./http-client.js";
+import { InvoiceWorkerClient } from "./worker-client.js";
 import { serializeAgentInput } from "../invoice-input.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import {
@@ -25,7 +25,7 @@ import {
 import type {
   DraftOperatorReason,
   InvoiceWorkflowActivities,
-} from "./invoice-workflow-contracts.js";
+} from "./workflow-contracts.js";
 
 interface InvoiceActivityDependencies {
   invoiceApi: InvoiceWorkerClient;

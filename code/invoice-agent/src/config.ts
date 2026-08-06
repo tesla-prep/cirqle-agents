@@ -1,4 +1,4 @@
-import type { TemporalConnectionConfiguration } from "@cirqle/temporal";
+import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();

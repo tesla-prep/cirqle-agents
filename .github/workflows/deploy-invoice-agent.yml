@@ -66,8 +66,8 @@ jobs:
           tar -czf "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz" \
             package.json \
             package-lock.json \
-            code/temporal/package.json \
-            code/temporal/dist \
+            code/orchestration/package.json \
+            code/orchestration/dist \
             code/invoice-agent/package.json \
             code/invoice-agent/dist \
             deploy/invoice-agent/cirqle-invoice-agent.service \

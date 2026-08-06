@@ -8,7 +8,7 @@ import {
   readInvoiceWorkerConfiguration,
 } from "./config.js";
 import { getSafeErrorName } from "./safe-error-name.js";
-import { startInvoiceWorker } from "./temporal/invoice-worker.js";
+import { startInvoiceWorker } from "./invoice/worker.js";
 
 async function run(): Promise<void> {
   setTracingDisabled(true);

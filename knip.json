@@ -1,7 +1,7 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
-    "code/temporal": {
+    "code/orchestration": {
       "project": [
         "src/**/*.ts"
       ]
@@ -11,7 +11,7 @@
         "src/main.ts",
         "src/worker-main.ts",
         "src/config-check.ts",
-        "src/temporal/workflows.ts"
+        "src/invoice/workflows.ts"
       ],
       "project": [
         "src/**/*.ts"

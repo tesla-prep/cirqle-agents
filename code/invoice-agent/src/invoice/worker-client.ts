@@ -15,7 +15,7 @@ import type {
   InvoiceAnalysisActivityResult,
   InvoiceWorkflowStatus,
   RevolutDraftActivityResult,
-} from "../temporal/invoice-workflow-contracts.js";
+} from "./workflow-contracts.js";
 import type {
   ApprovalId,
   DeliveryId,

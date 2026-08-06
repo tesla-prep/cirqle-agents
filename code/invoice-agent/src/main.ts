@@ -2,7 +2,7 @@ import {
   setSensitiveDataLoggingEnabled,
   setTracingDisabled,
 } from "@openai/agents";
-import { connectTemporalClient } from "@cirqle/temporal";
+import { connectTemporalClient } from "@cirqle/orchestration";
 
 import {
   InvoiceAgentConfigurationError,
@@ -20,7 +20,7 @@ import {
   registerTelegramBotErrorBoundary,
 } from "./telegram-bot.js";
 import { cleanupStaleInvoiceMedia } from "./telegram-media.js";
-import { InvoiceTemporalClient } from "./temporal/invoice-client.js";
+import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 
 async function run(): Promise<void> {
   setTracingDisabled(true);
