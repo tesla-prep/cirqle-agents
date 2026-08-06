@@ -37,7 +37,7 @@ function telegramIdentity(message: TelegramInboundMessage): object {
 export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
   async preflight(): Promise<void> {
     await this.request(
-      "v1/invoice-runs/preflight",
+      "v1/invoice/preflight",
       { method: "GET" },
       emptyResponseSchema,
     );
@@ -48,7 +48,7 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
     text: string,
   ): Promise<CreateSourceResponse> {
     return await this.jsonRequest(
-      "v1/invoice-runs/sources/text",
+      "v1/invoice/sources/text",
       "POST",
       { identity: telegramIdentity(message), text },
       createSourceResponseSchema,
@@ -76,7 +76,7 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
       "invoice-input",
     );
     return await this.request(
-      "v1/invoice-runs/sources/attachment",
+      "v1/invoice/sources/attachment",
       { method: "POST", body: form },
       createSourceResponseSchema,
     );
@@ -88,7 +88,7 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
     actorId: number;
   }): Promise<OpenRunResponse> {
     return await this.jsonRequest(
-      "v1/invoice-runs/open:find",
+      "v1/invoice/open:find",
       "POST",
       { channel: "telegram", ...options },
       openRunResponseSchema,
@@ -110,7 +110,7 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
   }> {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/clarifications`,
+      `v1/invoice/${encodeURIComponent(runId)}/clarifications`,
       "POST",
       body,
       clarificationResponseSchema,
@@ -130,7 +130,7 @@ export class InvoiceIngressSnapshotClient extends SnapshotHttpClient {
   > {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/commands`,
+      `v1/invoice/${encodeURIComponent(runId)}/commands`,
       "POST",
       body,
       commandResponseSchema,

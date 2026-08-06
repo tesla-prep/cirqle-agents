@@ -58,7 +58,7 @@ Ingress никогда не получает model, `invoice_analysis` или `r
 credentials. Модель видит только GBrain read tools и `analyze_invoice`; draft
 tool в её список не входит.
 
-Полный [контракт GBrain invoice runs](docs/gbrain-invoice-runs-contract.md)
+Полный [контракт GBrain invoice](docs/gbrain-invoice-contract.md)
 описывает snapshots, команды, approval, side-effect receipts, deliveries и
 retention.
 
@@ -90,7 +90,7 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 ```
 
 Ingress snapshot OAuth client запрашивает только scope
-`invoice_runs_ingress`.
+`invoice_ingress`.
 
 ## Конфигурация Worker
 
@@ -125,7 +125,7 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 export INVOICE_WORKER_HEALTH_FILE='/run/cirqle-invoice-worker/healthy'
 ```
 
-Worker snapshot OAuth client запрашивает `invoice_runs_worker`; MCP clients
+Worker snapshot OAuth client запрашивает `invoice_worker`; MCP clients
 остаются credential-wise раздельными со scopes `read`, `invoice_analysis` и
 `revolut_draft`. Если secret хранится под другим именем, используется
 соответствующая `*_SECRET_ENV` переменная-reference.
@@ -172,9 +172,9 @@ bot token. Worker допускает горизонтальное масштаб
 
 ## Rollout и rollback
 
-GBrain должен содержать invoice-runs API, закрытые контракты `analyze_invoice` с
+GBrain должен содержать invoice API, закрытые контракты `analyze_invoice` с
 `supplementalText` и `create_revolut_invoice_payment_draft`, sibling scopes
-`invoice_runs_ingress`/`invoice_runs_worker`/`invoice_analysis`/`revolut_draft`,
+`invoice_ingress`/`invoice_worker`/`invoice_analysis`/`revolut_draft`,
 provider read-back и идемпотентность по OAuth client ID и `inputRevisionId`.
 Более ранняя версия не пройдёт startup preflight.
 
@@ -182,7 +182,7 @@ provider read-back и идемпотентность по OAuth client ID и `in
 [runbook](docs/systemd-runbook.md). Репозиторий содержит production workflow,
 но в рамках этой реализации он не запускался и deploy не выполнялся.
 
-Production переключается только после deploy GBrain invoice-runs API, создания
+Production переключается только после deploy GBrain invoice API, создания
 раздельных OAuth clients и успешного Worker preflight без трафика. Старые
 in-memory сессии сначала завершаются; автоматический fallback на прямое создание
 draft не включается.

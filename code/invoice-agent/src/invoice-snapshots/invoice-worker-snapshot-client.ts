@@ -42,7 +42,7 @@ import { SnapshotHttpClient } from "./snapshot-http-client.js";
 export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   async preflight(): Promise<void> {
     await this.request(
-      "v1/invoice-runs/preflight",
+      "v1/invoice/preflight",
       { method: "GET" },
       emptyResponseSchema,
     );
@@ -51,7 +51,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   async recordRunState(status: InvoiceWorkflowStatus): Promise<void> {
     const { runId } = status;
     await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/state`,
+      `v1/invoice/${encodeURIComponent(runId)}/state`,
       "PUT",
       {
         state: status.state,
@@ -69,7 +69,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<AnalyzeInvoiceInput> {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/analysis-input:load`,
+      `v1/invoice/${encodeURIComponent(runId)}/analysis-input:load`,
       "POST",
       body,
       analysisInputResponseSchema,
@@ -84,7 +84,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<InvoiceAnalysisActivityResult> {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/analysis-results`,
+      `v1/invoice/${encodeURIComponent(runId)}/analysis-results`,
       "POST",
       body,
       analysisActivityResponseSchema,
@@ -98,7 +98,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<{ deliveryId: DeliveryId }> {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/review:prepare`,
+      `v1/invoice/${encodeURIComponent(runId)}/review:prepare`,
       "POST",
       body,
       prepareReviewResponseSchema,
@@ -113,7 +113,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<ApprovalValidationActivityResult> {
     const { runId, ...body } = options;
     const validation = await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/approvals:validate`,
+      `v1/invoice/${encodeURIComponent(runId)}/approvals:validate`,
       "POST",
       body,
       approvalValidationResponseSchema,
@@ -137,7 +137,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<{ invoice: InvoiceData; transferReasonCode?: string }> {
     const { runId, ...body } = options;
     const draftInput = await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/draft-input:load`,
+      `v1/invoice/${encodeURIComponent(runId)}/draft-input:load`,
       "POST",
       body,
       approvedDraftInputSchema,
@@ -158,7 +158,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<Extract<RevolutDraftActivityResult, { status: "draft_created" }>> {
     const { runId, result, ...body } = options;
     const saved = await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/draft-receipts`,
+      `v1/invoice/${encodeURIComponent(runId)}/draft-receipts`,
       "POST",
       { ...body, result: revolutDraftResultSchema.parse(result) },
       draftCreatedResponseSchema,
@@ -177,7 +177,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<Extract<RevolutDraftActivityResult, { status: "needs_clarification" }>> {
     const { runId, ...body } = options;
     const saved = await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/draft-clarifications`,
+      `v1/invoice/${encodeURIComponent(runId)}/draft-clarifications`,
       "POST",
       body,
       draftClarificationResponseSchema,
@@ -198,7 +198,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<Extract<RevolutDraftActivityResult, { status: "operator_required" }>> {
     const { runId, ...body } = options;
     const saved = await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/draft-operator-receipts`,
+      `v1/invoice/${encodeURIComponent(runId)}/draft-operator-receipts`,
       "POST",
       body,
       draftOperatorResponseSchema,
@@ -214,7 +214,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
     deliveryId: DeliveryId;
   }): Promise<DeliveryReservation> {
     return await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(options.runId)}/deliveries/${encodeURIComponent(options.deliveryId)}:reserve`,
+      `v1/invoice/${encodeURIComponent(options.runId)}/deliveries/${encodeURIComponent(options.deliveryId)}:reserve`,
       "POST",
       {},
       deliveryReservationSchema,
@@ -252,7 +252,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   }): Promise<{ deliveryId?: DeliveryId }> {
     const { runId, ...body } = options;
     const finalized = await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}:finalize`,
+      `v1/invoice/${encodeURIComponent(runId)}:finalize`,
       "POST",
       body,
       finalizeResponseSchema,
@@ -271,7 +271,7 @@ export class InvoiceWorkerSnapshotClient extends SnapshotHttpClient {
   ): Promise<void> {
     const { runId, deliveryId, ...body } = options;
     await this.jsonRequest(
-      `v1/invoice-runs/${encodeURIComponent(runId)}/deliveries/${encodeURIComponent(deliveryId)}:${action}`,
+      `v1/invoice/${encodeURIComponent(runId)}/deliveries/${encodeURIComponent(deliveryId)}:${action}`,
       "POST",
       body,
       emptyResponseSchema,

@@ -100,7 +100,7 @@ export interface SnapshotClientConfiguration {
   baseUrl: string;
   clientId: string;
   clientSecret: string;
-  scope: "invoice_runs_ingress" | "invoice_runs_worker";
+  scope: "invoice_ingress" | "invoice_worker";
   timeoutMs: number;
 }
 
@@ -213,7 +213,7 @@ export function readInvoiceIngressConfiguration(
           environment,
           parsed.GBRAIN_SNAPSHOT_INGRESS_CLIENT_SECRET_ENV,
         ),
-        scope: "invoice_runs_ingress",
+        scope: "invoice_ingress",
         timeoutMs: parsed.SNAPSHOT_TIMEOUT_MS,
       },
       limits: {
@@ -248,7 +248,7 @@ export function readInvoiceWorkerConfiguration(
           environment,
           parsed.GBRAIN_SNAPSHOT_WORKER_CLIENT_SECRET_ENV,
         ),
-        scope: "invoice_runs_worker",
+        scope: "invoice_worker",
         timeoutMs: parsed.SNAPSHOT_TIMEOUT_MS,
       },
       gbrainModelBaseUrl: parsed.GBRAIN_MODEL_BASE_URL,
