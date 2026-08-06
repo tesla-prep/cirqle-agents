@@ -6,7 +6,7 @@ import {
   setHandler,
 } from "@temporalio/workflow";
 
-import type { CommandId, DeliveryId } from "../durable-runs/identifiers.js";
+import type { CommandId, DeliveryId } from "../invoice-snapshots/identifiers.js";
 import {
   INVOICE_WORKFLOW_QUERY,
   INVOICE_WORKFLOW_SIGNALS,

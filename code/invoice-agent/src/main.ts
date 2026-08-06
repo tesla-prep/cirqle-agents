@@ -7,7 +7,7 @@ import {
   InvoiceAgentConfigurationError,
   readInvoiceIngressConfiguration,
 } from "./config.js";
-import { InvoiceIngressSnapshotClient } from "./durable-runs/invoice-ingress-snapshot-client.js";
+import { InvoiceIngressSnapshotClient } from "./invoice-snapshots/invoice-ingress-snapshot-client.js";
 import {
   InvoiceIngressApplication,
   invoiceIngressResultToTelegramReply,

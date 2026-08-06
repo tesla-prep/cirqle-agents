@@ -5,7 +5,7 @@ import { Bot } from "grammy";
 import { Worker, type NativeConnection } from "@temporalio/worker";
 
 import type { InvoiceWorkerConfiguration } from "../config.js";
-import { InvoiceWorkerSnapshotClient } from "../durable-runs/invoice-worker-snapshot-client.js";
+import { InvoiceWorkerSnapshotClient } from "../invoice-snapshots/invoice-worker-snapshot-client.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import { InvoiceAgentRuntime } from "../invoice-runtime.js";
 import { InvoiceMcpConnections } from "../mcp-clients.js";

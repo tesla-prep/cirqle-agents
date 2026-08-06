@@ -5,7 +5,7 @@ import type {
   InputRevisionId,
   RunId,
   SnapshotId,
-} from "../durable-runs/identifiers.js";
+} from "../invoice-snapshots/identifiers.js";
 
 export const INVOICE_WORKFLOW_NAME = "invoiceWorkflow";
 export const INVOICE_WORKFLOW_QUERY = "getInvoiceWorkflowStatus";

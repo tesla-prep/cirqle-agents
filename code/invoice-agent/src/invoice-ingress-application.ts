@@ -2,8 +2,8 @@ import type { InvoiceIngressConfiguration } from "./config.js";
 import {
   InvoiceIngressSnapshotClient,
   type OpenInvoiceRun,
-} from "./durable-runs/invoice-ingress-snapshot-client.js";
-import { SnapshotClientError } from "./durable-runs/snapshot-http-client.js";
+} from "./invoice-snapshots/invoice-ingress-snapshot-client.js";
+import { SnapshotClientError } from "./invoice-snapshots/snapshot-http-client.js";
 import {
   authorizeTelegramSender,
   boundedInvoiceText,

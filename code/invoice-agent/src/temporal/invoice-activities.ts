@@ -4,8 +4,8 @@ import { Bot, GrammyError } from "grammy";
 
 import {
   SnapshotClientError,
-} from "../durable-runs/snapshot-http-client.js";
-import { InvoiceWorkerSnapshotClient } from "../durable-runs/invoice-worker-snapshot-client.js";
+} from "../invoice-snapshots/snapshot-http-client.js";
+import { InvoiceWorkerSnapshotClient } from "../invoice-snapshots/invoice-worker-snapshot-client.js";
 import { serializeAgentInput } from "../invoice-input.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import {

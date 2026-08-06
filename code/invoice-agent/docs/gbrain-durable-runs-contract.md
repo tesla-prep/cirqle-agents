@@ -5,8 +5,8 @@
 моделью остальных агентов.
 
 Исполняемые схемы запросов и ответов клиента находятся в
-`src/durable-runs/snapshot-contracts.ts`, а семантические opaque ID — в
-`src/durable-runs/identifiers.ts`.
+`src/invoice-snapshots/snapshot-contracts.ts`, а семантические opaque ID — в
+`src/invoice-snapshots/identifiers.ts`.
 
 ## Логическая модель
 
