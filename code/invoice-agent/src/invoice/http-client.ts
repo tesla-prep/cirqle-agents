@@ -12,6 +12,7 @@ export type InvoiceHttpErrorCode =
   | "conflict"
   | "contract"
   | "invalid_input"
+  | "not_found"
   | "timeout"
   | "unavailable";
 
@@ -123,7 +124,15 @@ export class InvoiceHttpClient {
           await response.body?.cancel().catch(() => undefined);
           throw new InvoiceHttpError("conflict");
         }
-        if (response.status === 400 || response.status === 422) {
+        if (response.status === 404) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InvoiceHttpError("not_found");
+        }
+        if (
+          response.status === 400 ||
+          response.status === 413 ||
+          response.status === 422
+        ) {
           await response.body?.cancel().catch(() => undefined);
           throw new InvoiceHttpError("invalid_input");
         }

@@ -42,6 +42,7 @@ function invoiceApiFailure(error: InvoiceHttpError): ApplicationFailure {
     case "contract":
       return ApplicationFailure.nonRetryable("Invoice API contract failed.", "invoice_api_contract");
     case "invalid_input":
+    case "not_found":
     case "conflict":
       return ApplicationFailure.nonRetryable("Invoice API input was rejected.", "invoice_api_invalid_input");
     case "timeout":
