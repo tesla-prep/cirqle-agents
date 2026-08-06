@@ -108,6 +108,9 @@ const clarificationContextSchema = z
   .object({
     partialInvoice: invoiceDataSchema,
     missingFields: z.array(invoiceFieldSchema).max(INVOICE_FIELDS.length),
+    fieldAssessments: z
+      .array(fieldAssessmentSchema)
+      .max(INVOICE_FIELDS.length),
     answers: z
       .array(
         z
@@ -163,6 +166,25 @@ const clarificationContextSchema = z
           code: "custom",
           path: ["partialInvoice", field],
           message: "a missing field must be null in partialInvoice",
+        });
+      }
+    }
+
+    const assessedFields = new Set<InvoiceField>();
+    for (const [index, assessment] of value.fieldAssessments.entries()) {
+      if (assessedFields.has(assessment.field)) {
+        context.addIssue({
+          code: "custom",
+          path: ["fieldAssessments", index, "field"],
+          message: "fieldAssessments must contain at most one assessment per field",
+        });
+      }
+      assessedFields.add(assessment.field);
+      if (value.partialInvoice[assessment.field] === null) {
+        context.addIssue({
+          code: "custom",
+          path: ["fieldAssessments", index, "field"],
+          message: "fieldAssessments may reference only established partialInvoice fields",
         });
       }
     }

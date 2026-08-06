@@ -35,12 +35,73 @@ interface TelegramPhotoContent {
   caption?: string;
 }
 
+interface TelegramPhotoAlbumContent {
+  kind: "photo_album";
+  photos: readonly TelegramPhotoContent[];
+  caption?: string;
+}
+
 export type TelegramInboundMessage = TelegramInboundMessageIdentity &
   (
     | { content: TelegramTextContent }
     | { content: TelegramDocumentContent }
     | { content: TelegramPhotoContent }
+    | { content: TelegramPhotoAlbumContent }
   );
+
+export function combineTelegramPhotoAlbum(
+  messages: readonly TelegramInboundMessage[],
+): TelegramInboundMessage | undefined {
+  const ordered = [...messages].sort(
+    (left, right) => left.messageId - right.messageId,
+  );
+  const first = ordered[0];
+  if (!first?.mediaGroupId) {
+    return undefined;
+  }
+
+  const photos: TelegramPhotoContent[] = [];
+  const captions: string[] = [];
+  const seenPhotos = new Set<string>();
+  for (const message of ordered) {
+    if (
+      message.mediaGroupId !== first.mediaGroupId ||
+      message.chatId !== first.chatId ||
+      message.senderTelegramUserId !== first.senderTelegramUserId ||
+      message.content.kind !== "photo"
+    ) {
+      return undefined;
+    }
+    if (!seenPhotos.has(message.content.fileUniqueId)) {
+      seenPhotos.add(message.content.fileUniqueId);
+      photos.push(message.content);
+    }
+    const caption = message.content.caption?.trim();
+    if (caption && !captions.includes(caption)) {
+      captions.push(caption);
+    }
+  }
+  if (photos.length === 0) {
+    return undefined;
+  }
+
+  return {
+    source: "telegram",
+    updateId: first.updateId,
+    chatId: first.chatId,
+    messageId: first.messageId,
+    sentAt: first.sentAt,
+    ...(first.senderTelegramUserId === undefined
+      ? {}
+      : { senderTelegramUserId: first.senderTelegramUserId }),
+    mediaGroupId: first.mediaGroupId,
+    content: {
+      kind: "photo_album",
+      photos,
+      ...(captions.length > 0 ? { caption: captions.join("\n") } : {}),
+    },
+  };
+}
 
 function selectHighestResolutionPhoto(
   photos: readonly PhotoSize[],
