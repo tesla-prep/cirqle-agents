@@ -1,57 +1,122 @@
+import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
 const MAX_INVOICE_MEDIA_BYTES = 10 * 1024 * 1024;
+const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
+const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.-]+:[0-9]+$/);
+const gbrainClientId = z.string().trim().regex(/^gbrain_cl_[a-f0-9]{64}$/);
+const telegramBotToken = z.string().trim().regex(/^[0-9]+:[A-Za-z0-9_-]+$/);
+const serviceUrl = z.url().refine((value) => {
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" &&
+      (url.hostname === "localhost" || url.hostname === "127.0.0.1"))
+  );
+});
 
-const invoiceAgentEnvironmentSchema = z.object({
-  TELEGRAM_BOT_TOKEN: z.string().trim().min(1),
+const temporalEnvironmentSchema = z.object({
+  TEMPORAL_ADDRESS: temporalAddress,
+  TEMPORAL_NAMESPACE: temporalName,
+  TEMPORAL_API_KEY: z.string().trim().min(1).optional(),
+  TEMPORAL_INVOICE_TASK_QUEUE: temporalName.default("invoice-v1"),
+  TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
+});
+
+const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
+  TELEGRAM_BOT_TOKEN: telegramBotToken,
   TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
-  GBRAIN_MODEL_BASE_URL: z.url(),
+  GBRAIN_URL: serviceUrl,
+  GBRAIN_INGRESS_CLIENT_ID: gbrainClientId,
+  GBRAIN_INGRESS_CLIENT_SECRET_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("GBRAIN_INGRESS_CLIENT_SECRET"),
+  MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+  MAX_MEDIA_BYTES: positiveInteger
+    .max(MAX_INVOICE_MEDIA_BYTES)
+    .default(MAX_INVOICE_MEDIA_BYTES),
+  GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
+  INVOICE_IDLE_TIMEOUT_MS: positiveInteger.default(30 * 24 * 60 * 60 * 1_000),
+});
+
+const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
+  TELEGRAM_BOT_TOKEN: telegramBotToken,
+  GBRAIN_URL: serviceUrl,
+  GBRAIN_WORKER_CLIENT_ID: gbrainClientId,
+  GBRAIN_WORKER_CLIENT_SECRET_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("GBRAIN_WORKER_CLIENT_SECRET"),
+  GBRAIN_MODEL_BASE_URL: serviceUrl,
   GBRAIN_MODEL_NAME: z.string().trim().min(1).default("codex"),
   GBRAIN_MODEL_AUTH_TOKEN_ENV: z
     .string()
     .trim()
     .min(1)
     .default("GBRAIN_MODEL_AUTH_TOKEN"),
-  GBRAIN_MCP_URL: z.url(),
-  INVOICE_MCP_URL: z.url(),
-  GBRAIN_MCP_CLIENT_ID: z.string().trim().min(1),
+  GBRAIN_MCP_URL: serviceUrl,
+  INVOICE_MCP_URL: serviceUrl,
+  GBRAIN_MCP_CLIENT_ID: gbrainClientId,
   GBRAIN_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
     .default("GBRAIN_MCP_CLIENT_SECRET"),
-  INVOICE_MCP_CLIENT_ID: z.string().trim().min(1),
+  INVOICE_MCP_CLIENT_ID: gbrainClientId,
   INVOICE_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
     .default("INVOICE_MCP_CLIENT_SECRET"),
-  REVOLUT_DRAFT_MCP_URL: z.url(),
-  REVOLUT_DRAFT_MCP_CLIENT_ID: z.string().trim().min(1),
+  REVOLUT_DRAFT_MCP_URL: serviceUrl,
+  REVOLUT_DRAFT_MCP_CLIENT_ID: gbrainClientId,
   REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
     .default("REVOLUT_DRAFT_MCP_CLIENT_SECRET"),
-  ATTACHMENT_UPLOAD_URL: z.url(),
-  MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
-  MAX_MEDIA_BYTES: positiveInteger
-    .max(MAX_INVOICE_MEDIA_BYTES)
-    .default(MAX_INVOICE_MEDIA_BYTES),
-  MAX_QUEUE_SIZE: positiveInteger.default(20),
-  MAX_CONCURRENT_RUNS: positiveInteger.default(2),
   MAX_MODEL_TURNS: positiveInteger.default(8),
   MCP_TIMEOUT_MS: positiveInteger.default(30_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
-  CLARIFICATION_TTL_MS: positiveInteger.default(30 * 60 * 1000),
+  GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
+  MAX_CONCURRENT_ACTIVITIES: positiveInteger.default(2),
+  INVOICE_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
 });
 
 const telegramUserIdSchema = z.coerce.number().int().positive();
 
-export interface InvoiceAgentConfiguration {
+export interface TemporalConfiguration extends TemporalConnectionConfiguration {
+  invoiceTaskQueue: string;
+}
+
+export interface InvoiceApiConfiguration {
+  baseUrl: string;
+  clientId: string;
+  clientSecret: string;
+  scope: "invoice";
+  timeoutMs: number;
+}
+
+export interface InvoiceIngressConfiguration {
   telegramBotToken: string;
   allowedTelegramUserIds: ReadonlySet<number>;
+  temporal: TemporalConfiguration;
+  invoiceApi: InvoiceApiConfiguration;
+  limits: {
+    maxTextCharacters: number;
+    maxMediaBytes: number;
+    workflowIdleTimeoutMs: number;
+  };
+}
+
+export interface InvoiceWorkerConfiguration {
+  telegramBotToken: string;
+  temporal: TemporalConfiguration;
+  invoiceApi: InvoiceApiConfiguration;
   gbrainModelBaseUrl: string;
   gbrainModelName: string;
   gbrainModelAuthToken: string;
@@ -64,16 +129,12 @@ export interface InvoiceAgentConfiguration {
   revolutDraftMcpUrl: string;
   revolutDraftMcpClientId: string;
   revolutDraftMcpClientSecret: string;
-  attachmentUploadUrl: string;
+  healthFilePath?: string;
   limits: {
-    maxTextCharacters: number;
-    maxMediaBytes: number;
-    maxQueueSize: number;
-    maxConcurrentRuns: number;
     maxModelTurns: number;
     mcpTimeoutMs: number;
     runTimeoutMs: number;
-    clarificationTtlMs: number;
+    maxConcurrentActivities: number;
   };
 }
 
@@ -114,17 +175,79 @@ function parseTelegramAllowlist(value: string): ReadonlySet<number> {
   return allowlist;
 }
 
-export function readInvoiceAgentConfiguration(
+function temporalConfiguration(parsed: {
+  TEMPORAL_ADDRESS: string;
+  TEMPORAL_NAMESPACE: string;
+  TEMPORAL_API_KEY?: string | undefined;
+  TEMPORAL_INVOICE_TASK_QUEUE: string;
+  TEMPORAL_RPC_TIMEOUT_MS: number;
+}): TemporalConfiguration {
+  return {
+    address: parsed.TEMPORAL_ADDRESS,
+    namespace: parsed.TEMPORAL_NAMESPACE,
+    ...(parsed.TEMPORAL_API_KEY ? { apiKey: parsed.TEMPORAL_API_KEY } : {}),
+    invoiceTaskQueue: parsed.TEMPORAL_INVOICE_TASK_QUEUE,
+    rpcTimeoutMs: parsed.TEMPORAL_RPC_TIMEOUT_MS,
+  };
+}
+
+export function readInvoiceIngressConfiguration(
   environment: NodeJS.ProcessEnv = process.env,
-): InvoiceAgentConfiguration {
+): InvoiceIngressConfiguration {
   try {
-    const parsed = invoiceAgentEnvironmentSchema.parse(environment);
+    const parsed = ingressEnvironmentSchema.parse(environment);
 
     return {
       telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
       allowedTelegramUserIds: parseTelegramAllowlist(
         parsed.TELEGRAM_ALLOWED_USER_IDS,
       ),
+      temporal: temporalConfiguration(parsed),
+      invoiceApi: {
+        baseUrl: parsed.GBRAIN_URL,
+        clientId: parsed.GBRAIN_INGRESS_CLIENT_ID,
+        clientSecret: readSecretReference(
+          environment,
+          parsed.GBRAIN_INGRESS_CLIENT_SECRET_ENV,
+        ),
+        scope: "invoice",
+        timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
+      },
+      limits: {
+        maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
+        maxMediaBytes: parsed.MAX_MEDIA_BYTES,
+        workflowIdleTimeoutMs: parsed.INVOICE_IDLE_TIMEOUT_MS,
+      },
+    };
+  } catch (error) {
+    if (error instanceof InvoiceAgentConfigurationError) {
+      throw error;
+    }
+    throw new InvoiceAgentConfigurationError(
+      "Invoice ingress deployment configuration is invalid.",
+    );
+  }
+}
+
+export function readInvoiceWorkerConfiguration(
+  environment: NodeJS.ProcessEnv = process.env,
+): InvoiceWorkerConfiguration {
+  try {
+    const parsed = workerEnvironmentSchema.parse(environment);
+
+    return {
+      telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
+      temporal: temporalConfiguration(parsed),
+      invoiceApi: {
+        baseUrl: parsed.GBRAIN_URL,
+        clientId: parsed.GBRAIN_WORKER_CLIENT_ID,
+        clientSecret: readSecretReference(
+          environment,
+          parsed.GBRAIN_WORKER_CLIENT_SECRET_ENV,
+        ),
+        scope: "invoice",
+        timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
+      },
       gbrainModelBaseUrl: parsed.GBRAIN_MODEL_BASE_URL,
       gbrainModelName: parsed.GBRAIN_MODEL_NAME,
       gbrainModelAuthToken: readSecretReference(
@@ -149,25 +272,22 @@ export function readInvoiceAgentConfiguration(
         environment,
         parsed.REVOLUT_DRAFT_MCP_CLIENT_SECRET_ENV,
       ),
-      attachmentUploadUrl: parsed.ATTACHMENT_UPLOAD_URL,
+      ...(parsed.INVOICE_WORKER_HEALTH_FILE
+        ? { healthFilePath: parsed.INVOICE_WORKER_HEALTH_FILE }
+        : {}),
       limits: {
-        maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
-        maxMediaBytes: parsed.MAX_MEDIA_BYTES,
-        maxQueueSize: parsed.MAX_QUEUE_SIZE,
-        maxConcurrentRuns: parsed.MAX_CONCURRENT_RUNS,
         maxModelTurns: parsed.MAX_MODEL_TURNS,
         mcpTimeoutMs: parsed.MCP_TIMEOUT_MS,
         runTimeoutMs: parsed.RUN_TIMEOUT_MS,
-        clarificationTtlMs: parsed.CLARIFICATION_TTL_MS,
+        maxConcurrentActivities: parsed.MAX_CONCURRENT_ACTIVITIES,
       },
     };
   } catch (error) {
     if (error instanceof InvoiceAgentConfigurationError) {
       throw error;
     }
-
     throw new InvoiceAgentConfigurationError(
-      "Invoice Agent deployment configuration is invalid.",
+      "Invoice Worker deployment configuration is invalid.",
     );
   }
 }

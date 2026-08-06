@@ -5,7 +5,7 @@ import {
   type RunContext,
 } from "@openai/agents";
 
-import type { InvoiceAgentConfiguration } from "./config.js";
+import type { InvoiceWorkerConfiguration } from "./config.js";
 import type { AnalyzeInvoiceResult } from "./invoice-domain.js";
 import { parseAnalyzeInvoiceToolOutput } from "./mcp-clients.js";
 
@@ -83,7 +83,7 @@ export class InvoiceAgentRuntime {
   private readonly runTimeoutMs: number;
 
   constructor(
-    configuration: InvoiceAgentConfiguration,
+    configuration: InvoiceWorkerConfiguration,
     observeTool?: ToolObserver,
   ) {
     this.maxTurns = configuration.limits.maxModelTurns;

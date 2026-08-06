@@ -8,7 +8,7 @@ import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth
 import { auth } from "@modelcontextprotocol/sdk/client/auth.js";
 import { z } from "zod";
 
-import type { InvoiceAgentConfiguration } from "./config.js";
+import type { InvoiceWorkerConfiguration } from "./config.js";
 import {
   INVOICE_FIELDS,
   analyzeInvoiceResultSchema,
@@ -22,6 +22,7 @@ import {
   RevolutDraftToolError,
   type RevolutDraftResult,
 } from "./revolut-draft-domain.js";
+import { createClientCredentialsProvider } from "./oauth-client-credentials.js";
 
 const GBRAIN_TOOL_NAMES = ["query", "search", "get_page"] as const;
 const INVOICE_TOOL_NAMES = ["analyze_invoice"] as const;
@@ -64,28 +65,17 @@ function createMcpServer(options: {
   url: string;
   clientId: string;
   clientSecret: string;
-  scope: "read" | "invoice_analysis" | "revolut_draft";
+  scope: "read" | "invoice";
   allowedTools: readonly string[];
   timeoutMs: number;
   useStructuredContent?: boolean;
 }): AuthenticatedMcpServer {
-  const authProvider = Object.assign(
-    new ClientCredentialsProvider({
-      clientId: options.clientId,
-      clientSecret: options.clientSecret,
-      clientName: `cirqle-invoice-agent-${options.name}`,
-      scope: options.scope,
-    }),
-    {
-      addClientAuthentication(
-        _headers: Headers,
-        parameters: URLSearchParams,
-      ): void {
-        parameters.set("client_id", options.clientId);
-        parameters.set("client_secret", options.clientSecret);
-      },
-    },
-  );
+  const authProvider = createClientCredentialsProvider({
+    clientId: options.clientId,
+    clientSecret: options.clientSecret,
+    clientName: `cirqle-invoice-agent-${options.name}`,
+    scope: options.scope,
+  });
 
   const server = new MCPServerStreamableHttp({
     name: options.name,
@@ -252,7 +242,7 @@ export class InvoiceMcpConnections {
   private readonly invoiceAuthProvider: ClientCredentialsProvider;
   private readonly invoiceMcpUrl: string;
 
-  constructor(configuration: InvoiceAgentConfiguration) {
+  constructor(configuration: InvoiceWorkerConfiguration) {
     this.timeoutMs = configuration.limits.mcpTimeoutMs;
     this.invoiceMcpUrl = configuration.invoiceMcpUrl;
     this.gbrain = createMcpServer({
@@ -269,7 +259,7 @@ export class InvoiceMcpConnections {
       url: configuration.invoiceMcpUrl,
       clientId: configuration.invoiceMcpClientId,
       clientSecret: configuration.invoiceMcpClientSecret,
-      scope: "invoice_analysis",
+      scope: "invoice",
       allowedTools: INVOICE_TOOL_NAMES,
       timeoutMs: this.timeoutMs,
       useStructuredContent: true,
@@ -281,7 +271,7 @@ export class InvoiceMcpConnections {
       url: configuration.revolutDraftMcpUrl,
       clientId: configuration.revolutDraftMcpClientId,
       clientSecret: configuration.revolutDraftMcpClientSecret,
-      scope: "revolut_draft",
+      scope: "invoice",
       allowedTools: REVOLUT_DRAFT_TOOL_NAMES,
       timeoutMs: this.timeoutMs,
     });
@@ -338,7 +328,7 @@ export class InvoiceMcpConnections {
       try {
         await auth(this.invoiceAuthProvider, {
           serverUrl: this.invoiceMcpUrl,
-          scope: "invoice_analysis",
+          scope: "invoice",
           fetchFn: async (input, init) => {
             const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
             const signal = init?.signal

@@ -1,3 +1,21 @@
 {
-  "$schema": "https://unpkg.com/knip@6/schema.json"
+  "$schema": "https://unpkg.com/knip@6/schema.json",
+  "workspaces": {
+    "code/orchestration": {
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
+    "code/invoice-agent": {
+      "entry": [
+        "src/main.ts",
+        "src/worker-main.ts",
+        "src/config-check.ts",
+        "src/invoice/workflows.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    }
+  }
 }

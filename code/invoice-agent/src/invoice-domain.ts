@@ -90,7 +90,7 @@ const clarificationQuestionSchema = z
   })
   .strict();
 
-export const clarificationContextSchema = z
+const clarificationContextSchema = z
   .object({
     partialInvoice: invoiceDataSchema,
     missingFields: z.array(invoiceFieldSchema).max(INVOICE_FIELDS.length),
@@ -245,40 +245,7 @@ export const analyzeInvoiceResultSchema = z.discriminatedUnion("status", [
     .strict(),
 ]);
 
-const invoiceSourceSchema = z.discriminatedUnion("type", [
-  z
-    .object({
-      type: z.literal("text"),
-      text: z.string().min(1).max(100_000),
-    })
-    .strict(),
-  z
-    .object({
-      type: z.literal("attachment"),
-      attachmentId: z.string().regex(/^[a-f0-9]{64}$/),
-      mediaType: supportedMediaTypeSchema,
-      expiresAt: z.string().datetime({ offset: true }),
-      supplementalText: z.string().min(1).max(20_000).optional(),
-    })
-    .strict(),
-]);
-
-export const clarificationRecordSchema = z
-  .object({
-    chatId: z.number().int(),
-    inputRevisionId: inputRevisionIdSchema,
-    source: invoiceSourceSchema,
-    partialInvoice: invoiceDataSchema,
-    missingFields: z.array(invoiceFieldSchema),
-    questions: z.array(clarificationQuestionSchema),
-    expiresAtEpochMs: z.number().int().positive(),
-  })
-  .strict();
-
 export type InvoiceField = z.infer<typeof invoiceFieldSchema>;
 export type InvoiceData = z.infer<typeof invoiceDataSchema>;
 export type AnalyzeInvoiceInput = z.infer<typeof analyzeInvoiceInputSchema>;
 export type AnalyzeInvoiceResult = z.infer<typeof analyzeInvoiceResultSchema>;
-export type ClarificationContext = z.infer<typeof clarificationContextSchema>;
-export type InvoiceSource = z.infer<typeof invoiceSourceSchema>;
-export type ClarificationRecord = z.infer<typeof clarificationRecordSchema>;
