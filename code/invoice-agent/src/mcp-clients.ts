@@ -234,7 +234,6 @@ export class InvoiceMcpConnections {
   readonly gbrain: MCPServerStreamableHttp;
   readonly invoice: MCPServerStreamableHttp;
   readonly paymentDraft: MCPServerStreamableHttp;
-  readonly enabledPaymentDraftProviders: ReadonlySet<PaymentDraftProvider>;
   private managedServers: MCPServers | undefined;
   private readonly timeoutMs: number;
   private readonly invoiceAuthProvider: ClientCredentialsProvider;
@@ -243,7 +242,6 @@ export class InvoiceMcpConnections {
   constructor(configuration: InvoiceWorkerConfiguration) {
     this.timeoutMs = configuration.limits.mcpTimeoutMs;
     this.invoiceMcpUrl = configuration.invoiceMcpUrl;
-    this.enabledPaymentDraftProviders = configuration.enabledPaymentDraftProviders;
     this.gbrain = createMcpServer({
       name: "gbrain",
       url: configuration.gbrainMcpUrl,

@@ -172,19 +172,6 @@ export function createInvoiceActivities(
 
     async createPaymentDraft(input) {
       try {
-        if (!dependencies.mcp.enabledPaymentDraftProviders.has(input.provider)) {
-          return await persistSideEffectOutcome(
-            async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
-              runId: input.runId,
-              snapshotId: input.snapshotId,
-              inputRevisionId: input.inputRevisionId,
-              provider: input.provider,
-              reason: "provider",
-            }),
-            "Disabled provider outcome could not be recorded.",
-            "draft_unknown_outcome",
-          );
-        }
         const approval = await dependencies.invoiceApi.validateApproval(input);
         if (approval.status !== "valid") {
           throw ApplicationFailure.nonRetryable(

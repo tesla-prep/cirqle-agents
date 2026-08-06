@@ -4,6 +4,7 @@ import type { InvoiceData, InvoiceField } from "./invoice-domain.js";
 
 export const paymentDraftProviderSchema = z.enum(["revolut", "mercury", "wise"]);
 export type PaymentDraftProvider = z.infer<typeof paymentDraftProviderSchema>;
+export const paymentDraftProviders = paymentDraftProviderSchema.options;
 
 export const paymentDraftToolNames = {
   revolut: "create_revolut_invoice_payment_draft",

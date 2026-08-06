@@ -24,6 +24,7 @@ import {
 } from "./telegram-media.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
 import {
+  paymentDraftProviders,
   paymentDraftProviderSchema,
   type PaymentDraftProvider,
 } from "./payment-draft-domain.js";
@@ -272,14 +273,10 @@ export class InvoiceIngressApplication {
     if (command === "approve" && openRun.state !== "awaiting_approval") {
       return { kind: "invalid_state", state: openRun.state };
     }
-    if (
-      parsed.command === "approval_provider_invalid" ||
-      (parsed.command === "approve" &&
-        !this.configuration.enabledPaymentDraftProviders.has(parsed.provider))
-    ) {
+    if (parsed.command === "approval_provider_invalid") {
       return {
         kind: "provider_selection_required",
-        providers: [...this.configuration.enabledPaymentDraftProviders],
+        providers: paymentDraftProviders,
       };
     }
     if (
@@ -357,9 +354,7 @@ export function invoiceIngressResultToTelegramReply(
     case "invalid_state":
       return `Команда недоступна: инвойс сейчас ${stateLabels[result.state]}.`;
     case "provider_selection_required":
-      return result.providers.length > 0
-        ? `Укажите банк явно: ${result.providers.map((provider) => `/approve ${provider}`).join(", ")}.`
-        : "Создание платёжных объектов сейчас отключено для всех банков.";
+      return `Укажите банк явно: ${result.providers.map((provider) => `/approve ${provider}`).join(", ")}.`;
     case "access_denied":
       return "Доступ к Invoice Agent не разрешён.";
     case "busy":

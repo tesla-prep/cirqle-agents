@@ -17,9 +17,9 @@ this runbook or merging the PR does not start the workflow.
 
 Both environment files must be owned by the runtime user and have mode `0600`.
 The ingress environment must not contain model, invoice-analysis MCP, or
-payment-draft MCP credentials. It contains only the three non-secret
-`PAYMENT_DRAFT_*_ENABLED` flags used to reject disabled providers before an
-approval is persisted.
+payment-draft MCP credentials. Revolut, Mercury, and Wise payment drafts are
+always available; operators choose the bank with an explicit `/approve`
+command.
 
 The Worker payment-draft MCP client must exact-allowlist only:
 
@@ -100,8 +100,8 @@ sudo test -s /run/cirqle-invoice-worker/healthy
 Do not start the ingress at this stage. First verify the Worker preflight, the
 absence of invoice payloads in logs, and polling of the correct task queue.
 The future rollout order is LC Brain migration/code first and this Worker
-second. Provider flags remain `false` until credentials, source-resource
-allowlists, and separation-of-duties policy are reviewed.
+second. Confirm credentials, source-resource allowlists, and
+separation-of-duties policy before enabling ingress traffic.
 
 ## Enable ingress
 
@@ -122,6 +122,6 @@ sudo systemctl status --no-pager cirqle-invoice-worker.service
 
 Keep the Worker running while any Workflow is in `creating_draft` or an unknown
 side effect is awaiting resolution. Do not re-enable the old direct draft path.
-Disable only the affected `PAYMENT_DRAFT_*_ENABLED` flag when the other provider
-paths are healthy. Never retry an `outcome_unknown` provider write before manual
-read-back reconciliation.
+To stop all new payment-draft objects, revoke the OAuth client configured as
+`PAYMENT_DRAFT_MCP_CLIENT_ID`. Never retry an `outcome_unknown` provider write
+before manual read-back reconciliation.

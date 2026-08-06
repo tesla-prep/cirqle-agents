@@ -1,8 +1,6 @@
 import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
 import { z } from "zod";
 
-import type { PaymentDraftProvider } from "./payment-draft-domain.js";
-
 const positiveInteger = z.coerce.number().int().positive();
 const MAX_INVOICE_MEDIA_BYTES = 10 * 1024 * 1024;
 const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
@@ -17,12 +15,6 @@ const serviceUrl = z.url().refine((value) => {
       (url.hostname === "localhost" || url.hostname === "127.0.0.1"))
   );
 });
-const booleanFlag = z.enum(["true", "false"]).transform((value) => value === "true");
-const paymentDraftProviderFlags = {
-  PAYMENT_DRAFT_REVOLUT_ENABLED: booleanFlag.default(true),
-  PAYMENT_DRAFT_MERCURY_ENABLED: booleanFlag.default(false),
-  PAYMENT_DRAFT_WISE_ENABLED: booleanFlag.default(false),
-};
 
 const temporalEnvironmentSchema = z.object({
   TEMPORAL_ADDRESS: temporalAddress,
@@ -48,7 +40,6 @@ const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
     .default(MAX_INVOICE_MEDIA_BYTES),
   GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
   INVOICE_IDLE_TIMEOUT_MS: positiveInteger.default(30 * 24 * 60 * 60 * 1_000),
-  ...paymentDraftProviderFlags,
 });
 
 const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
@@ -88,7 +79,6 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     .trim()
     .min(1)
     .default("PAYMENT_DRAFT_MCP_CLIENT_SECRET"),
-  ...paymentDraftProviderFlags,
   MAX_MODEL_TURNS: positiveInteger.default(8),
   MCP_TIMEOUT_MS: positiveInteger.default(30_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
@@ -116,7 +106,6 @@ export interface InvoiceIngressConfiguration {
   allowedTelegramUserIds: ReadonlySet<number>;
   temporal: TemporalConfiguration;
   invoiceApi: InvoiceApiConfiguration;
-  enabledPaymentDraftProviders: ReadonlySet<PaymentDraftProvider>;
   limits: {
     maxTextCharacters: number;
     maxMediaBytes: number;
@@ -140,7 +129,6 @@ export interface InvoiceWorkerConfiguration {
   paymentDraftMcpUrl: string;
   paymentDraftMcpClientId: string;
   paymentDraftMcpClientSecret: string;
-  enabledPaymentDraftProviders: ReadonlySet<PaymentDraftProvider>;
   healthFilePath?: string;
   limits: {
     maxModelTurns: number;
@@ -203,18 +191,6 @@ function temporalConfiguration(parsed: {
   };
 }
 
-function enabledPaymentDraftProviders(parsed: {
-  PAYMENT_DRAFT_REVOLUT_ENABLED: boolean;
-  PAYMENT_DRAFT_MERCURY_ENABLED: boolean;
-  PAYMENT_DRAFT_WISE_ENABLED: boolean;
-}): ReadonlySet<PaymentDraftProvider> {
-  return new Set([
-    ...(parsed.PAYMENT_DRAFT_REVOLUT_ENABLED ? ["revolut" as const] : []),
-    ...(parsed.PAYMENT_DRAFT_MERCURY_ENABLED ? ["mercury" as const] : []),
-    ...(parsed.PAYMENT_DRAFT_WISE_ENABLED ? ["wise" as const] : []),
-  ]);
-}
-
 export function readInvoiceIngressConfiguration(
   environment: NodeJS.ProcessEnv = process.env,
 ): InvoiceIngressConfiguration {
@@ -237,7 +213,6 @@ export function readInvoiceIngressConfiguration(
         scope: "invoice",
         timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
       },
-      enabledPaymentDraftProviders: enabledPaymentDraftProviders(parsed),
       limits: {
         maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
         maxMediaBytes: parsed.MAX_MEDIA_BYTES,
@@ -297,7 +272,6 @@ export function readInvoiceWorkerConfiguration(
         environment,
         parsed.PAYMENT_DRAFT_MCP_CLIENT_SECRET_ENV,
       ),
-      enabledPaymentDraftProviders: enabledPaymentDraftProviders(parsed),
       ...(parsed.INVOICE_WORKER_HEALTH_FILE
         ? { healthFilePath: parsed.INVOICE_WORKER_HEALTH_FILE }
         : {}),

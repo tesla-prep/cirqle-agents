@@ -93,10 +93,6 @@ export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
 export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
 export TEMPORAL_API_KEY='deployment secret'
 export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
-
-export PAYMENT_DRAFT_REVOLUT_ENABLED='true'
-export PAYMENT_DRAFT_MERCURY_ENABLED='false'
-export PAYMENT_DRAFT_WISE_ENABLED='false'
 ```
 
 Ingress GBrain OAuth client запрашивает scope `invoice`.
@@ -125,10 +121,6 @@ export INVOICE_MCP_CLIENT_SECRET='deployment secret'
 export PAYMENT_DRAFT_MCP_URL='https://gbrain.example/mcp'
 export PAYMENT_DRAFT_MCP_CLIENT_ID='cirqle-invoice-worker-payment-drafts'
 export PAYMENT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
-
-export PAYMENT_DRAFT_REVOLUT_ENABLED='true'
-export PAYMENT_DRAFT_MERCURY_ENABLED='false'
-export PAYMENT_DRAFT_WISE_ENABLED='false'
 
 export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
 export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
@@ -213,9 +205,8 @@ Rollback выполняется fail closed:
 2. Оставить Worker работающим, чтобы начатые Workflow дошли до подтверждённого
    результата или безопасного `operator_required`.
 3. Исправить причину и сделать roll forward.
-4. Для остановки одного provider выставить соответствующий
-   `PAYMENT_DRAFT_*_ENABLED=false`; для остановки всех новых объектов отозвать
-   OAuth client, заданный через `PAYMENT_DRAFT_MCP_CLIENT_ID`.
+4. Для остановки всех новых объектов отозвать OAuth client, заданный через
+   `PAYMENT_DRAFT_MCP_CLIENT_ID`.
 
 Нельзя возвращать старый автоматический draft path или повторять ревизию с
 неизвестным исходом до ручной проверки выбранного провайдера.
