@@ -58,9 +58,10 @@ Ingress никогда не получает model, `invoice_analysis` или `r
 credentials. Модель видит только GBrain read tools и `analyze_invoice`; draft
 tool в её список не входит.
 
-Полный [контракт GBrain invoice](https://factory.8090.ai/artifacts/56b5a4f3-cb22-4290-a908-b4d487b57c86)
-хранится в Software Factory как `GBrain Invoice Contract`; он описывает
-snapshots, команды, approval, side-effect receipts, deliveries и retention.
+Полный [контракт GBrain invoice](https://factory.8090.ai/blueprints/4e672e64-ce76-4ec6-a6e0-825f133c34d5)
+хранится в Software Factory как Blueprint `GBrain Invoice API Contract`; он
+описывает snapshots, команды, approval, side-effect receipts, deliveries и
+retention.
 
 ## Приватность Temporal
 
