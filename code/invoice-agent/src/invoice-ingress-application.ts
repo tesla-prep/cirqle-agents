@@ -162,16 +162,6 @@ export class InvoiceIngressApplication {
         if (openRun.status === "none") {
           return { kind: "no_active_run" };
         }
-        if (
-          command.command === "approval_provider_invalid" ||
-          (command.command === "approve" &&
-            !this.configuration.enabledPaymentDraftProviders.has(command.provider))
-        ) {
-          return {
-            kind: "provider_selection_required",
-            providers: [...this.configuration.enabledPaymentDraftProviders],
-          };
-        }
         return await this.handleCommand(message, openRun, actorId, command);
       }
 
@@ -268,9 +258,11 @@ export class InvoiceIngressApplication {
     message: TelegramInboundMessage,
     openRun: OpenInvoiceRun,
     actorId: number,
-    parsed: Exclude<ParsedInvoiceCommand, { command: "approval_provider_invalid" }>,
+    parsed: ParsedInvoiceCommand,
   ): Promise<InvoiceIngressResult> {
-    const command = parsed.command;
+    const command = parsed.command === "approval_provider_invalid"
+      ? "approve"
+      : parsed.command;
     if (command === "status") {
       return {
         kind: "status",
@@ -279,6 +271,16 @@ export class InvoiceIngressApplication {
     }
     if (command === "approve" && openRun.state !== "awaiting_approval") {
       return { kind: "invalid_state", state: openRun.state };
+    }
+    if (
+      parsed.command === "approval_provider_invalid" ||
+      (parsed.command === "approve" &&
+        !this.configuration.enabledPaymentDraftProviders.has(parsed.provider))
+    ) {
+      return {
+        kind: "provider_selection_required",
+        providers: [...this.configuration.enabledPaymentDraftProviders],
+      };
     }
     if (
       (command === "cancel" || command === "reject") &&

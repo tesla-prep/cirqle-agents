@@ -225,6 +225,16 @@ export function createInvoiceActivities(
           throw invoiceApiFailure(error);
         }
         if (error instanceof PaymentDraftToolError) {
+          if (
+            error.code === "draft_creation_in_progress" ||
+            error.code === "revolut_counterparty_creation_in_progress" ||
+            error.code === "rate_limited"
+          ) {
+            throw ApplicationFailure.retryable(
+              "Payment draft provider is not ready.",
+              "draft_transient",
+            );
+          }
           if (error.code.endsWith("_details_required")) {
             const clarification = parseBankingClarification(error.details);
             if (clarification) {
