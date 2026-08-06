@@ -80,7 +80,7 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     .min(1)
     .default("PAYMENT_DRAFT_MCP_CLIENT_SECRET"),
   MAX_MODEL_TURNS: positiveInteger.default(8),
-  MCP_TIMEOUT_MS: positiveInteger.default(30_000),
+  MCP_TIMEOUT_MS: positiveInteger.default(120_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
   GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
   MAX_CONCURRENT_ACTIVITIES: positiveInteger.default(2),

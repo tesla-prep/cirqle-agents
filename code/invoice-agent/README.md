@@ -159,7 +159,7 @@ namespace.
 | `TEMPORAL_RPC_TIMEOUT_MS` | оба | `10000` |
 | `INVOICE_IDLE_TIMEOUT_MS` | ingress/Workflow | `2592000000` (30 дней) |
 | `MAX_MODEL_TURNS` | Worker | `8` |
-| `MCP_TIMEOUT_MS` | Worker | `30000` |
+| `MCP_TIMEOUT_MS` | Worker | `120000` |
 | `RUN_TIMEOUT_MS` | Worker | `180000` |
 | `MAX_CONCURRENT_ACTIVITIES` | Worker | `2` |
 
