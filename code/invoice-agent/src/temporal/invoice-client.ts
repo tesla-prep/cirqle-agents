@@ -1,14 +1,12 @@
 import {
   WorkflowExecutionAlreadyStartedError,
-  isGrpcDeadlineError,
-  isGrpcServiceError,
   type Client,
 } from "@temporalio/client";
 import {
-  WorkflowNotFoundError,
   WorkflowIdConflictPolicy,
   WorkflowIdReusePolicy,
 } from "@temporalio/common";
+import { classifyTemporalClientFailure } from "@cirqle/temporal";
 import { z } from "zod";
 
 import type { TemporalConfiguration } from "../config.js";
@@ -43,69 +41,8 @@ const workflowStatusSchema = z
   })
   .strict();
 
-export type TemporalInvoiceClientErrorCode =
-  | "auth"
-  | "invalid_state"
-  | "not_found"
-  | "timeout"
-  | "unavailable";
-
-export class TemporalInvoiceClientError extends Error {
-  readonly code: TemporalInvoiceClientErrorCode;
-
-  constructor(code: TemporalInvoiceClientErrorCode) {
-    super(`Temporal invoice client failed: ${code}.`);
-    this.name = "TemporalInvoiceClientError";
-    this.code = code;
-  }
-}
-
 function workflowId(runId: RunId): string {
   return `invoice:${runId}`;
-}
-
-const GRPC_STATUS = {
-  invalidArgument: 3,
-  permissionDenied: 7,
-  failedPrecondition: 9,
-  unauthenticated: 16,
-} as const;
-
-function grpcStatusCode(error: unknown): number | undefined {
-  let current = error;
-  while (current instanceof Error) {
-    if (isGrpcServiceError(current)) {
-      return current.code;
-    }
-    current = (current as Error & { cause?: unknown }).cause;
-  }
-  return undefined;
-}
-
-function classifyTemporalClientFailure(error: unknown): never {
-  if (error instanceof TemporalInvoiceClientError) {
-    throw error;
-  }
-  if (error instanceof WorkflowNotFoundError) {
-    throw new TemporalInvoiceClientError("not_found");
-  }
-  if (isGrpcDeadlineError(error)) {
-    throw new TemporalInvoiceClientError("timeout");
-  }
-  const status = grpcStatusCode(error);
-  if (
-    status === GRPC_STATUS.unauthenticated ||
-    status === GRPC_STATUS.permissionDenied
-  ) {
-    throw new TemporalInvoiceClientError("auth");
-  }
-  if (
-    status === GRPC_STATUS.invalidArgument ||
-    status === GRPC_STATUS.failedPrecondition
-  ) {
-    throw new TemporalInvoiceClientError("invalid_state");
-  }
-  throw new TemporalInvoiceClientError("unavailable");
 }
 
 export class InvoiceTemporalClient {
@@ -197,7 +134,7 @@ export class InvoiceTemporalClient {
       const result = await this.withDeadline(() =>
         this.client.workflow
           .getHandle(workflowId(runId))
-        .query(INVOICE_WORKFLOW_QUERY),
+          .query(INVOICE_WORKFLOW_QUERY),
       );
       return workflowStatusSchema.parse(result);
     } catch (error) {

@@ -1,8 +1,9 @@
 import { writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-import { Bot } from "grammy";
+import { connectTemporalWorker } from "@cirqle/temporal";
 import { Worker, type NativeConnection } from "@temporalio/worker";
+import { Bot } from "grammy";
 
 import type { InvoiceWorkerConfiguration } from "../config.js";
 import { InvoiceWorkerClient } from "../invoice/worker-client.js";
@@ -10,7 +11,6 @@ import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import { InvoiceAgentRuntime } from "../invoice-runtime.js";
 import { InvoiceMcpConnections } from "../mcp-clients.js";
 import { createInvoiceActivities } from "./invoice-activities.js";
-import { connectInvoiceTemporalWorker } from "./connection.js";
 
 export interface InvoiceWorkerHandle {
   completion: Promise<void>;
@@ -34,7 +34,7 @@ export async function startInvoiceWorker(
   try {
     await invoiceApi.preflight();
     await mcp.connectAndPreflight();
-    connection = await connectInvoiceTemporalWorker(configuration.temporal);
+    connection = await connectTemporalWorker(configuration.temporal);
     const agent = createInvoiceRecognitionAgent(
       mcp.servers,
       configuration.gbrainModelName,

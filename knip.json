@@ -1,6 +1,11 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
+    "code/temporal": {
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
     "code/invoice-agent": {
       "entry": [
         "src/main.ts",

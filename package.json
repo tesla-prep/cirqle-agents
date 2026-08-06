@@ -7,8 +7,11 @@
   "scripts": {
     "knip": "knip",
     "check:knip": "knip",
-    "check:invoice-agent": "npm run check --workspace @cirqle/invoice-agent",
-    "check:all": "npm run check:invoice-agent && npm run check:knip"
+    "check:temporal": "npm run check --workspace @cirqle/temporal",
+    "build:temporal": "npm run build --workspace @cirqle/temporal",
+    "build:invoice-agent": "npm run build:temporal && npm run build --workspace @cirqle/invoice-agent",
+    "check:invoice-agent": "npm run build:temporal && npm run check --workspace @cirqle/invoice-agent",
+    "check:all": "npm run check:temporal && npm run check:invoice-agent && npm run check:knip"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",

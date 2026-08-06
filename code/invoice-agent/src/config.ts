@@ -1,3 +1,4 @@
+import type { TemporalConnectionConfiguration } from "@cirqle/temporal";
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
@@ -88,12 +89,8 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
 
 const telegramUserIdSchema = z.coerce.number().int().positive();
 
-export interface TemporalConfiguration {
-  address: string;
-  namespace: string;
-  apiKey?: string;
+export interface TemporalConfiguration extends TemporalConnectionConfiguration {
   invoiceTaskQueue: string;
-  rpcTimeoutMs: number;
 }
 
 export interface InvoiceApiConfiguration {

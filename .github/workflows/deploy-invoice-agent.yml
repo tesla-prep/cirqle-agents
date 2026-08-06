@@ -59,13 +59,15 @@ jobs:
         run: |
           npm ci --ignore-scripts
           npm run check:all
-          npm run build --workspace @cirqle/invoice-agent
+          npm run build:invoice-agent
 
       - name: Package release
         run: |
           tar -czf "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz" \
             package.json \
             package-lock.json \
+            code/temporal/package.json \
+            code/temporal/dist \
             code/invoice-agent/package.json \
             code/invoice-agent/dist \
             deploy/invoice-agent/cirqle-invoice-agent.service \

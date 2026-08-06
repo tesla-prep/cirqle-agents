@@ -1,3 +1,5 @@
+import { TemporalClientError } from "@cirqle/temporal";
+
 import type { InvoiceIngressConfiguration } from "./config.js";
 import {
   InvoiceIngressClient,
@@ -9,10 +11,7 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
-import {
-  InvoiceTemporalClient,
-  TemporalInvoiceClientError,
-} from "./temporal/invoice-client.js";
+import { InvoiceTemporalClient } from "./temporal/invoice-client.js";
 import type {
   InvoiceWorkflowState,
   InvoiceWorkflowStatus,
@@ -88,7 +87,7 @@ function mapIngressError(error: unknown): InvoiceIngressResult {
     }
     return { kind: "technical_error", code: "unavailable" };
   }
-  if (error instanceof TemporalInvoiceClientError) {
+  if (error instanceof TemporalClientError) {
     if (error.code === "auth") {
       return { kind: "technical_error", code: "auth" };
     }

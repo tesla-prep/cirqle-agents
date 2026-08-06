@@ -1,15 +1,20 @@
+import { assertTemporalConnectionConfiguration } from "@cirqle/temporal";
+
 import {
   readInvoiceIngressConfiguration,
   readInvoiceWorkerConfiguration,
 } from "./config.js";
-import { assertInvoiceTemporalConfiguration } from "./temporal/connection.js";
 
 const target = process.argv[2];
 
 if (target === "ingress") {
-  assertInvoiceTemporalConfiguration(readInvoiceIngressConfiguration().temporal);
+  assertTemporalConnectionConfiguration(
+    readInvoiceIngressConfiguration().temporal,
+  );
 } else if (target === "worker") {
-  assertInvoiceTemporalConfiguration(readInvoiceWorkerConfiguration().temporal);
+  assertTemporalConnectionConfiguration(
+    readInvoiceWorkerConfiguration().temporal,
+  );
 } else {
   throw new Error("Expected configuration target: ingress or worker.");
 }

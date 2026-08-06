@@ -2,6 +2,7 @@ import {
   setSensitiveDataLoggingEnabled,
   setTracingDisabled,
 } from "@openai/agents";
+import { connectTemporalClient } from "@cirqle/temporal";
 
 import {
   InvoiceAgentConfigurationError,
@@ -20,7 +21,6 @@ import {
 } from "./telegram-bot.js";
 import { cleanupStaleInvoiceMedia } from "./telegram-media.js";
 import { InvoiceTemporalClient } from "./temporal/invoice-client.js";
-import { connectInvoiceTemporalClient } from "./temporal/connection.js";
 
 async function run(): Promise<void> {
   setTracingDisabled(true);
@@ -28,7 +28,7 @@ async function run(): Promise<void> {
 
   const configuration = readInvoiceIngressConfiguration();
   await cleanupStaleInvoiceMedia(60 * 60 * 1_000);
-  const temporalConnection = await connectInvoiceTemporalClient(
+  const temporalConnection = await connectTemporalClient(
     configuration.temporal,
   );
   const invoiceApi = new InvoiceIngressClient(configuration.invoiceApi);

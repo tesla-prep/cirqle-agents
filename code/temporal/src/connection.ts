@@ -1,9 +1,9 @@
 import { Client, Connection } from "@temporalio/client";
 import { NativeConnection } from "@temporalio/worker";
 
-import type { TemporalConfiguration } from "../config.js";
+import type { TemporalConnectionConfiguration } from "./configuration.js";
 
-class TemporalConnectionConfigurationError extends Error {
+export class TemporalConnectionConfigurationError extends Error {
   constructor() {
     super("Temporal connection configuration is invalid.");
     this.name = "TemporalConnectionConfigurationError";
@@ -23,7 +23,7 @@ function isLocalTemporalAddress(address: string): boolean {
   return host === "localhost" || host === "127.0.0.1" || host === "::1";
 }
 
-function connectionSecurity(configuration: TemporalConfiguration): {
+function connectionSecurity(configuration: TemporalConnectionConfiguration): {
   tls?: true;
   apiKey?: string;
   metadata?: Record<string, string>;
@@ -42,20 +42,20 @@ function connectionSecurity(configuration: TemporalConfiguration): {
   };
 }
 
-export function assertInvoiceTemporalConfiguration(
-  configuration: TemporalConfiguration,
+export function assertTemporalConnectionConfiguration(
+  configuration: TemporalConnectionConfiguration,
 ): void {
   connectionSecurity(configuration);
 }
 
-export interface InvoiceTemporalClientConnection {
+export interface TemporalClientConnection {
   client: Client;
   close(): Promise<void>;
 }
 
-export async function connectInvoiceTemporalClient(
-  configuration: TemporalConfiguration,
-): Promise<InvoiceTemporalClientConnection> {
+export async function connectTemporalClient(
+  configuration: TemporalConnectionConfiguration,
+): Promise<TemporalClientConnection> {
   const connection = await Connection.connect({
     address: configuration.address,
     connectTimeout: configuration.rpcTimeoutMs,
@@ -73,8 +73,8 @@ export async function connectInvoiceTemporalClient(
   };
 }
 
-export async function connectInvoiceTemporalWorker(
-  configuration: TemporalConfiguration,
+export async function connectTemporalWorker(
+  configuration: TemporalConnectionConfiguration,
 ): Promise<NativeConnection> {
   return await NativeConnection.connect({
     address: configuration.address,
