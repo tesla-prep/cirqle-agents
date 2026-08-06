@@ -6,6 +6,26 @@ export const paymentDraftProviderSchema = z.enum(["revolut", "mercury", "wise"])
 export type PaymentDraftProvider = z.infer<typeof paymentDraftProviderSchema>;
 export const paymentDraftProviders = paymentDraftProviderSchema.options;
 
+const paymentDraftProviderAliases: Readonly<
+  Record<PaymentDraftProvider, ReadonlySet<string>>
+> = {
+  revolut: new Set(["revolut", "револют", "революте", "ревалют", "ревалюте"]),
+  mercury: new Set(["mercury", "меркури", "меркурий", "меркурии"]),
+  wise: new Set(["wise", "вайз", "вайзе", "вайс", "вайсе", "уайз", "уайзе"]),
+};
+
+export function paymentDraftProviderFromText(
+  text: string,
+): PaymentDraftProvider | undefined {
+  const words = new Set(
+    text.normalize("NFKC").toLocaleLowerCase("ru-RU").match(/[\p{L}\p{N}]+/gu) ?? [],
+  );
+  const providers = paymentDraftProviders.filter((provider) =>
+    [...paymentDraftProviderAliases[provider]].some((alias) => words.has(alias)),
+  );
+  return providers.length === 1 ? providers[0] : undefined;
+}
+
 export const paymentDraftToolNames = {
   revolut: "create_revolut_invoice_payment_draft",
   mercury: "create_mercury_invoice_payment_draft",

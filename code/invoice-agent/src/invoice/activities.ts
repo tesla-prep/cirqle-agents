@@ -150,40 +150,19 @@ export function createInvoiceActivities(
       }
     },
 
-    async prepareInvoiceReview(input) {
-      try {
-        return await dependencies.invoiceApi.prepareReview(input);
-      } catch (error) {
-        throw error instanceof InvoiceHttpError
-          ? invoiceApiFailure(error)
-          : ApplicationFailure.retryable("Invoice review could not be prepared.", "invoice_api_unavailable");
-      }
-    },
-
-    async validateInvoiceApproval(input) {
-      try {
-        return await dependencies.invoiceApi.validateApproval(input);
-      } catch (error) {
-        throw error instanceof InvoiceHttpError
-          ? invoiceApiFailure(error)
-          : ApplicationFailure.nonRetryable("Approval validation failed.", "approval_invalid");
-      }
-    },
-
     async createPaymentDraft(input) {
       try {
-        const approval = await dependencies.invoiceApi.validateApproval(input);
-        if (approval.status !== "valid") {
-          throw ApplicationFailure.nonRetryable(
-            "Approval no longer matches the invoice revision.",
-            "approval_invalid",
-          );
+        const draftInput = await dependencies.invoiceApi.loadDraftInput(input);
+        if (draftInput.status === "rejected") {
+          return {
+            status: "operator_required",
+            deliveryId: draftInput.deliveryId,
+          };
         }
-        const draftInput = await dependencies.invoiceApi.loadApprovedDraftInput(input);
         if (draftInput.provider !== input.provider) {
           throw ApplicationFailure.nonRetryable(
-            "Approved provider does not match Activity input.",
-            "approval_invalid",
+            "Draft provider does not match Activity input.",
+            "draft_contract",
           );
         }
         const result = await dependencies.mcp.createInvoicePaymentDraft({

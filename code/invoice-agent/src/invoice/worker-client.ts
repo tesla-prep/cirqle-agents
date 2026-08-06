@@ -11,15 +11,12 @@ import {
   type TransferReasonOption,
 } from "../payment-draft-domain.js";
 import type {
-  ApprovalValidationActivityResult,
   DraftOperatorReason,
   InvoiceAnalysisActivityResult,
   InvoiceWorkflowStatus,
   PaymentDraftActivityResult,
 } from "./workflow-contracts.js";
 import type {
-  ApprovalId,
-  CommandId,
   DeliveryId,
   InputRevisionId,
   RunId,
@@ -28,15 +25,13 @@ import type {
 import {
   analysisActivityResponseSchema,
   analysisInputResponseSchema,
-  approvalValidationResponseSchema,
-  approvedDraftInputSchema,
   deliveryReservationSchema,
+  draftInputResponseSchema,
   draftClarificationResponseSchema,
   draftCreatedResponseSchema,
   draftOperatorResponseSchema,
   emptyResponseSchema,
   finalizeResponseSchema,
-  prepareReviewResponseSchema,
   type DeliveryReservation,
 } from "./contracts.js";
 import { InvoiceHttpClient } from "./http-client.js";
@@ -93,66 +88,30 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     );
   }
 
-  async prepareReview(options: {
+  async loadDraftInput(options: {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
-  }): Promise<{ deliveryId: DeliveryId }> {
-    const { runId, ...body } = options;
-    return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/review:prepare`,
-      "POST",
-      body,
-      prepareReviewResponseSchema,
-    );
-  }
-
-  async validateApproval(options: {
-    runId: RunId;
-    snapshotId: SnapshotId;
-    inputRevisionId: InputRevisionId;
-    commandId: CommandId;
-    approvalId: ApprovalId;
     provider: PaymentDraftProvider;
-  }): Promise<ApprovalValidationActivityResult> {
-    const { runId, ...body } = options;
-    const validation = await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/approvals:validate`,
-      "POST",
-      body,
-      approvalValidationResponseSchema,
-    );
-    if (validation.status === "valid") {
-      return validation;
-    }
-    return validation.deliveryId
-      ? {
-          status: "rejected",
-          deliveryId: validation.deliveryId,
-        }
-      : { status: "rejected" };
-  }
-
-  async loadApprovedDraftInput(options: {
-    runId: RunId;
-    snapshotId: SnapshotId;
-    inputRevisionId: InputRevisionId;
-    commandId: CommandId;
-    approvalId: ApprovalId;
-    provider: PaymentDraftProvider;
-  }): Promise<{
-    invoice: InvoiceData;
-    provider: PaymentDraftProvider;
-    transferReasonCode?: string;
-  }> {
+  }): Promise<
+    | {
+        status: "ready";
+        invoice: InvoiceData;
+        provider: PaymentDraftProvider;
+        transferReasonCode?: string;
+      }
+    | { status: "rejected"; deliveryId: DeliveryId }
+  > {
     const { runId, ...body } = options;
     const draftInput = await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/draft-input:load`,
       "POST",
       body,
-      approvedDraftInputSchema,
+      draftInputResponseSchema,
     );
+    if (draftInput.status === "rejected") return draftInput;
     return {
+      status: "ready",
       invoice: draftInput.invoice,
       provider: draftInput.provider,
       ...(draftInput.transferReasonCode

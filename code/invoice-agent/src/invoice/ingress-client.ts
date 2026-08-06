@@ -4,7 +4,6 @@ import {
 } from "../telegram-media.js";
 import type { TelegramInboundMessage } from "../telegram-inbound-message.js";
 import type {
-  ApprovalId,
   CommandId,
   InputRevisionId,
   RunId,
@@ -47,11 +46,16 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
   async createTextSource(
     message: TelegramInboundMessage,
     text: string,
+    draftProvider?: PaymentDraftProvider,
   ): Promise<CreateSourceResponse> {
     return await this.jsonRequest(
       "v1/invoice/sources/text",
       "POST",
-      { identity: telegramIdentity(message), text },
+      {
+        identity: telegramIdentity(message),
+        text,
+        ...(draftProvider ? { draftProvider } : {}),
+      },
       createSourceResponseSchema,
     );
   }
@@ -59,6 +63,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
   async createAttachmentSource(
     message: TelegramInboundMessage,
     localMedia: LocalInvoiceMedia,
+    draftProvider?: PaymentDraftProvider,
     supplementalText?: string,
   ): Promise<CreateSourceResponse> {
     const form = new FormData();
@@ -68,6 +73,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
       JSON.stringify({
         identity: telegramIdentity(message),
         mediaType: localMedia.mediaType,
+        ...(draftProvider ? { draftProvider } : {}),
         ...(supplementalText ? { supplementalText } : {}),
       }),
     );
@@ -120,7 +126,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
 
   async recordCommand(options: {
     runId: RunId;
-    kind: "approve" | "reject" | "cancel";
+    kind: "provider" | "reject" | "cancel";
     provider?: PaymentDraftProvider;
     updateId: number;
     messageId: number;
@@ -128,9 +134,10 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
     actorId: number;
   }): Promise<
     | {
-        kind: "approve";
+        kind: "provider";
         commandId: CommandId;
-        approvalId: ApprovalId;
+        snapshotId: SnapshotId;
+        inputRevisionId: InputRevisionId;
         provider: PaymentDraftProvider;
       }
     | { kind: "reject" | "cancel"; commandId: CommandId }

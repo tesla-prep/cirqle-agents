@@ -24,21 +24,19 @@ import {
 } from "./telegram-media.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
 import {
+  paymentDraftProviderFromText,
   paymentDraftProviders,
-  paymentDraftProviderSchema,
   type PaymentDraftProvider,
 } from "./payment-draft-domain.js";
 
-type InvoiceCommand = "approve" | "reject" | "status" | "cancel";
-type ParsedInvoiceCommand =
-  | { command: "approve"; provider: PaymentDraftProvider }
-  | { command: "reject" | "status" | "cancel" }
-  | { command: "approval_provider_invalid" };
+type InvoiceCommand = "reject" | "status" | "cancel";
+type ParsedInvoiceCommand = { command: InvoiceCommand };
 
 export type InvoiceIngressResult =
   | { kind: "accepted" }
   | { kind: "clarification_accepted" }
-  | { kind: "command_accepted"; command: Exclude<InvoiceCommand, "status"> }
+  | { kind: "provider_accepted"; provider: PaymentDraftProvider }
+  | { kind: "command_accepted"; command: "reject" | "cancel" }
   | { kind: "status"; status: InvoiceWorkflowStatus }
   | { kind: "no_active_run" }
   | { kind: "draft_in_progress" }
@@ -63,17 +61,20 @@ function parseCommand(message: TelegramInboundMessage): ParsedInvoiceCommand | u
   if (message.content.kind !== "text") {
     return undefined;
   }
-  const match = /^\/(approve|reject|status|cancel)(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/.exec(
+  const match = /^\/(reject|status|cancel)(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/.exec(
     message.content.text.trim(),
   );
   const command = match?.[1] as InvoiceCommand | undefined;
-  if (!command) return undefined;
-  const argument = match?.[2];
-  if (command !== "approve") return argument ? undefined : { command };
-  const provider = paymentDraftProviderSchema.safeParse(argument);
-  return provider.success
-    ? { command: "approve", provider: provider.data }
-    : { command: "approval_provider_invalid" };
+  return command && !match?.[2] ? { command } : undefined;
+}
+
+function requestedPaymentDraftProvider(
+  message: TelegramInboundMessage,
+): PaymentDraftProvider | undefined {
+  const text = message.content.kind === "text"
+    ? message.content.text
+    : message.content.caption;
+  return text ? paymentDraftProviderFromText(text) : undefined;
 }
 
 function mapIngressError(error: unknown): InvoiceIngressResult {
@@ -152,6 +153,9 @@ export class InvoiceIngressApplication {
           runId: openRun.runId,
           snapshotId: openRun.snapshotId,
           inputRevisionId: openRun.inputRevisionId,
+          ...(openRun.draftProvider
+            ? { draftProvider: openRun.draftProvider }
+            : {}),
           idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
         });
         if (!command && openRun.matchesSourceUpdate) {
@@ -167,6 +171,9 @@ export class InvoiceIngressApplication {
       }
 
       if (openRun.status === "open") {
+        if (openRun.state === "awaiting_provider") {
+          return await this.handleProviderSelection(message, openRun, actorId);
+        }
         return await this.handleOpenRunMessage(message, openRun, actorId);
       }
 
@@ -179,6 +186,7 @@ export class InvoiceIngressApplication {
   private async startRun(
     message: TelegramInboundMessage,
   ): Promise<InvoiceIngressResult> {
+    const draftProvider = requestedPaymentDraftProvider(message);
     const source =
       message.content.kind === "text"
         ? await this.invoiceApi.createTextSource(
@@ -187,8 +195,9 @@ export class InvoiceIngressApplication {
               message.content.text,
               this.configuration.limits.maxTextCharacters,
             ),
+            draftProvider,
           )
-        : await this.createAttachmentSource(message);
+        : await this.createAttachmentSource(message, draftProvider);
     if (source.status === "busy") {
       return { kind: "busy" };
     }
@@ -196,12 +205,16 @@ export class InvoiceIngressApplication {
       runId: source.runId,
       snapshotId: source.snapshotId,
       inputRevisionId: source.inputRevisionId,
+      ...(source.draftProvider ? { draftProvider: source.draftProvider } : {}),
       idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
     });
     return { kind: "accepted" };
   }
 
-  private async createAttachmentSource(message: TelegramInboundMessage) {
+  private async createAttachmentSource(
+    message: TelegramInboundMessage,
+    draftProvider?: PaymentDraftProvider,
+  ) {
     if (message.content.kind === "text") {
       throw new TelegramMediaError("type");
     }
@@ -220,11 +233,52 @@ export class InvoiceIngressApplication {
       return await this.invoiceApi.createAttachmentSource(
         message,
         localMedia,
+        draftProvider,
         supplementalText,
       );
     } finally {
       await removeLocalInvoiceMedia(localMedia.directory).catch(() => undefined);
     }
+  }
+
+  private async handleProviderSelection(
+    message: TelegramInboundMessage,
+    openRun: OpenInvoiceRun,
+    actorId: number,
+  ): Promise<InvoiceIngressResult> {
+    if (message.content.kind !== "text") {
+      return {
+        kind: "provider_selection_required",
+        providers: paymentDraftProviders,
+      };
+    }
+    const provider = paymentDraftProviderFromText(message.content.text);
+    if (!provider) {
+      return {
+        kind: "provider_selection_required",
+        providers: paymentDraftProviders,
+      };
+    }
+    const recorded = await this.invoiceApi.recordCommand({
+      runId: openRun.runId,
+      kind: "provider",
+      provider,
+      updateId: message.updateId,
+      messageId: message.messageId,
+      chatId: message.chatId,
+      actorId,
+    });
+    if (recorded.kind !== "provider") {
+      throw new Error("Recorded provider command has an unsupported kind.");
+    }
+    await this.temporal.signalProviderSelection({
+      runId: openRun.runId,
+      commandId: recorded.commandId,
+      snapshotId: recorded.snapshotId,
+      inputRevisionId: recorded.inputRevisionId,
+      provider: recorded.provider,
+    });
+    return { kind: "provider_accepted", provider: recorded.provider };
   }
 
   private async handleOpenRunMessage(
@@ -261,22 +315,11 @@ export class InvoiceIngressApplication {
     actorId: number,
     parsed: ParsedInvoiceCommand,
   ): Promise<InvoiceIngressResult> {
-    const command = parsed.command === "approval_provider_invalid"
-      ? "approve"
-      : parsed.command;
+    const command = parsed.command;
     if (command === "status") {
       return {
         kind: "status",
         status: await this.temporal.status(openRun.runId),
-      };
-    }
-    if (command === "approve" && openRun.state !== "awaiting_approval") {
-      return { kind: "invalid_state", state: openRun.state };
-    }
-    if (parsed.command === "approval_provider_invalid") {
-      return {
-        kind: "provider_selection_required",
-        providers: paymentDraftProviders,
       };
     }
     if (
@@ -290,22 +333,12 @@ export class InvoiceIngressApplication {
     const recorded = await this.invoiceApi.recordCommand({
       runId: openRun.runId,
       kind: command,
-      ...(parsed.command === "approve" ? { provider: parsed.provider } : {}),
       updateId: message.updateId,
       messageId: message.messageId,
       chatId: message.chatId,
       actorId,
     });
 
-    if (recorded.kind === "approve") {
-      await this.temporal.signalApproval({
-        runId: openRun.runId,
-        commandId: recorded.commandId,
-        approvalId: recorded.approvalId,
-        provider: recorded.provider,
-      });
-      return { kind: "command_accepted", command: "approve" };
-    }
     if (recorded.kind === "reject") {
       await this.temporal.signalRejection(openRun.runId, recorded.commandId);
       return { kind: "command_accepted", command: "reject" };
@@ -322,7 +355,7 @@ const stateLabels: Readonly<Record<InvoiceWorkflowState, string>> = {
   queued: "в очереди",
   analyzing: "анализируется",
   awaiting_clarification: "ожидает уточнения",
-  awaiting_approval: "ожидает подтверждения",
+  awaiting_provider: "ожидает выбора банка",
   creating_draft: "создаётся черновик",
   completed: "завершён",
   not_invoice: "не является инвойсом",
@@ -339,10 +372,10 @@ export function invoiceIngressResultToTelegramReply(
       return "Инвойс принят в обработку. Результат придёт отдельным сообщением.";
     case "clarification_accepted":
       return "Уточнение принято.";
+    case "provider_accepted":
+      return `Банк ${result.provider} выбран. Создаём черновик.`;
     case "command_accepted":
-      return result.command === "approve"
-        ? "Подтверждение принято."
-        : result.command === "reject"
+      return result.command === "reject"
           ? "Инвойс отклонён."
           : "Команда отмены принята.";
     case "status":
@@ -354,7 +387,7 @@ export function invoiceIngressResultToTelegramReply(
     case "invalid_state":
       return `Команда недоступна: инвойс сейчас ${stateLabels[result.state]}.`;
     case "provider_selection_required":
-      return `Укажите банк явно: ${result.providers.map((provider) => `/approve ${provider}`).join(", ")}.`;
+      return `Напишите, в каком банке создать черновик: ${result.providers.join(", ")}. Можно ответить свободной фразой.`;
     case "access_denied":
       return "Доступ к Invoice Agent не разрешён.";
     case "busy":

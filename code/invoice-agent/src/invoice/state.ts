@@ -9,7 +9,8 @@ const allowedTransitions: Readonly<
   queued: new Set(["analyzing", "cancelled", "failed"]),
   analyzing: new Set([
     "awaiting_clarification",
-    "awaiting_approval",
+    "awaiting_provider",
+    "creating_draft",
     "not_invoice",
     "cancelled",
     "operator_required",
@@ -22,7 +23,7 @@ const allowedTransitions: Readonly<
     "operator_required",
     "failed",
   ]),
-  awaiting_approval: new Set([
+  awaiting_provider: new Set([
     "creating_draft",
     "cancelled",
     "operator_required",
@@ -62,7 +63,7 @@ export function isInvoiceWorkflowCancellable(
     state === "queued" ||
     state === "analyzing" ||
     state === "awaiting_clarification" ||
-    state === "awaiting_approval"
+    state === "awaiting_provider"
   );
 }
 
@@ -75,8 +76,8 @@ export function nextInvoiceWorkflowAction(
       return "wait";
     case "awaiting_clarification":
       return "clarify";
-    case "awaiting_approval":
-      return "approve_or_reject";
+    case "awaiting_provider":
+      return "choose_provider";
     case "creating_draft":
       return "draft_in_progress";
     case "operator_required":

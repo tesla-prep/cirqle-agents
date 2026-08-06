@@ -2,10 +2,11 @@
 
 Invoice Agent принимает текст, PDF и фотографии из Telegram, сохраняет вход в
 GBrain до обработки и запускает долговечный Temporal Workflow. Перезапуск
-Telegram ingress или Worker не теряет анализ, уточнение или подтверждение.
-Провайдерский объект создаётся только после явной команды
-`/approve revolut`, `/approve mercury` или `/approve wise` для точной
-неизменяемой ревизии.
+Telegram ingress или Worker не теряет анализ, уточнение или выбор банка.
+Пользователь может указать Revolut, Mercury или Wise в исходном сообщении либо
+подписи к вложению. Если банк не указан, агент сначала показывает распознанные
+данные и просит выбрать банк свободной фразой. После выбора Worker автоматически
+создаёт объект ровно в этом банке для точной неизменяемой ревизии.
 
 Revolut создаёт только payment draft, Mercury — запрос платежа, ожидающий
 одобрения другим человеком, Wise — неподтверждённый и непрофинансированный
@@ -15,27 +16,22 @@ transfer. Отправка, одобрение, funding, планировани�
 ## Пользовательский поток
 
 ```text
-queued -> analyzing --------------------------------------+
-              |                                           |
-              +-> awaiting_clarification --уточнение------+
-              |
-              +-> not_invoice
-              |
-              v
-       awaiting_approval -- /approve <provider> --> creating_draft
-              |                               |
-        /reject или /cancel                   +-> completed
-              |                               +-> operator_required
-              v
-          cancelled
+invoice -> queued -> analyzing ----------------------------+
+                       |                                   |
+                       +-> awaiting_clarification ----------+
+                       +-> not_invoice
+                       +-> awaiting_provider --банк---------+
+                       |
+                       v
+                creating_draft -> completed
+                       |        -> operator_required
+          /reject или /cancel до начала draft
 ```
 
-После полного анализа агент отправляет review отдельным сообщением. Доступные
-команды:
+После полного анализа агент отправляет распознанные данные отдельным сообщением.
+Если банк уже был назван, создание начинается сразу; иначе агент ждёт свободный
+ответ с одним из названий банков. Доступные команды:
 
-- `/approve revolut` — разрешить один payment draft Revolut;
-- `/approve mercury` — разрешить один Mercury send-money approval request;
-- `/approve wise` — разрешить один unfunded Wise transfer;
 - `/reject` — закрыть запуск без создания черновика;
 - `/cancel` — отменить запуск до начала draft Activity;
 - `/status` — получить coarse state без полей инвойса.
@@ -65,14 +61,14 @@ tool в её список не входит. Все invoice-клиенты за�
 
 Полный [контракт GBrain invoice](https://factory.8090.ai/blueprints/4e672e64-ce76-4ec6-a6e0-825f133c34d5)
 хранится в Software Factory как Blueprint `GBrain Invoice API Contract`; он
-описывает snapshots, команды, approval, side-effect receipts, deliveries и
+описывает snapshots, provider binding, команды, side-effect receipts, deliveries и
 retention.
 
 ## Приватность Temporal
 
 Workflow input, Signals, Queries, Activity inputs/results, memo и логи содержат
-только opaque `runId`, `snapshotId`, `inputRevisionId`, `commandId`,
-`approvalId`, обязательный enum `provider`, `resultId`, `receiptId`,
+только opaque `runId`, `snapshotId`, `inputRevisionId`, `commandId`, enum
+`provider` только после его выбора, `resultId`, `receiptId`,
 `deliveryId`, bounded state и имена полей схемы.
 
 Текст и вложения инвойса, банковские значения, вопросы, Telegram chat/user ID,
@@ -138,9 +134,8 @@ credential-wise раздельными. Если secret хранится под 
 Payment-draft connection exact-allowlist'ит только три операции
 `create_revolut_invoice_payment_draft`,
 `create_mercury_invoice_payment_draft` и
-`create_wise_invoice_payment_draft`. Флаги провайдеров независимы: выключенный
-provider не мешает запуску и обработке включённых, но команда для него не создаёт
-approval.
+`create_wise_invoice_payment_draft`. Неизвестный или неоднозначный ответ на
+вопрос о банке не создаёт side effect: ingress повторно показывает три варианта.
 
 Temporal без API key разрешён только для `localhost`, `127.0.0.1` или `::1`.
 Cloud configuration всегда включает TLS, API key и routing metadata полного
@@ -191,22 +186,20 @@ provider read-back и идемпотентность по OAuth client ID и `in
 Более ранняя версия не пройдёт startup preflight.
 
 Точные systemd units и команды приведены в
-[runbook](docs/systemd-runbook.md). Репозиторий содержит production workflow,
-но в рамках этой реализации он не запускался и deploy не выполнялся.
+[runbook](docs/systemd-runbook.md). Production workflow разворачивает только
+проверенную ревизию из `main`.
 
 Production переключается только после deploy GBrain invoice API, создания
-раздельных OAuth clients и успешного Worker preflight без трафика. Старые
-in-memory сессии сначала завершаются; автоматический fallback на прямое создание
-draft не включается.
+раздельных OAuth clients и успешного Worker preflight без трафика.
 
 Rollback выполняется fail closed:
 
 1. Остановить приём новых invoice updates ingress-процессом.
-2. Оставить Worker работающим, чтобы начатые Workflow дошли до подтверждённого
+2. Оставить Worker работающим, чтобы начатые Workflow дошли до достоверного
    результата или безопасного `operator_required`.
 3. Исправить причину и сделать roll forward.
 4. Для остановки всех новых объектов отозвать OAuth client, заданный через
    `PAYMENT_DRAFT_MCP_CLIENT_ID`.
 
-Нельзя возвращать старый автоматический draft path или повторять ревизию с
-неизвестным исходом до ручной проверки выбранного провайдера.
+Нельзя повторять ревизию с неизвестным исходом до ручной проверки выбранного
+провайдера.

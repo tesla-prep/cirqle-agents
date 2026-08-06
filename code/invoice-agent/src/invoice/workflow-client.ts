@@ -19,7 +19,6 @@ import {
   inputRevisionIdSchema,
   runIdSchema,
   snapshotIdSchema,
-  type ApprovalId,
   type CommandId,
   type InputRevisionId,
   type RunId,
@@ -112,15 +111,17 @@ export class InvoiceTemporalClient {
     });
   }
 
-  async signalApproval(input: {
+  async signalProviderSelection(input: {
     runId: RunId;
     commandId: CommandId;
-    approvalId: ApprovalId;
+    snapshotId: SnapshotId;
+    inputRevisionId: InputRevisionId;
     provider: PaymentDraftProvider;
   }): Promise<void> {
-    await this.signal(input.runId, INVOICE_WORKFLOW_SIGNALS.approval, {
-      commandId: input.commandId,
-      approvalId: input.approvalId,
+    await this.signal(input.runId, INVOICE_WORKFLOW_SIGNALS.provider, {
+      commandId: commandIdSchema.parse(input.commandId),
+      snapshotId: snapshotIdSchema.parse(input.snapshotId),
+      inputRevisionId: inputRevisionIdSchema.parse(input.inputRevisionId),
       provider: paymentDraftProviderSchema.parse(input.provider),
     });
   }
