@@ -1,5 +1,4 @@
 import type {
-  ApprovalId,
   CommandId,
   DeliveryId,
   InputRevisionId,
@@ -12,7 +11,7 @@ export const INVOICE_WORKFLOW_NAME = "invoiceWorkflow";
 export const INVOICE_WORKFLOW_QUERY = "getInvoiceWorkflowStatus";
 export const INVOICE_WORKFLOW_SIGNALS = {
   clarification: "invoiceClarification",
-  approval: "invoiceApproval",
+  provider: "invoiceProviderSelected",
   rejection: "invoiceRejection",
   cancellation: "invoiceCancellation",
 } as const;
@@ -21,7 +20,7 @@ export const INVOICE_WORKFLOW_STATES = [
   "queued",
   "analyzing",
   "awaiting_clarification",
-  "awaiting_approval",
+  "awaiting_provider",
   "creating_draft",
   "completed",
   "not_invoice",
@@ -34,7 +33,7 @@ export type InvoiceWorkflowState = (typeof INVOICE_WORKFLOW_STATES)[number];
 export const INVOICE_WORKFLOW_NEXT_ACTIONS = [
   "wait",
   "clarify",
-  "approve_or_reject",
+  "choose_provider",
   "draft_in_progress",
   "none",
   "operator",
@@ -46,6 +45,7 @@ export interface InvoiceWorkflowInput {
   runId: RunId;
   snapshotId: SnapshotId;
   inputRevisionId: InputRevisionId;
+  draftProvider?: PaymentDraftProvider;
   idleTimeoutMs: number;
 }
 
@@ -55,14 +55,12 @@ export interface InvoiceClarificationSignal {
   inputRevisionId: InputRevisionId;
 }
 
-export interface InvoiceApprovalSignal {
-  commandId: CommandId;
-  approvalId: ApprovalId;
-  provider: PaymentDraftProvider;
-}
-
 export interface InvoiceCommandSignal {
   commandId: CommandId;
+}
+
+export interface InvoiceProviderSignal extends InvoiceClarificationSignal {
+  provider: PaymentDraftProvider;
 }
 
 export interface InvoiceWorkflowStatus {
@@ -91,13 +89,6 @@ export type InvoiceAnalysisActivityResult =
   | {
       status: "not_invoice";
       deliveryId: DeliveryId;
-    };
-
-export type ApprovalValidationActivityResult =
-  | { status: "valid" }
-  | {
-      status: "rejected";
-      deliveryId?: DeliveryId;
     };
 
 export type PaymentDraftActivityResult =
@@ -131,10 +122,6 @@ type InvoiceDeliveryActivityResult =
   | { status: "delivered" }
   | { status: "operator_required" };
 
-interface PrepareInvoiceReviewActivityResult {
-  deliveryId: DeliveryId;
-}
-
 interface FinalizeInvoiceRunActivityResult {
   deliveryId?: DeliveryId;
 }
@@ -144,20 +131,8 @@ export interface InvoiceWorkflowActivities {
   analyzeInvoice(
     input: InvoiceRevisionReference,
   ): Promise<InvoiceAnalysisActivityResult>;
-  prepareInvoiceReview(
-    input: InvoiceRevisionReference,
-  ): Promise<PrepareInvoiceReviewActivityResult>;
-  validateInvoiceApproval(
-    input: InvoiceRevisionReference & {
-      commandId: CommandId;
-      approvalId: ApprovalId;
-      provider: PaymentDraftProvider;
-    },
-  ): Promise<ApprovalValidationActivityResult>;
   createPaymentDraft(
     input: InvoiceRevisionReference & {
-      commandId: CommandId;
-      approvalId: ApprovalId;
       provider: PaymentDraftProvider;
     },
   ): Promise<PaymentDraftActivityResult>;

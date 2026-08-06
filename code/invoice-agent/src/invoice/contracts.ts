@@ -8,7 +8,6 @@ import {
   paymentDraftProviderSchema,
 } from "../payment-draft-domain.js";
 import {
-  approvalIdSchema,
   commandIdSchema,
   deliveryIdSchema,
   inputRevisionIdSchema,
@@ -27,8 +26,18 @@ const revisionReferenceSchema = z
   .strict();
 
 export const createSourceResponseSchema = z.discriminatedUnion("status", [
-  revisionReferenceSchema.extend({ status: z.literal("created") }).strict(),
-  revisionReferenceSchema.extend({ status: z.literal("existing") }).strict(),
+  revisionReferenceSchema
+    .extend({
+      status: z.literal("created"),
+      draftProvider: paymentDraftProviderSchema.optional(),
+    })
+    .strict(),
+  revisionReferenceSchema
+    .extend({
+      status: z.literal("existing"),
+      draftProvider: paymentDraftProviderSchema.optional(),
+    })
+    .strict(),
   z.object({ status: z.literal("busy") }).strict(),
 ]);
 export const openRunResponseSchema = z.discriminatedUnion("status", [
@@ -37,6 +46,7 @@ export const openRunResponseSchema = z.discriminatedUnion("status", [
     .extend({
       status: z.literal("open"),
       state: invoiceWorkflowStateSchema,
+      draftProvider: paymentDraftProviderSchema.optional(),
       matchesSourceUpdate: z.boolean(),
     })
     .strict(),
@@ -45,11 +55,10 @@ export const clarificationResponseSchema = revisionReferenceSchema
   .extend({ commandId: commandIdSchema })
   .strict();
 export const commandResponseSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("approve"),
+  revisionReferenceSchema
+    .extend({
+      kind: z.literal("provider"),
       commandId: commandIdSchema,
-      approvalId: approvalIdSchema,
       provider: paymentDraftProviderSchema,
     })
     .strict(),
@@ -81,28 +90,22 @@ export const analysisActivityResponseSchema = z.discriminatedUnion("status", [
     })
     .strict(),
 ]);
-export const prepareReviewResponseSchema = z
-  .object({ deliveryId: deliveryIdSchema })
-  .strict();
-export const approvalValidationResponseSchema = z.discriminatedUnion(
-  "status",
-  [
-    z.object({ status: z.literal("valid") }).strict(),
-    z
-      .object({
-        status: z.literal("rejected"),
-        deliveryId: deliveryIdSchema.optional(),
-      })
-      .strict(),
-  ],
-);
-export const approvedDraftInputSchema = z
-  .object({
-    invoice: analyzeInvoiceResultSchema.options[0].shape.invoice,
-    provider: paymentDraftProviderSchema,
-    transferReasonCode: z.string().trim().min(1).max(100).optional(),
-  })
-  .strict();
+export const draftInputResponseSchema = z.discriminatedUnion("status", [
+  z
+    .object({
+      status: z.literal("ready"),
+      invoice: analyzeInvoiceResultSchema.options[0].shape.invoice,
+      provider: paymentDraftProviderSchema,
+      transferReasonCode: z.string().trim().min(1).max(100).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal("rejected"),
+      deliveryId: deliveryIdSchema,
+    })
+    .strict(),
+]);
 export const draftCreatedResponseSchema = z
   .object({ deliveryId: deliveryIdSchema })
   .strict();

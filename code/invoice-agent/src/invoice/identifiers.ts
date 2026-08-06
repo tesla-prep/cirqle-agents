@@ -10,7 +10,6 @@ declare const runIdBrand: unique symbol;
 declare const snapshotIdBrand: unique symbol;
 declare const inputRevisionIdBrand: unique symbol;
 declare const commandIdBrand: unique symbol;
-declare const approvalIdBrand: unique symbol;
 declare const deliveryIdBrand: unique symbol;
 
 export type RunId = string & { readonly [runIdBrand]: true };
@@ -19,7 +18,6 @@ export type InputRevisionId = string & {
   readonly [inputRevisionIdBrand]: true;
 };
 export type CommandId = string & { readonly [commandIdBrand]: true };
-export type ApprovalId = string & { readonly [approvalIdBrand]: true };
 export type DeliveryId = string & { readonly [deliveryIdBrand]: true };
 
 export const runIdSchema = opaqueIdentifierSchema.transform(
@@ -33,9 +31,6 @@ export const inputRevisionIdSchema = opaqueIdentifierSchema.transform(
 );
 export const commandIdSchema = opaqueIdentifierSchema.transform(
   (value) => value as CommandId,
-);
-export const approvalIdSchema = opaqueIdentifierSchema.transform(
-  (value) => value as ApprovalId,
 );
 export const deliveryIdSchema = opaqueIdentifierSchema.transform(
   (value) => value as DeliveryId,
