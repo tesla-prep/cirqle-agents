@@ -28,9 +28,9 @@
 
 Все endpoints требуют OAuth 2.0 client credentials.
 
-- `invoice_ingress`: поиск открытого запуска, создание исходного invoiceApi,
+- `invoice_ingress`: поиск открытого запуска, создание исходной версии,
   добавление уточнения и запись пользовательской команды.
-- `invoice_worker`: preflight, чтение snapshot, запись state/результатов,
+- `invoice_worker`: preflight, чтение invoice payload, запись state/результатов,
   проверка approval, запись side-effect receipt, доставка и finalize.
 
 Ingress client не получает scopes `invoice_analysis` или `revolut_draft`.
