@@ -1,10 +1,10 @@
 # Invoice Agent systemd runbook
 
-Runbook описывает целевое развёртывание и порядок проверок. Production workflow
-использует те же unit-файлы и запускается отдельно; чтение runbook или merge PR
-сами по себе не являются ручной командой запуска workflow.
+This runbook describes the target deployment and verification order. The
+production workflow uses the same unit files and is started separately; reading
+this runbook or merging the PR does not start the workflow.
 
-## Файлы
+## Files
 
 ```text
 /opt/cirqle-agents/current/                         release checkout
@@ -15,10 +15,11 @@ Runbook описывает целевое развёртывание и поря
 /run/cirqle-invoice-worker/healthy
 ```
 
-Оба env-файла должны принадлежать runtime user и иметь mode `0600`. Ingress env
-не содержит model, `invoice_analysis` или `revolut_draft` credentials.
+Both environment files must be owned by the runtime user and have mode `0600`.
+The ingress environment must not contain model, `invoice_analysis`, or
+`revolut_draft` credentials.
 
-## Unit ingress
+## Ingress unit
 
 ```ini
 [Unit]
@@ -42,7 +43,7 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-## Unit Worker
+## Worker unit
 
 ```ini
 [Unit]
@@ -68,9 +69,9 @@ PrivateTmp=true
 WantedBy=multi-user.target
 ```
 
-## Установка релиза без включения трафика
+## Install a release without enabling traffic
 
-После подготовки release checkout и env-файлов:
+After preparing the release checkout and environment files:
 
 ```sh
 cd /opt/cirqle-agents/current
@@ -83,12 +84,12 @@ sudo systemctl status --no-pager cirqle-invoice-worker.service
 sudo test -s /run/cirqle-invoice-worker/healthy
 ```
 
-Ingress на этом шаге не запускается. Сначала проверяются Worker preflight,
-отсутствие invoice payload в логах и polling правильной task queue.
+Do not start the ingress at this stage. First verify the Worker preflight, the
+absence of invoice payloads in logs, and polling of the correct task queue.
 
-## Переключение ingress
+## Enable ingress
 
-Только после staging acceptance и завершения старых in-memory сессий:
+Only after staging acceptance and the completion of old in-memory sessions:
 
 ```sh
 sudo systemctl enable cirqle-invoice-agent.service
@@ -103,5 +104,5 @@ sudo systemctl stop cirqle-invoice-agent.service
 sudo systemctl status --no-pager cirqle-invoice-worker.service
 ```
 
-Worker не останавливается, пока есть Workflow в `creating_draft` или ожидается
-разрешение неизвестного side effect. Старый прямой draft path не включается.
+Keep the Worker running while any Workflow is in `creating_draft` or an unknown
+side effect is awaiting resolution. Do not re-enable the old direct draft path.
