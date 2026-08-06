@@ -2,6 +2,7 @@ import { chmod, mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { PDFDocument } from "pdf-lib";
 import { z } from "zod";
 
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
@@ -48,7 +49,10 @@ function mediaMetadata(message: TelegramInboundMessage): {
   declaredByteSize?: number;
   declaredMediaType?: string;
 } {
-  if (message.content.kind === "text") {
+  if (
+    message.content.kind === "text" ||
+    message.content.kind === "photo_album"
+  ) {
     throw new TelegramMediaError("type");
   }
 
@@ -130,7 +134,7 @@ function telegramFileUrl(botToken: string, filePath: string): string {
   return `https://api.telegram.org/file/bot${botToken}/${encodedPath}`;
 }
 
-export async function downloadTelegramInvoiceMedia(options: {
+async function downloadSingleTelegramInvoiceMedia(options: {
   message: TelegramInboundMessage;
   botToken: string;
   maxBytes: number;
@@ -199,6 +203,115 @@ export async function downloadTelegramInvoiceMedia(options: {
     }
     throw new TelegramMediaError("download");
   }
+}
+
+async function downloadTelegramPhotoAlbum(options: {
+  message: TelegramInboundMessage;
+  botToken: string;
+  maxBytes: number;
+  signal?: AbortSignal;
+}): Promise<LocalInvoiceMedia> {
+  if (options.message.content.kind !== "photo_album") {
+    throw new TelegramMediaError("type");
+  }
+  const downloaded: LocalInvoiceMedia[] = [];
+  let sourceByteSize = 0;
+  let albumDirectory: string | undefined;
+
+  try {
+    for (const photo of options.message.content.photos) {
+      const remainingBytes = options.maxBytes - sourceByteSize;
+      if (remainingBytes <= 0) {
+        throw new TelegramMediaError("size");
+      }
+      const photoMessage: TelegramInboundMessage = {
+        source: options.message.source,
+        updateId: options.message.updateId,
+        chatId: options.message.chatId,
+        messageId: options.message.messageId,
+        sentAt: options.message.sentAt,
+        ...(options.message.senderTelegramUserId === undefined
+          ? {}
+          : { senderTelegramUserId: options.message.senderTelegramUserId }),
+        ...(options.message.mediaGroupId
+          ? { mediaGroupId: options.message.mediaGroupId }
+          : {}),
+        content: photo,
+      };
+      const media = await downloadSingleTelegramInvoiceMedia({
+        message: photoMessage,
+        botToken: options.botToken,
+        maxBytes: remainingBytes,
+        ...(options.signal ? { signal: options.signal } : {}),
+      });
+      downloaded.push(media);
+      sourceByteSize += media.byteSize;
+    }
+
+    const pdf = await PDFDocument.create();
+    for (const media of downloaded) {
+      if (media.mediaType !== "image/jpeg") {
+        throw new TelegramMediaError("type");
+      }
+      const image = await pdf.embedJpg(await readLocalInvoiceMedia(media));
+      const page = pdf.addPage([image.width, image.height]);
+      page.drawImage(image, {
+        x: 0,
+        y: 0,
+        width: image.width,
+        height: image.height,
+      });
+    }
+    const pdfBytes = Buffer.from(
+      await pdf.save({ addDefaultPage: false, useObjectStreams: false }),
+    );
+    if (pdfBytes.byteLength > options.maxBytes) {
+      throw new TelegramMediaError("size");
+    }
+
+    albumDirectory = await mkdtemp(join(tmpdir(), MEDIA_DIRECTORY_PREFIX));
+    await chmod(albumDirectory, PRIVATE_DIRECTORY_MODE);
+    const albumPath = join(albumDirectory, "album.pdf");
+    await writeFile(albumPath, pdfBytes, {
+      flag: "wx",
+      mode: PRIVATE_FILE_MODE,
+    });
+    return {
+      directory: albumDirectory,
+      path: albumPath,
+      mediaType: "application/pdf",
+      byteSize: pdfBytes.byteLength,
+    };
+  } catch (error) {
+    if (albumDirectory) {
+      await removeLocalInvoiceMedia(albumDirectory).catch(() => undefined);
+    }
+    if (error instanceof TelegramMediaError) {
+      throw error;
+    }
+    throw new TelegramMediaError("type");
+  } finally {
+    await Promise.all(
+      downloaded.map(async (media) => {
+        await removeLocalInvoiceMedia(media.directory).catch(() => undefined);
+      }),
+    );
+  }
+}
+
+export async function downloadTelegramInvoiceMedia(options: {
+  message: TelegramInboundMessage;
+  botToken: string;
+  maxBytes: number;
+  signal?: AbortSignal;
+}): Promise<LocalInvoiceMedia> {
+  if (options.message.content.kind === "photo_album") {
+    return await downloadTelegramPhotoAlbum({
+      ...options,
+      message: options.message,
+    });
+  }
+  return await downloadSingleTelegramInvoiceMedia(options);
 }
 
 export async function removeLocalInvoiceMedia(directory: string): Promise<void> {
