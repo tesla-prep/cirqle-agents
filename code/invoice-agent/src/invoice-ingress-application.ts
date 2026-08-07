@@ -15,6 +15,7 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
+import { appendAgentRunFooter } from "./invoice/agent-run-footer.js";
 import { InvoiceConversationRuntime } from "./invoice-conversation-runtime.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 import type {
@@ -39,8 +40,8 @@ type InvoiceCommand = "reject" | "status" | "cancel";
 type ParsedInvoiceCommand = { command: InvoiceCommand };
 
 export type InvoiceIngressResult =
-  | { kind: "accepted"; message?: string }
-  | { kind: "chat"; message: string }
+  | { kind: "accepted"; message?: string; workedMs?: number }
+  | { kind: "chat"; message: string; workedMs: number }
   | { kind: "clarification_accepted" }
   | { kind: "provider_accepted"; provider: PaymentDraftProvider }
   | { kind: "command_accepted"; command: "reject" | "cancel" }
@@ -223,13 +224,18 @@ export class InvoiceIngressApplication {
           },
         );
         if (frontDoor.kind === "chat") {
-          return { kind: "chat", message: frontDoor.message };
+          return {
+            kind: "chat",
+            message: frontDoor.message,
+            workedMs: frontDoor.workedMs,
+          };
         }
         if (frontDoor.kind === "started") {
           return frontDoor.outcome === "busy"
             ? { kind: "busy" }
             : {
                 kind: "accepted",
+                workedMs: frontDoor.workedMs,
                 ...(frontDoor.message ? { message: frontDoor.message } : {}),
               };
         }
@@ -419,17 +425,24 @@ const stateLabels: Readonly<Record<InvoiceWorkflowState, string>> = {
   failed: "failed",
 };
 
+// The signature goes on replies the agent actually produced. A deterministic
+// reply such as busy or access denied never ran the model, so signing it would
+// report work that did not happen.
 export function invoiceIngressResultToTelegramReply(
   result: InvoiceIngressResult,
+  modelName: string,
 ): string | undefined {
   switch (result.kind) {
-    case "accepted":
-      return (
+    case "accepted": {
+      const text =
         result.message ??
-        "Invoice accepted. The result will arrive in a separate message."
-      );
+        "Invoice accepted. The result will arrive in a separate message.";
+      return result.workedMs === undefined
+        ? text
+        : appendAgentRunFooter(text, modelName, result.workedMs);
+    }
     case "chat":
-      return result.message;
+      return appendAgentRunFooter(result.message, modelName, result.workedMs);
     case "clarification_accepted":
       return "Clarification accepted.";
     case "provider_accepted":

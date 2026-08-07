@@ -50,7 +50,10 @@ async function run(): Promise<void> {
     token: configuration.telegramBotToken,
     onInboundMessage: async (message) => {
       logger.info("telegram_message_received", { kind: message.content.kind });
-      return invoiceIngressResultToTelegramReply(await application.handle(message));
+      return invoiceIngressResultToTelegramReply(
+        await application.handle(message),
+        configuration.gbrainModelName,
+      );
     },
   });
 
