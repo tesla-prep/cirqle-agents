@@ -15,9 +15,10 @@ import {
   type OpenRunResponse,
 } from "./contracts.js";
 import { InvoiceHttpClient } from "./http-client.js";
-import type {
-  InvoiceActorIdentity,
-  InvoiceSourceIdentity,
+import {
+  invoiceCommandActor,
+  type InvoiceActorIdentity,
+  type InvoiceSourceIdentity,
 } from "./source-identity.js";
 
 export interface InvoiceAttachment {
@@ -105,7 +106,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
     return await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(options.runId)}/clarifications`,
       "POST",
-      { ...options.identity, text: options.text },
+      { ...invoiceCommandActor(options.identity), text: options.text },
       clarificationResponseSchema,
     );
   }
@@ -129,7 +130,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
       `v1/invoice/${encodeURIComponent(options.runId)}/commands`,
       "POST",
       {
-        ...options.identity,
+        ...invoiceCommandActor(options.identity),
         kind: options.kind,
         ...(options.provider ? { provider: options.provider } : {}),
       },

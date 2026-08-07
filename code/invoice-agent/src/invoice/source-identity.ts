@@ -21,3 +21,22 @@ export interface InvoiceActorIdentity {
 export interface InvoiceSourceIdentity extends InvoiceActorIdentity {
   sentAt: number;
 }
+
+/**
+ * The clarification and command endpoints predate the `channel` field and take
+ * the Telegram identity flat, so `channel` belongs on a source body and not on
+ * these. Sending it would be rejected by their closed schemas.
+ */
+export function invoiceCommandActor(identity: InvoiceActorIdentity): {
+  updateId: number;
+  messageId: number;
+  chatId: number;
+  actorId: number;
+} {
+  return {
+    updateId: identity.updateId,
+    messageId: identity.messageId,
+    chatId: identity.chatId,
+    actorId: identity.actorId,
+  };
+}
