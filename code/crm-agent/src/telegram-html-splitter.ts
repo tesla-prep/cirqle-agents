@@ -1,6 +1,6 @@
 const TELEGRAM_TEXT_LIMIT = 4_096;
 const TELEGRAM_HTML_TAG =
-  /^(?:<(b|i|code|pre|a|p|h[1-6]|ul|ol|li)(?:\s[^>]*)?>|<\/(b|i|code|pre|a|p|h[1-6]|ul|ol|li)>|<(br)\s*\/?>)$/;
+  /^(?:<(b|i|code|pre|a|p|h[1-6]|ul|ol|li|footer)(?:\s[^>]*)?>|<\/(b|i|code|pre|a|p|h[1-6]|ul|ol|li|footer)>|<(br)\s*\/?>)$/;
 const TELEGRAM_HTML_ENTITY = /^&(amp|lt|gt|quot);/;
 
 interface HtmlToken {

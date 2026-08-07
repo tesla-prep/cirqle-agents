@@ -9,7 +9,10 @@ import {
 import type { CrmApplication, TelegramResult } from "./application.js";
 import type { CrmResult } from "./contracts.js";
 import { CrmRunEvidenceError } from "./runtime.js";
-import { renderTelegramRichHtml } from "./telegram-html.js";
+import {
+  renderTelegramAgentRunFooter,
+  renderTelegramRichHtml,
+} from "./telegram-html.js";
 import { splitTelegramRichHtml } from "./telegram-html-splitter.js";
 import { normalizeTelegramText } from "./telegram-text.js";
 import { TelegramThinkingDraft } from "./telegram-thinking.js";
@@ -28,14 +31,6 @@ function formatWorkedTime(workedMs: number): string {
   return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
 }
 
-function appendAgentRunFooter(
-  text: string,
-  modelName: string,
-  workedMs: number,
-): string {
-  return `${text}\n\n${modelName} · ${formatWorkedTime(workedMs)}`;
-}
-
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
   if (!result.task) return "";
   return result.task.status === "created"
@@ -43,18 +38,38 @@ function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }
     : ` Task updated: ${result.task.taskId}.`;
 }
 
-function renderResult(result: TelegramResult, modelName: string): string {
-  if (result.kind === "unauthorized") return "You do not have access to the CRM Update Agent.";
-  if (result.kind === "invalid_text") return "Send a non-empty text request shorter than the configured limit.";
-  if (result.kind === "busy") return "The agent is busy. Try again in a few seconds.";
+interface RenderedTelegramResult {
+  message: string;
+  workedTime?: string;
+}
+
+function renderResult(result: TelegramResult): RenderedTelegramResult {
+  if (result.kind === "unauthorized") {
+    return { message: "You do not have access to the CRM Update Agent." };
+  }
+  if (result.kind === "invalid_text") {
+    return {
+      message: "Send a non-empty text request shorter than the configured limit.",
+    };
+  }
+  if (result.kind === "busy") {
+    return { message: "The agent is busy. Try again in a few seconds." };
+  }
   if (result.kind === "conversation") {
-    return appendAgentRunFooter(result.message, modelName, result.workedMs);
+    return {
+      message: result.message,
+      workedTime: formatWorkedTime(result.workedMs),
+    };
   }
   if (result.result.status === "review_required") {
-    return `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`;
+    return {
+      message: `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`,
+    };
   }
   const action = result.result.status === "created" ? "created" : "updated";
-  return `CRM record ${action}: ${result.result.recordId}.${taskSuffix(result.result)}`;
+  return {
+    message: `CRM record ${action}: ${result.result.recordId}.${taskSuffix(result.result)}`,
+  };
 }
 
 export function createCrmTelegramBot(
@@ -63,6 +78,8 @@ export function createCrmTelegramBot(
   modelName: string,
 ): Bot {
   const bot = new Bot(token);
+  const displayedModelName =
+    modelName.charAt(0).toUpperCase() + modelName.slice(1);
   bot.command("start", async context => {
     await context.reply(
       application.isTelegramUserAuthorized(context.from?.id)
@@ -81,7 +98,7 @@ export function createCrmTelegramBot(
       return;
     }
     const thinkingDraft = new TelegramThinkingDraft(
-      modelName,
+      displayedModelName,
       async richMessage =>
         await context.replyWithRichMessageDraft(richMessage, {
           draft_id: message.messageId,
@@ -89,16 +106,20 @@ export function createCrmTelegramBot(
     );
     try {
       await thinkingDraft.start();
-      const replies = splitTelegramRichHtml(
-        renderTelegramRichHtml(
-          renderResult(
-            await application.handleTelegramText(
-              message,
-              progress => thinkingDraft.update(progress),
-            ),
-            modelName,
-          ),
+      const renderedResult = renderResult(
+        await application.handleTelegramText(
+          message,
+          progress => thinkingDraft.update(progress),
         ),
+      );
+      const footer = renderedResult.workedTime
+        ? renderTelegramAgentRunFooter(
+            displayedModelName,
+            renderedResult.workedTime,
+          )
+        : "";
+      const replies = splitTelegramRichHtml(
+        renderTelegramRichHtml(renderedResult.message) + footer,
       );
       await thinkingDraft.stop();
       for (const reply of replies) {

@@ -310,3 +310,10 @@ export function renderTelegramRichHtml(markdown: string): string {
 
   return renderedBlocks.join("");
 }
+
+export function renderTelegramAgentRunFooter(
+  modelName: string,
+  workedTime: string,
+): string {
+  return `<footer>⏱ <code>${escapeHtmlText(modelName)}</code> · ${escapeHtmlText(workedTime)}</footer>`;
+}
