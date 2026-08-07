@@ -26,7 +26,6 @@ function renderResult(result: TelegramResult): string {
   if (result.kind === "unauthorized") return "You do not have access to the CRM Update Agent.";
   if (result.kind === "invalid_text") return "Send a non-empty text request shorter than the configured limit.";
   if (result.kind === "busy") return "The agent is busy. Try again in a few seconds.";
-  if (result.kind === "clarification") return result.question;
   if (result.kind === "conversation") return result.message;
   if (result.result.status === "review_required") {
     return `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`;

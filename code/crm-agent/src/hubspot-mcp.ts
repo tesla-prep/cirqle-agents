@@ -55,10 +55,11 @@ export function requireBoundHubSpotToolArguments(
         : rawArguments;
     const outcome = conversationOutcomeSchema.parse(parsedArguments);
     if (
+      state.source !== "approved_agent" ||
+      state.expectedOutcome === undefined ||
       outcome.outcomeId !== state.expectedOutcomeId ||
       outcome.producer !== state.expectedProducer ||
-      (state.expectedOutcome !== undefined &&
-        !isDeepStrictEqual(outcome, state.expectedOutcome))
+      !isDeepStrictEqual(outcome, state.expectedOutcome)
     ) {
       throw new HubSpotMcpError("binding");
     }

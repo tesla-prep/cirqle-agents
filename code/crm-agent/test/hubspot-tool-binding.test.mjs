@@ -67,22 +67,23 @@ test("rejects a different producer or outcome id", () => {
   );
 });
 
-test("allows Telegram to supply CRM fields while preserving run identity", () => {
+test("rejects the custom outcome tool outside the approved-agent path", () => {
   const telegramOutcome = {
     ...outcome,
     producer: "telegram-user-7",
     properties: { notes: "Call next Tuesday" },
   };
 
-  assert.deepEqual(
-    requireBoundHubSpotToolArguments(
-      {
-        source: "telegram",
-        expectedOutcomeId: outcome.outcomeId,
-        expectedProducer: telegramOutcome.producer,
-      },
-      telegramOutcome,
-    ),
-    telegramOutcome,
+  assert.throws(
+    () =>
+      requireBoundHubSpotToolArguments(
+        {
+          source: "telegram",
+          expectedOutcomeId: outcome.outcomeId,
+          expectedProducer: telegramOutcome.producer,
+        },
+        telegramOutcome,
+      ),
+    /binding/,
   );
 });

@@ -10,6 +10,7 @@
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
     "config:check": "node dist/config-check.js",
+    "hubspot:authorize": "npm run build && node dist/hubspot-authorize.js",
     "lint": "eslint src",
     "test": "npm run build && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",

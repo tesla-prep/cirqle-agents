@@ -22,7 +22,6 @@ export type AgentOutcomeResult =
 
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "clarification"; question: string }
   | { kind: "conversation"; message: string }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
@@ -34,7 +33,8 @@ export class CrmApplication {
 
   constructor(
     private readonly configuration: CrmAgentConfiguration,
-    private readonly agent: Agent<CrmRunState>,
+    private readonly approvedOutcomeAgent: Agent<CrmRunState>,
+    private readonly telegramAgent: Agent<CrmRunState>,
     private readonly runtime: CrmAgentRuntime,
   ) {
     this.admission = new BoundedRunAdmission(
@@ -58,7 +58,7 @@ export class CrmApplication {
       `agent:${clientId}:${outcome.outcomeId}`,
       async () =>
         await this.runtime.run(
-          this.agent,
+          this.approvedOutcomeAgent,
           JSON.stringify({ source: "approved_agent", outcome: boundOutcome }),
           {
             source: "approved_agent",
@@ -108,7 +108,7 @@ export class CrmApplication {
       async () => {
         const producer = `telegram-user-${senderUserId}`;
         return await this.runtime.run(
-          this.agent,
+          this.telegramAgent,
           JSON.stringify({
             source: "telegram",
             outcomeId: state.outcomeId,
@@ -129,10 +129,7 @@ export class CrmApplication {
       this.telegramState.delete(input.chatId);
       return admitted.value;
     }
-    const assistantText =
-      admitted.value.kind === "clarification"
-        ? admitted.value.question
-        : admitted.value.message;
+    const assistantText = admitted.value.message;
     this.telegramState.set(input.chatId, {
       outcomeId: state.outcomeId,
       expiresAt: Date.now() + this.configuration.limits.clarificationTtlMs,

@@ -22,6 +22,7 @@
       "entry": [
         "src/main.ts",
         "src/config-check.ts",
+        "src/hubspot-authorize.ts",
         "test/*.test.mjs"
       ],
       "project": [
