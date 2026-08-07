@@ -16,6 +16,15 @@
       "project": [
         "src/**/*.ts"
       ]
+    },
+    "code/crm-agent": {
+      "entry": [
+        "src/main.ts",
+        "src/config-check.ts"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
     }
   }
 }

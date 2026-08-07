@@ -1,0 +1,165 @@
+import { z } from "zod";
+
+const positiveInteger = z.coerce.number().int().positive();
+const serviceUrl = z.url().refine((value) => {
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" ||
+    (url.protocol === "http:" &&
+      ["localhost", "127.0.0.1"].includes(url.hostname))
+  );
+});
+const publicMcpUrl = serviceUrl.refine((value) => {
+  const url = new URL(value);
+  return url.pathname === "/mcp" && url.search === "" && url.hash === "";
+});
+const telegramUserId = z.coerce.number().int().positive();
+
+const environmentSchema = z.object({
+  CRM_AGENT_MODEL_BASE_URL: serviceUrl,
+  CRM_AGENT_MODEL_NAME: z.string().trim().min(1).default("codex"),
+  CRM_AGENT_MODEL_AUTH_TOKEN_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("CRM_AGENT_MODEL_AUTH_TOKEN"),
+  CRM_AGENT_HUBSPOT_MCP_URL: publicMcpUrl,
+  CRM_AGENT_HUBSPOT_MCP_CLIENT_ID: z.string().trim().min(1).max(200),
+  CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET"),
+  CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("CRM_AGENT_TELEGRAM_BOT_TOKEN"),
+  CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
+  CRM_AGENT_PUBLIC_MCP_URL: publicMcpUrl,
+  CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
+  CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
+  CRM_AGENT_APPROVED_CLIENTS: z.string().trim().min(1),
+  CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
+  CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
+  CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
+  CRM_AGENT_MAX_CONCURRENT_RUNS: positiveInteger.max(100).default(2),
+  CRM_AGENT_CLARIFICATION_TTL_MS: positiveInteger.default(30 * 60 * 1_000),
+  CRM_AGENT_MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+});
+
+export type ApprovedClient = { clientId: string; clientSecret: string };
+
+export type CrmAgentConfiguration = {
+  modelBaseUrl: string;
+  modelName: string;
+  modelAuthToken: string;
+  hubSpotMcpUrl: string;
+  hubSpotMcpClientId: string;
+  hubSpotMcpClientSecret: string;
+  telegramBotToken: string;
+  allowedTelegramUserIds: ReadonlySet<number>;
+  publicMcpUrl: URL;
+  host: string;
+  port: number;
+  approvedClients: readonly ApprovedClient[];
+  limits: {
+    maxModelTurns: number;
+    mcpTimeoutMs: number;
+    runTimeoutMs: number;
+    maxConcurrentRuns: number;
+    clarificationTtlMs: number;
+    maxTextCharacters: number;
+  };
+};
+
+export class CrmAgentConfigurationError extends Error {
+  constructor() {
+    super("CRM Agent deployment configuration is invalid.");
+    this.name = "CrmAgentConfigurationError";
+  }
+}
+
+function readSecret(environment: NodeJS.ProcessEnv, reference: string): string {
+  const value = environment[reference]?.trim();
+  if (!value) throw new CrmAgentConfigurationError();
+  return value;
+}
+
+function parseTelegramAllowlist(value: string): ReadonlySet<number> {
+  const values = value.split(",").map(item => telegramUserId.parse(item.trim()));
+  const allowlist = new Set(values);
+  if (allowlist.size === 0) throw new CrmAgentConfigurationError();
+  return allowlist;
+}
+
+function parseApprovedClients(
+  value: string,
+  environment: NodeJS.ProcessEnv,
+): readonly ApprovedClient[] {
+  const clients = value.split(",").map(item => {
+    const [clientId, secretEnvironmentName, ...rest] = item.split(":");
+    if (
+      rest.length > 0 ||
+      !clientId?.trim() ||
+      !secretEnvironmentName?.trim()
+    ) {
+      throw new CrmAgentConfigurationError();
+    }
+    return {
+      clientId: clientId.trim(),
+      clientSecret: readSecret(environment, secretEnvironmentName.trim()),
+    };
+  });
+  if (new Set(clients.map(client => client.clientId)).size !== clients.length) {
+    throw new CrmAgentConfigurationError();
+  }
+  return clients;
+}
+
+export function readCrmAgentConfiguration(
+  environment: NodeJS.ProcessEnv = process.env,
+): CrmAgentConfiguration {
+  try {
+    const parsed = environmentSchema.parse(environment);
+    return {
+      modelBaseUrl: parsed.CRM_AGENT_MODEL_BASE_URL,
+      modelName: parsed.CRM_AGENT_MODEL_NAME,
+      modelAuthToken: readSecret(
+        environment,
+        parsed.CRM_AGENT_MODEL_AUTH_TOKEN_ENV,
+      ),
+      hubSpotMcpUrl: parsed.CRM_AGENT_HUBSPOT_MCP_URL,
+      hubSpotMcpClientId: parsed.CRM_AGENT_HUBSPOT_MCP_CLIENT_ID,
+      hubSpotMcpClientSecret: readSecret(
+        environment,
+        parsed.CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV,
+      ),
+      telegramBotToken: readSecret(
+        environment,
+        parsed.CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV,
+      ),
+      allowedTelegramUserIds: parseTelegramAllowlist(
+        parsed.CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS,
+      ),
+      publicMcpUrl: new URL(parsed.CRM_AGENT_PUBLIC_MCP_URL),
+      host: parsed.CRM_AGENT_HOST,
+      port: parsed.CRM_AGENT_PORT,
+      approvedClients: parseApprovedClients(
+        parsed.CRM_AGENT_APPROVED_CLIENTS,
+        environment,
+      ),
+      limits: {
+        maxModelTurns: parsed.CRM_AGENT_MAX_MODEL_TURNS,
+        mcpTimeoutMs: parsed.CRM_AGENT_MCP_TIMEOUT_MS,
+        runTimeoutMs: parsed.CRM_AGENT_RUN_TIMEOUT_MS,
+        maxConcurrentRuns: parsed.CRM_AGENT_MAX_CONCURRENT_RUNS,
+        clarificationTtlMs: parsed.CRM_AGENT_CLARIFICATION_TTL_MS,
+        maxTextCharacters: parsed.CRM_AGENT_MAX_TEXT_CHARACTERS,
+      },
+    };
+  } catch (error) {
+    if (error instanceof CrmAgentConfigurationError) throw error;
+    throw new CrmAgentConfigurationError();
+  }
+}
