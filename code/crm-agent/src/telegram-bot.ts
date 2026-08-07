@@ -8,7 +8,9 @@ import {
 
 import type { CrmApplication, TelegramResult } from "./application.js";
 import type { CrmResult } from "./contracts.js";
+import { CrmRunEvidenceError } from "./runtime.js";
 import { renderTelegramHtml } from "./telegram-html.js";
+import { splitTelegramHtml } from "./telegram-html-splitter.js";
 import { normalizeTelegramText } from "./telegram-text.js";
 
 const TECHNICAL_ERROR =
@@ -74,15 +76,19 @@ export function createCrmTelegramBot(
       return;
     }
     try {
-      await context.reply(
+      const replies = splitTelegramHtml(
         renderTelegramHtml(
           renderResult(await application.handleTelegramText(message), modelName),
         ),
-        { parse_mode: "HTML" },
       );
+      for (const reply of replies) {
+        await context.reply(reply, { parse_mode: "HTML" });
+      }
     } catch (error) {
       console.error("crm_telegram_message_failed", {
         errorName: error instanceof Error ? error.name : "UnknownError",
+        errorCode:
+          error instanceof CrmRunEvidenceError ? error.code : undefined,
       });
       await context.reply(TECHNICAL_ERROR);
     }

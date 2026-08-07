@@ -33,7 +33,7 @@ export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "conversation"; message: string; workedMs: number };
 
-class CrmRunEvidenceError extends Error {
+export class CrmRunEvidenceError extends Error {
   constructor(
     readonly code:
       | "tool_arguments_mismatch"
