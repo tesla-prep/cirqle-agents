@@ -29,7 +29,7 @@ const loopbackOAuthRedirectUrl = z.url().refine((value) => {
   const url = new URL(value);
   return (
     url.protocol === "http:" &&
-    ["localhost", "127.0.0.1"].includes(url.hostname) &&
+    url.hostname === "localhost" &&
     url.port !== "" &&
     url.pathname === "/oauth/callback" &&
     url.search === "" &&

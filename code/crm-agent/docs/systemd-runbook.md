@@ -15,7 +15,7 @@ The environment file must be owned by the runtime user with mode `0600`. It cont
 
 ## Official HubSpot authorization
 
-1. Create a HubSpot MCP Auth App with redirect URL `http://127.0.0.1:8765/oauth/callback`. Assign the scopes requested by HubSpot and install it for a dedicated HubSpot user whose native permissions match the intended CRM access.
+1. In HubSpot, open **Development → MCP Auth Apps**, create `CIRQLE CRM Agent`, and set redirect URL `http://localhost:8765/oauth/callback`. MCP Auth Apps do not define scopes manually: install it as a dedicated HubSpot user and grant the permissions presented by HubSpot; that user's native permissions determine the accessible CRM data.
 2. Set the `CRM_AGENT_HUBSPOT_REMOTE_*` variables from `.env.example` on a trusted workstation. Set `CRM_AGENT_HUBSPOT_REMOTE_TOKEN_FILE` to an absolute path outside the repository.
 3. Run `npm run hubspot:authorize --workspace @cirqle/crm-agent`, open the printed HubSpot URL, and approve the app. The command writes the token response with mode `0600` and never prints it.
 4. Transfer that file to `/opt/cirqle-agents/shared/crm-agent/hubspot-oauth-tokens.json`, set owner `andrey:andrey`, and retain mode `0600`. Never place it in Git or a release archive.

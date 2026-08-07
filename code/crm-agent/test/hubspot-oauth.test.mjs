@@ -14,7 +14,7 @@ test("persists and reloads the latest HubSpot OAuth tokens privately", async t =
     mcpUrl: "https://mcp.hubspot.com",
     clientId: "client-id",
     clientSecret: "client-secret",
-    redirectUrl: "http://127.0.0.1:8765/oauth/callback",
+    redirectUrl: "http://localhost:8765/oauth/callback",
     tokenFile,
   };
   const initialTokens = {
