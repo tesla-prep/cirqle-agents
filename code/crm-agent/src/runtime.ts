@@ -6,21 +6,39 @@ import {
 } from "@openai/agents";
 
 import type { CrmAgentConfiguration } from "./config.js";
-import type { CrmResult } from "./contracts.js";
+import type { ConversationOutcome, CrmResult } from "./contracts.js";
 import {
   MODEL_HUBSPOT_OUTCOME_TOOL_NAME,
   parseHubSpotToolOutput,
+  requireBoundHubSpotToolArguments,
 } from "./hubspot-mcp.js";
 
 type RunSource = "approved_agent" | "telegram";
-type RunState = { source: RunSource; result?: CrmResult };
+export type CrmRunState = {
+  source: RunSource;
+  expectedOutcomeId: string;
+  expectedProducer: string;
+  expectedOutcome?: ConversationOutcome;
+  result?: CrmResult;
+  evidenceError?: "tool_arguments_mismatch";
+};
+
+type CrmRunOptions = Pick<
+  CrmRunState,
+  "source" | "expectedOutcomeId" | "expectedProducer" | "expectedOutcome"
+>;
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "clarification"; question: string };
 
 class CrmRunEvidenceError extends Error {
-  constructor(readonly code: "tool_missing" | "invalid_clarification") {
+  constructor(
+    readonly code:
+      | "tool_arguments_mismatch"
+      | "tool_missing"
+      | "invalid_clarification",
+  ) {
     super(`CRM run evidence gate rejected the run: ${code}.`);
     this.name = "CrmRunEvidenceError";
   }
@@ -68,8 +86,20 @@ export class CrmAgentRuntime {
     });
     this.runner.on(
       "agent_tool_end",
-      (context: RunContext<RunState>, _agent, tool, output) => {
+      (context: RunContext<CrmRunState>, _agent, tool, output, details) => {
         if (isHubSpotTool(tool.name)) {
+          try {
+            if (details.toolCall.type !== "function_call") {
+              throw new CrmRunEvidenceError("tool_arguments_mismatch");
+            }
+            requireBoundHubSpotToolArguments(
+              context.context,
+              details.toolCall.arguments,
+            );
+          } catch {
+            context.context.evidenceError = "tool_arguments_mismatch";
+            return;
+          }
           context.context.result = parseHubSpotToolOutput(output);
         }
       },
@@ -79,16 +109,17 @@ export class CrmAgentRuntime {
   async run(
     agent: Agent<unknown>,
     input: string,
-    source: RunSource,
+    options: CrmRunOptions,
   ): Promise<CrmRunResult> {
-    const state: RunState = { source };
+    const state: CrmRunState = { ...options };
     const run = await this.runner.run(agent, input, {
       context: state,
       maxTurns: this.maxTurns,
       signal: AbortSignal.timeout(this.runTimeoutMs),
     });
+    if (state.evidenceError) throw new CrmRunEvidenceError(state.evidenceError);
     if (state.result) return { kind: "terminal", result: state.result };
-    if (source === "telegram") {
+    if (options.source === "telegram") {
       const question = clarification(run.finalOutput);
       if (question) return { kind: "clarification", question };
       throw new CrmRunEvidenceError("invalid_clarification");

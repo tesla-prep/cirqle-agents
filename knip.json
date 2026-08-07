@@ -20,7 +20,8 @@
     "code/crm-agent": {
       "entry": [
         "src/main.ts",
-        "src/config-check.ts"
+        "src/config-check.ts",
+        "test/*.test.mjs"
       ],
       "project": [
         "src/**/*.ts"

@@ -48,7 +48,12 @@ export class CrmApplication {
         await this.runtime.run(
           this.agent,
           JSON.stringify({ source: "approved_agent", outcome: boundOutcome }),
-          "approved_agent",
+          {
+            source: "approved_agent",
+            expectedOutcomeId: boundOutcome.outcomeId,
+            expectedProducer: boundOutcome.producer,
+            expectedOutcome: boundOutcome,
+          },
         ),
     );
     if (!admitted.accepted) return { kind: "busy" };
@@ -91,18 +96,24 @@ export class CrmApplication {
 
     const admitted = await this.admission.run(
       `telegram:${input.chatId}`,
-      async () =>
-        await this.runtime.run(
+      async () => {
+        const producer = `telegram-user-${senderUserId}`;
+        return await this.runtime.run(
           this.agent,
           JSON.stringify({
             source: "telegram",
             outcomeId: state.outcomeId,
-            producer: `telegram-user-${senderUserId}`,
+            producer,
             conversation: state.turns,
             currentMessage: text,
           }),
-          "telegram",
-        ),
+          {
+            source: "telegram",
+            expectedOutcomeId: state.outcomeId,
+            expectedProducer: producer,
+          },
+        );
+      },
     );
     if (!admitted.accepted) return { kind: "busy" };
     if (admitted.value.kind === "terminal") {

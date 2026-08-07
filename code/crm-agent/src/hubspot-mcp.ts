@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from "node:util";
+
 import {
   connectMcpServers,
   MCPServerStreamableHttp,
@@ -10,9 +12,11 @@ import type { CrmAgentConfiguration } from "./config.js";
 import {
   conversationOutcomeSchema,
   crmResultSchema,
+  type ConversationOutcome,
   type CrmResult,
 } from "./contracts.js";
 import { createClientCredentialsProvider } from "./oauth-client-credentials.js";
+import type { CrmRunState } from "./runtime.js";
 
 const HUBSPOT_OUTCOME_TOOL_NAME =
   "record_hubspot_conversation_outcome";
@@ -24,9 +28,36 @@ type ToolDefinition = Awaited<
 >[number];
 
 class HubSpotMcpError extends Error {
-  constructor(readonly code: "connect" | "contract" | "invalid_output") {
+  constructor(
+    readonly code: "binding" | "connect" | "contract" | "invalid_output",
+  ) {
     super(`HubSpot MCP integration failed: ${code}.`);
     this.name = "HubSpotMcpError";
+  }
+}
+
+export function requireBoundHubSpotToolArguments(
+  state: CrmRunState,
+  rawArguments: unknown,
+): ConversationOutcome {
+  try {
+    const parsedArguments =
+      typeof rawArguments === "string"
+        ? (JSON.parse(rawArguments) as unknown)
+        : rawArguments;
+    const outcome = conversationOutcomeSchema.parse(parsedArguments);
+    if (
+      outcome.outcomeId !== state.expectedOutcomeId ||
+      outcome.producer !== state.expectedProducer ||
+      (state.expectedOutcome !== undefined &&
+        !isDeepStrictEqual(outcome, state.expectedOutcome))
+    ) {
+      throw new HubSpotMcpError("binding");
+    }
+    return outcome;
+  } catch (error) {
+    if (error instanceof HubSpotMcpError) throw error;
+    throw new HubSpotMcpError("binding");
   }
 }
 
@@ -99,6 +130,16 @@ export class HubSpotMcpConnection {
         scope: "hubspot.crm.update",
       }),
       toolFilter: { allowedToolNames: [HUBSPOT_OUTCOME_TOOL_NAME] },
+      toolMetaResolver: ({ runContext, toolName, arguments: toolArguments }) => {
+        if (toolName !== HUBSPOT_OUTCOME_TOOL_NAME) {
+          throw new HubSpotMcpError("binding");
+        }
+        requireBoundHubSpotToolArguments(
+          runContext.context as CrmRunState,
+          toolArguments,
+        );
+        return undefined;
+      },
       useStructuredContent: false,
       errorFunction: null,
     });
