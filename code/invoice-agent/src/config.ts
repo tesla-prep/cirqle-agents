@@ -41,6 +41,15 @@ const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
     .trim()
     .min(1)
     .default("GBRAIN_INGRESS_CLIENT_SECRET"),
+  GBRAIN_MODEL_BASE_URL: serviceUrl,
+  GBRAIN_MODEL_NAME: z.string().trim().min(1).default("codex"),
+  GBRAIN_MODEL_AUTH_TOKEN_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("GBRAIN_MODEL_AUTH_TOKEN"),
+  CONVERSATION_MAX_TURNS: positiveInteger.max(8).default(2),
+  CONVERSATION_TIMEOUT_MS: positiveInteger.max(60_000).default(20_000),
   MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
   MAX_MEDIA_BYTES: positiveInteger
     .max(MAX_INVOICE_MEDIA_BYTES)
@@ -140,10 +149,15 @@ export interface InvoiceIngressConfiguration {
   allowedTelegramUserIds: ReadonlySet<number>;
   temporal: TemporalConfiguration;
   invoiceApi: InvoiceApiConfiguration;
+  gbrainModelBaseUrl: string;
+  gbrainModelName: string;
+  gbrainModelAuthToken: string;
   limits: {
     maxTextCharacters: number;
     maxMediaBytes: number;
     workflowIdleTimeoutMs: number;
+    conversationMaxTurns: number;
+    conversationTimeoutMs: number;
   };
 }
 
@@ -290,10 +304,18 @@ export function readInvoiceIngressConfiguration(
         scope: "invoice",
         timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
       },
+      gbrainModelBaseUrl: parsed.GBRAIN_MODEL_BASE_URL,
+      gbrainModelName: parsed.GBRAIN_MODEL_NAME,
+      gbrainModelAuthToken: readSecretReference(
+        environment,
+        parsed.GBRAIN_MODEL_AUTH_TOKEN_ENV,
+      ),
       limits: {
         maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
         maxMediaBytes: parsed.MAX_MEDIA_BYTES,
         workflowIdleTimeoutMs: parsed.INVOICE_IDLE_TIMEOUT_MS,
+        conversationMaxTurns: parsed.CONVERSATION_MAX_TURNS,
+        conversationTimeoutMs: parsed.CONVERSATION_TIMEOUT_MS,
       },
     };
   } catch (error) {
