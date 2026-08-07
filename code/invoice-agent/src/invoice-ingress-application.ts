@@ -15,6 +15,8 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
+import { appendAgentRunFooter } from "./invoice/agent-run-footer.js";
+import { InvoiceConversationRuntime } from "./invoice-conversation-runtime.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 import type {
   InvoiceWorkflowState,
@@ -38,7 +40,8 @@ type InvoiceCommand = "reject" | "status" | "cancel";
 type ParsedInvoiceCommand = { command: InvoiceCommand };
 
 export type InvoiceIngressResult =
-  | { kind: "accepted" }
+  | { kind: "accepted"; message?: string; workedMs?: number }
+  | { kind: "chat"; message: string; workedMs: number }
   | { kind: "clarification_accepted" }
   | { kind: "provider_accepted"; provider: PaymentDraftProvider }
   | { kind: "command_accepted"; command: "reject" | "cancel" }
@@ -151,15 +154,18 @@ export class InvoiceIngressApplication {
   private readonly configuration: InvoiceIngressConfiguration;
   private readonly invoiceApi: InvoiceIngressClient;
   private readonly temporal: InvoiceTemporalClient;
+  private readonly conversation: InvoiceConversationRuntime;
 
   constructor(
     configuration: InvoiceIngressConfiguration,
     invoiceApi: InvoiceIngressClient,
     temporal: InvoiceTemporalClient,
+    conversation: InvoiceConversationRuntime,
   ) {
     this.configuration = configuration;
     this.invoiceApi = invoiceApi;
     this.temporal = temporal;
+    this.conversation = conversation;
   }
 
   async handle(message: TelegramInboundMessage): Promise<InvoiceIngressResult> {
@@ -201,6 +207,38 @@ export class InvoiceIngressApplication {
           return await this.handleProviderSelection(message, openRun, actorId);
         }
         return await this.handleOpenRunMessage(message, openRun, actorId);
+      }
+
+      // Only a message with no run behind it can be small talk. Inside an open
+      // run every message is an answer the workflow is already waiting for, and
+      // an attachment is always invoice work, so neither reaches the model.
+      if (message.content.kind === "text") {
+        const frontDoor = await this.conversation.handle(
+          boundedInvoiceText(
+            message.content.text,
+            this.configuration.limits.maxTextCharacters,
+          ),
+          async () => {
+            const started = await this.startRun(message, actorId);
+            return started.kind === "busy" ? "busy" : "started";
+          },
+        );
+        if (frontDoor.kind === "chat") {
+          return {
+            kind: "chat",
+            message: frontDoor.message,
+            workedMs: frontDoor.workedMs,
+          };
+        }
+        if (frontDoor.kind === "started") {
+          return frontDoor.outcome === "busy"
+            ? { kind: "busy" }
+            : {
+                kind: "accepted",
+                workedMs: frontDoor.workedMs,
+                ...(frontDoor.message ? { message: frontDoor.message } : {}),
+              };
+        }
       }
 
       return await this.startRun(message, actorId);
@@ -375,55 +413,67 @@ export class InvoiceIngressApplication {
 }
 
 const stateLabels: Readonly<Record<InvoiceWorkflowState, string>> = {
-  queued: "в очереди",
-  analyzing: "анализируется",
-  awaiting_clarification: "ожидает уточнения",
-  awaiting_provider: "ожидает выбора банка",
-  creating_draft: "создаётся черновик",
-  completed: "завершён",
-  not_invoice: "не является инвойсом",
-  cancelled: "отменён",
-  operator_required: "нужна проверка оператора",
-  failed: "завершён с ошибкой",
+  queued: "queued",
+  analyzing: "being analyzed",
+  awaiting_clarification: "waiting for your clarification",
+  awaiting_provider: "waiting for your bank choice",
+  creating_draft: "creating the draft",
+  completed: "completed",
+  not_invoice: "not an invoice",
+  cancelled: "cancelled",
+  operator_required: "waiting for an operator",
+  failed: "failed",
 };
 
+// The signature goes on replies the agent actually produced. A deterministic
+// reply such as busy or access denied never ran the model, so signing it would
+// report work that did not happen.
 export function invoiceIngressResultToTelegramReply(
   result: InvoiceIngressResult,
+  modelName: string,
 ): string | undefined {
   switch (result.kind) {
-    case "accepted":
-      return "Инвойс принят в обработку. Результат придёт отдельным сообщением.";
+    case "accepted": {
+      const text =
+        result.message ??
+        "Invoice accepted. The result will arrive in a separate message.";
+      return result.workedMs === undefined
+        ? text
+        : appendAgentRunFooter(text, modelName, result.workedMs);
+    }
+    case "chat":
+      return appendAgentRunFooter(result.message, modelName, result.workedMs);
     case "clarification_accepted":
-      return "Уточнение принято.";
+      return "Clarification accepted.";
     case "provider_accepted":
-      return `Банк ${result.provider} выбран. Создаём черновик.`;
+      return `Bank ${result.provider} selected. Creating the draft.`;
     case "command_accepted":
       return result.command === "reject"
-          ? "Инвойс отклонён."
+          ? "Invoice rejected."
           : undefined;
     case "status":
-      return `Статус инвойса: ${stateLabels[result.status.state]}.`;
+      return `Invoice status: ${stateLabels[result.status.state]}.`;
     case "no_active_run":
-      return "Активного инвойса в этом чате нет.";
+      return "There is no active invoice in this chat.";
     case "draft_in_progress":
-      return "Создание черновика уже выполняется и не может быть отменено автоматически.";
+      return "The draft is already being created and cannot be cancelled automatically.";
     case "invalid_state":
-      return `Команда недоступна: инвойс сейчас ${stateLabels[result.state]}.`;
+      return `That command is unavailable: the invoice is ${stateLabels[result.state]}.`;
     case "provider_selection_required":
-      return `Напишите, в каком банке создать черновик: ${result.providers.join(", ")}. Можно ответить свободной фразой.`;
+      return `Tell me which bank should hold the draft: ${result.providers.join(", ")}. A plain sentence works.`;
     case "access_denied":
-      return "Доступ к Invoice Agent не разрешён.";
+      return "You do not have access to the Invoice Agent.";
     case "busy":
-      return "В этом чате уже обрабатывается инвойс. Завершите или отмените текущий запуск.";
+      return "This chat already has an invoice in progress. Finish or cancel that run first.";
     case "input_error":
       return result.code === "type"
-        ? "Поддерживаются PDF, JPEG, PNG и WEBP в пределах настроенного размера."
-        : "Сообщение пустое или превышает допустимый размер.";
+        ? "Supported files are PDF, JPEG, PNG, and WEBP within the configured size limit."
+        : "The message is empty or larger than the allowed size.";
     case "technical_error":
       return result.code === "auth"
-        ? "Не удалось авторизовать запрос. Обратитесь к оператору."
+        ? "The request could not be authorized. Please contact an operator."
         : result.code === "timeout"
-          ? "Сервис не ответил вовремя. Повторите тот же запрос позже."
-          : "Сервис временно недоступен. Повторите тот же запрос позже.";
+          ? "The service did not answer in time. Send the same request again later."
+          : "The service is temporarily unavailable. Send the same request again later.";
   }
 }

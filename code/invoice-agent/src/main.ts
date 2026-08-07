@@ -9,6 +9,8 @@ import {
   readInvoiceIngressConfiguration,
 } from "./config.js";
 import { InvoiceIngressClient } from "./invoice/ingress-client.js";
+import { createInvoiceConversationAgent } from "./invoice-conversation-agent.js";
+import { InvoiceConversationRuntime } from "./invoice-conversation-runtime.js";
 import {
   InvoiceIngressApplication,
   invoiceIngressResultToTelegramReply,
@@ -33,17 +35,25 @@ async function run(): Promise<void> {
   );
   const invoiceApi = new InvoiceIngressClient(configuration.invoiceApi);
   await invoiceApi.preflight();
+  const conversation = new InvoiceConversationRuntime(
+    configuration,
+    createInvoiceConversationAgent(configuration.gbrainModelName),
+  );
   const application = new InvoiceIngressApplication(
     configuration,
     invoiceApi,
     new InvoiceTemporalClient(temporalConnection.client, configuration.temporal),
+    conversation,
   );
   const logger = consoleTelegramIngressLogger;
   const bot = createInvoiceTelegramBot({
     token: configuration.telegramBotToken,
     onInboundMessage: async (message) => {
       logger.info("telegram_message_received", { kind: message.content.kind });
-      return invoiceIngressResultToTelegramReply(await application.handle(message));
+      return invoiceIngressResultToTelegramReply(
+        await application.handle(message),
+        configuration.gbrainModelName,
+      );
     },
   });
 
@@ -62,6 +72,7 @@ async function run(): Promise<void> {
         });
       });
       await stopBot;
+      await conversation.close();
       await temporalConnection.close();
     })();
     return shutdownPromise;

@@ -139,6 +139,7 @@ export interface InvoiceWorkflowActivities {
   deliverInvoiceMessage(input: {
     runId: RunId;
     deliveryId: DeliveryId;
+    workedMs: number;
   }): Promise<InvoiceDeliveryActivityResult>;
   finalizeInvoiceRun(input: {
     runId: RunId;
