@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 
+import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
@@ -38,6 +39,8 @@ const loopbackOAuthRedirectUrl = z.url().refine((value) => {
 });
 const absolutePath = z.string().trim().min(1).refine(isAbsolute);
 const telegramUserId = z.coerce.number().int().positive();
+const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
+const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.-]+:[0-9]+$/);
 
 const officialHubSpotEnvironmentSchema = z.object({
   CRM_AGENT_HUBSPOT_REMOTE_MCP_URL: officialHubSpotMcpUrl,
@@ -83,6 +86,12 @@ const environmentSchema = z
     CRM_AGENT_MAX_CONCURRENT_RUNS: positiveInteger.max(100).default(2),
     CRM_AGENT_CLARIFICATION_TTL_MS: positiveInteger.default(30 * 60 * 1_000),
     CRM_AGENT_MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+    CRM_AGENT_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
+    TEMPORAL_ADDRESS: temporalAddress,
+    TEMPORAL_NAMESPACE: temporalName,
+    TEMPORAL_API_KEY: z.string().trim().min(1).optional(),
+    TEMPORAL_CRM_TASK_QUEUE: temporalName.default("crm-v1"),
+    TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
   })
   .extend(officialHubSpotEnvironmentSchema.shape);
 
@@ -96,7 +105,13 @@ export type OfficialHubSpotConfiguration = {
   tokenFile: string;
 };
 
+export interface CrmTemporalConfiguration
+  extends TemporalConnectionConfiguration {
+  crmTaskQueue: string;
+}
+
 export type CrmAgentConfiguration = {
+  temporal: CrmTemporalConfiguration;
   modelBaseUrl: string;
   modelName: string;
   modelAuthToken: string;
@@ -110,6 +125,7 @@ export type CrmAgentConfiguration = {
   host: string;
   port: number;
   approvedClients: readonly ApprovedClient[];
+  healthFilePath?: string;
   limits: {
     maxModelTurns: number;
     mcpTimeoutMs: number;
@@ -191,6 +207,15 @@ export function readCrmAgentConfiguration(
   try {
     const parsed = environmentSchema.parse(environment);
     return {
+      temporal: {
+        address: parsed.TEMPORAL_ADDRESS,
+        namespace: parsed.TEMPORAL_NAMESPACE,
+        ...(parsed.TEMPORAL_API_KEY
+          ? { apiKey: parsed.TEMPORAL_API_KEY }
+          : {}),
+        crmTaskQueue: parsed.TEMPORAL_CRM_TASK_QUEUE,
+        rpcTimeoutMs: parsed.TEMPORAL_RPC_TIMEOUT_MS,
+      },
       modelBaseUrl: parsed.CRM_AGENT_MODEL_BASE_URL,
       modelName: parsed.CRM_AGENT_MODEL_NAME,
       modelAuthToken: readSecret(
@@ -218,6 +243,9 @@ export function readCrmAgentConfiguration(
         parsed.CRM_AGENT_APPROVED_CLIENTS,
         environment,
       ),
+      ...(parsed.CRM_AGENT_WORKER_HEALTH_FILE
+        ? { healthFilePath: parsed.CRM_AGENT_WORKER_HEALTH_FILE }
+        : {}),
       limits: {
         maxModelTurns: parsed.CRM_AGENT_MAX_MODEL_TURNS,
         mcpTimeoutMs: parsed.CRM_AGENT_MCP_TIMEOUT_MS,

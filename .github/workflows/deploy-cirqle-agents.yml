@@ -81,7 +81,8 @@ jobs:
             code/crm-agent/dist \
             deploy/invoice-agent/cirqle-invoice-agent.service \
             deploy/invoice-agent/cirqle-invoice-worker.service \
-            deploy/crm-agent/cirqle-crm-agent.service
+            deploy/crm-agent/cirqle-crm-agent.service \
+            deploy/crm-agent/cirqle-crm-worker.service
 
       - name: Configure SSH
         env:
@@ -247,6 +248,10 @@ jobs:
             printf 'CRM_AGENT_PORT=8789\n'
             printf 'CRM_AGENT_APPROVED_CLIENTS=approved-agent:CRM_AGENT_APPROVED_CLIENT_SECRET\n'
             printf 'CRM_AGENT_APPROVED_CLIENT_SECRET=%s\n' "$CRM_AGENT_APPROVED_CLIENT_SECRET"
+            printf 'CRM_AGENT_WORKER_HEALTH_FILE=/run/cirqle-crm-worker/healthy\n'
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
           } > "$crm_env"
           chmod 600 "$ingress_env" "$worker_env" "$crm_env"
 

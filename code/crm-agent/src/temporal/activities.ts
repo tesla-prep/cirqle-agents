@@ -1,0 +1,45 @@
+import type { Agent } from "@openai/agents";
+
+import type { CrmAgentRuntime, CrmRunState } from "../runtime.js";
+import type { CrmWorkflowActivities } from "./workflow-contracts.js";
+
+export function createCrmActivities(input: {
+  approvedOutcomeAgent: Agent<CrmRunState>;
+  telegramAgent: Agent<CrmRunState>;
+  runtime: CrmAgentRuntime;
+}): CrmWorkflowActivities {
+  return {
+    processApprovedOutcome: async ({ clientId, outcome }) => {
+      const result = await input.runtime.run(
+        input.approvedOutcomeAgent,
+        JSON.stringify({ source: "approved_agent", outcome }),
+        {
+          source: "approved_agent",
+          expectedOutcomeId: outcome.outcomeId,
+          expectedProducer: clientId,
+          expectedOutcome: outcome,
+        },
+      );
+      if (result.kind !== "terminal") {
+        throw new Error("Approved-agent run returned clarification prose.");
+      }
+      return result.result;
+    },
+    processTelegramTurn: async (turn) =>
+      await input.runtime.run(
+        input.telegramAgent,
+        JSON.stringify({
+          source: "telegram",
+          outcomeId: turn.outcomeId,
+          producer: turn.producer,
+          conversation: turn.conversation,
+          currentMessage: turn.text,
+        }),
+        {
+          source: "telegram",
+          expectedOutcomeId: turn.outcomeId,
+          expectedProducer: turn.producer,
+        },
+      ),
+  };
+}

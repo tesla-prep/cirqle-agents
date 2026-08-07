@@ -1,7 +1,7 @@
 [Unit]
-Description=CIRQLE CRM Update Agent
-After=network-online.target learning-center-hubspot-capability.service
-Wants=network-online.target
+Description=CIRQLE CRM Telegram and MCP ingress
+After=network-online.target cirqle-crm-worker.service
+Wants=network-online.target cirqle-crm-worker.service
 StartLimitIntervalSec=60
 StartLimitBurst=5
 
@@ -27,7 +27,6 @@ ProtectHome=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectSystem=strict
-ReadWritePaths=/opt/cirqle-agents/shared/crm-agent
 RestrictRealtime=true
 RestrictSUIDSGID=true
 

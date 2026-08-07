@@ -21,8 +21,10 @@
     "code/crm-agent": {
       "entry": [
         "src/main.ts",
+        "src/worker-main.ts",
         "src/config-check.ts",
         "src/hubspot-authorize.ts",
+        "src/temporal/workflows.ts",
         "test/*.test.mjs"
       ],
       "project": [

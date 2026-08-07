@@ -1,23 +1,14 @@
 import type { Server } from "node:http";
 
-import {
-  setSensitiveDataLoggingEnabled,
-  setTracingDisabled,
-} from "@openai/agents";
+import { connectTemporalClient } from "@cirqle/orchestration";
 
 import { CrmApplication } from "./application.js";
 import {
   CrmAgentConfigurationError,
   readCrmAgentConfiguration,
 } from "./config.js";
-import {
-  createApprovedOutcomeAgent,
-  createTelegramHubSpotAgent,
-} from "./crm-agent.js";
-import { HubSpotMcpConnection } from "./hubspot-mcp.js";
 import { createCrmInboundMcpApp } from "./inbound-mcp-server.js";
-import { OfficialHubSpotMcpConnection } from "./official-hubspot-mcp.js";
-import { CrmAgentRuntime } from "./runtime.js";
+import { CrmTemporalClient } from "./temporal/workflow-client.js";
 import {
   createCrmTelegramBot,
   registerTelegramErrorBoundary,
@@ -36,33 +27,17 @@ async function listen(
 }
 
 async function run(): Promise<void> {
-  setTracingDisabled(true);
-  setSensitiveDataLoggingEnabled(false);
   const configuration = readCrmAgentConfiguration();
-  const hubSpot = new HubSpotMcpConnection(configuration);
-  const officialHubSpot = new OfficialHubSpotMcpConnection(configuration);
-  await hubSpot.connectAndPreflight();
-  let officialToolCount: number;
-  try {
-    officialToolCount = await officialHubSpot.connectAndPreflight();
-  } catch (error) {
-    await hubSpot.close();
-    throw error;
-  }
-  const runtime = new CrmAgentRuntime(configuration);
-  const approvedOutcomeAgent = createApprovedOutcomeAgent(
-    hubSpot.servers,
-    configuration.modelName,
-  );
-  const telegramAgent = createTelegramHubSpotAgent(
-    officialHubSpot.servers,
-    configuration.modelName,
+  const temporalConnection = await connectTemporalClient(
+    configuration.temporal,
   );
   const application = new CrmApplication(
     configuration,
-    approvedOutcomeAgent,
-    telegramAgent,
-    runtime,
+    new CrmTemporalClient(
+      temporalConnection.client,
+      configuration.temporal,
+      configuration.limits.runTimeoutMs,
+    ),
   );
   const inboundServer = await listen(
     createCrmInboundMcpApp(configuration, application),
@@ -78,9 +53,7 @@ async function run(): Promise<void> {
       if (signal) console.info("crm_agent_stopping", { signal });
       await bot.stop().catch(() => undefined);
       await new Promise<void>(resolve => inboundServer.close(() => resolve()));
-      await hubSpot.close();
-      await officialHubSpot.close();
-      await runtime.close();
+      await temporalConnection.close();
     })();
     return shutdownPromise;
   };
@@ -91,7 +64,9 @@ async function run(): Promise<void> {
     await bot.start({
       allowed_updates: ["message"],
       onStart: () =>
-        console.info("crm_agent_started", { officialToolCount }),
+        console.info("crm_agent_started", {
+          taskQueue: configuration.temporal.crmTaskQueue,
+        }),
     });
   } finally {
     await shutdown();

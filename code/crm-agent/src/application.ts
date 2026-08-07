@@ -1,20 +1,7 @@
-import type { Agent } from "@openai/agents";
-
 import { BoundedRunAdmission } from "./admission.js";
 import type { CrmAgentConfiguration } from "./config.js";
 import type { ConversationOutcome, CrmResult } from "./contracts.js";
-import type {
-  CrmAgentRuntime,
-  CrmRunResult,
-  CrmRunState,
-} from "./runtime.js";
-
-type TelegramTurn = { role: "user" | "assistant"; text: string };
-type TelegramState = {
-  outcomeId: string;
-  expiresAt: number;
-  turns: TelegramTurn[];
-};
+import type { CrmTemporalClient } from "./temporal/workflow-client.js";
 
 export type AgentOutcomeResult =
   | { kind: "terminal"; result: CrmResult }
@@ -29,13 +16,10 @@ export type TelegramResult =
 
 export class CrmApplication {
   private readonly admission: BoundedRunAdmission;
-  private readonly telegramState = new Map<number, TelegramState>();
 
   constructor(
     private readonly configuration: CrmAgentConfiguration,
-    private readonly approvedOutcomeAgent: Agent<CrmRunState>,
-    private readonly telegramAgent: Agent<CrmRunState>,
-    private readonly runtime: CrmAgentRuntime,
+    private readonly temporal: CrmTemporalClient,
   ) {
     this.admission = new BoundedRunAdmission(
       configuration.limits.maxConcurrentRuns,
@@ -57,19 +41,13 @@ export class CrmApplication {
     const admitted = await this.admission.run(
       `agent:${clientId}:${outcome.outcomeId}`,
       async () =>
-        await this.runtime.run(
-          this.approvedOutcomeAgent,
-          JSON.stringify({ source: "approved_agent", outcome: boundOutcome }),
-          {
-            source: "approved_agent",
-            expectedOutcomeId: boundOutcome.outcomeId,
-            expectedProducer: boundOutcome.producer,
-            expectedOutcome: boundOutcome,
-          },
-        ),
+        await this.temporal.executeApprovedOutcome({
+          clientId,
+          outcome: boundOutcome,
+        }),
     );
     if (!admitted.accepted) return { kind: "busy" };
-    return this.requireTerminal(admitted.value);
+    return { kind: "terminal", result: admitted.value };
   }
 
   async handleTelegramText(input: {
@@ -79,7 +57,10 @@ export class CrmApplication {
     text: string;
   }): Promise<TelegramResult> {
     const senderUserId = input.senderUserId;
-    if (!this.isTelegramUserAuthorized(senderUserId)) {
+    if (
+      senderUserId === undefined ||
+      !this.isTelegramUserAuthorized(senderUserId)
+    ) {
       return { kind: "unauthorized" };
     }
     const text = input.text.trim();
@@ -89,63 +70,20 @@ export class CrmApplication {
     ) {
       return { kind: "invalid_text" };
     }
-    const now = Date.now();
-    const previous = this.telegramState.get(input.chatId);
-    const state =
-      previous && previous.expiresAt > now
-        ? previous
-        : {
-            outcomeId: `telegram-${input.chatId}-${input.messageId}`,
-            expiresAt: now + this.configuration.limits.clarificationTtlMs,
-            turns: [],
-          };
-    if (previous && previous.expiresAt <= now) {
-      this.telegramState.delete(input.chatId);
-    }
-
     const admitted = await this.admission.run(
       `telegram:${input.chatId}`,
-      async () => {
-        const producer = `telegram-user-${senderUserId}`;
-        return await this.runtime.run(
-          this.telegramAgent,
-          JSON.stringify({
-            source: "telegram",
-            outcomeId: state.outcomeId,
-            producer,
-            conversation: state.turns,
-            currentMessage: text,
-          }),
+      async () =>
+        await this.temporal.executeTelegramTurn(
           {
-            source: "telegram",
-            expectedOutcomeId: state.outcomeId,
-            expectedProducer: producer,
+            chatId: input.chatId,
+            messageId: input.messageId,
+            senderUserId,
+            text,
           },
-        );
-      },
+          this.configuration.limits.clarificationTtlMs,
+        ),
     );
     if (!admitted.accepted) return { kind: "busy" };
-    if (admitted.value.kind === "terminal") {
-      this.telegramState.delete(input.chatId);
-      return admitted.value;
-    }
-    const assistantText = admitted.value.message;
-    this.telegramState.set(input.chatId, {
-      outcomeId: state.outcomeId,
-      expiresAt: Date.now() + this.configuration.limits.clarificationTtlMs,
-      turns: [
-        ...state.turns,
-        { role: "user", text },
-        { role: "assistant", text: assistantText },
-      ],
-    });
     return admitted.value;
-  }
-
-  private requireTerminal(result: CrmRunResult): AgentOutcomeResult {
-    if (result.kind !== "terminal") {
-      throw new Error("Approved-agent run returned clarification prose.");
-    }
-    return result;
   }
 }
