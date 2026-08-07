@@ -6,6 +6,7 @@ import {
   InvoiceHttpError,
 } from "./http-client.js";
 import { InvoiceWorkerClient } from "./worker-client.js";
+import { appendAgentRunFooter } from "./agent-run-footer.js";
 import { serializeAgentInput } from "../invoice-input.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import {
@@ -33,6 +34,7 @@ interface InvoiceActivityDependencies {
   agent: ReturnType<typeof createInvoiceRecognitionAgent>;
   mcp: InvoiceMcpConnections;
   telegramBot: Bot;
+  modelName: string;
 }
 
 function invoiceApiFailure(error: InvoiceHttpError): ApplicationFailure {
@@ -283,7 +285,10 @@ export function createInvoiceActivities(
     async deliverInvoiceMessage(input) {
       let reservation;
       try {
-        reservation = await dependencies.invoiceApi.reserveDelivery(input);
+        reservation = await dependencies.invoiceApi.reserveDelivery({
+          runId: input.runId,
+          deliveryId: input.deliveryId,
+        });
       } catch (error) {
         throw error instanceof InvoiceHttpError
           ? invoiceApiFailure(error)
@@ -299,11 +304,16 @@ export function createInvoiceActivities(
       try {
         const message = await dependencies.telegramBot.api.sendMessage(
           reservation.telegramChatId,
-          reservation.text,
+          appendAgentRunFooter(
+            reservation.text,
+            dependencies.modelName,
+            input.workedMs,
+          ),
         );
         await persistInvoiceApiOutcome(
           async () => await dependencies.invoiceApi.confirmDelivery({
-            ...input,
+            runId: input.runId,
+            deliveryId: input.deliveryId,
             reservationToken: reservation.reservationToken,
             telegramMessageId: message.message_id,
           }),
@@ -314,7 +324,8 @@ export function createInvoiceActivities(
         if (error instanceof GrammyError) {
           await persistSideEffectOutcome(
             async () => await dependencies.invoiceApi.markDeliveryRejected({
-              ...input,
+              runId: input.runId,
+              deliveryId: input.deliveryId,
               reservationToken: reservation.reservationToken,
             }),
             "Rejected delivery could not be recorded.",
@@ -324,7 +335,8 @@ export function createInvoiceActivities(
         }
         await persistSideEffectOutcome(
           async () => await dependencies.invoiceApi.markDeliveryAmbiguous({
-            ...input,
+            runId: input.runId,
+            deliveryId: input.deliveryId,
             reservationToken: reservation.reservationToken,
           }),
           "Ambiguous delivery could not be recorded.",

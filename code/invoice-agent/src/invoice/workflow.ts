@@ -121,7 +121,20 @@ export async function invoiceWorkflow(
   let selectedProvider = input.draftProvider;
   let cancellationRequested = false;
   let resumeAfterClarification: "analysis" | "draft" = "analysis";
+  let workedMs = 0;
   const processedCommandIds = new Set<CommandId>();
+
+  // Only the Activities that make the agent work count toward reported time.
+  // Wall clock would fold in the idle waits for clarification and provider
+  // choice, which can span days and say nothing about the agent.
+  const timed = async <T>(operation: () => Promise<T>): Promise<T> => {
+    const startedAt = Date.now();
+    try {
+      return await operation();
+    } finally {
+      workedMs += Date.now() - startedAt;
+    }
+  };
 
   const currentStatus = (): InvoiceWorkflowStatus => ({
     runId: input.runId,
@@ -197,6 +210,7 @@ export async function invoiceWorkflow(
       const delivery = await deliverInvoiceMessage({
         runId: input.runId,
         deliveryId,
+        workedMs,
       });
       if (delivery.status === "delivered") {
         return true;
@@ -227,14 +241,14 @@ export async function invoiceWorkflow(
   };
 
   const attemptDraft = async (): Promise<InvoiceWorkflowStatus | undefined> => {
-    if (!selectedProvider) {
+    const provider = selectedProvider;
+    if (!provider) {
       throw new Error("Payment draft provider is not selected.");
     }
     await moveTo("creating_draft");
-    const draft = await createPaymentDraft({
-      ...revision(),
-      provider: selectedProvider,
-    });
+    const draft = await timed(async () =>
+      await createPaymentDraft({ ...revision(), provider }),
+    );
     if (draft.status === "draft_created") {
       return await finish("completed", draft.deliveryId);
     }
@@ -264,7 +278,7 @@ export async function invoiceWorkflow(
       }
 
       if (state === "analyzing") {
-        const analysis = await analyzeInvoice(revision());
+        const analysis = await timed(async () => await analyzeInvoice(revision()));
         if (cancellationRequested) {
           return await finish("cancelled");
         }
