@@ -8,12 +8,30 @@ import {
 
 import type { CrmApplication, TelegramResult } from "./application.js";
 import type { CrmResult } from "./contracts.js";
+import { renderTelegramHtml } from "./telegram-html.js";
 import { normalizeTelegramText } from "./telegram-text.js";
 
 const TECHNICAL_ERROR =
   "The request could not be processed. Please send it again.";
 const START_MESSAGE =
   "I am the CRM Update Agent. I can talk a request through, help you refine it, and create or update a record or task in HubSpot. Describe what you need.";
+const SECONDS_PER_MINUTE = 60;
+
+function formatWorkedTime(workedMs: number): string {
+  const totalSeconds = Math.max(0, Math.round(workedMs / 1_000));
+  if (totalSeconds < SECONDS_PER_MINUTE) return `${totalSeconds}s`;
+  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
+  const seconds = totalSeconds % SECONDS_PER_MINUTE;
+  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
+}
+
+function appendAgentRunFooter(
+  text: string,
+  modelName: string,
+  workedMs: number,
+): string {
+  return `${text}\n\n${modelName} · ${formatWorkedTime(workedMs)}`;
+}
 
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
   if (!result.task) return "";
@@ -22,11 +40,13 @@ function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }
     : ` Task updated: ${result.task.taskId}.`;
 }
 
-function renderResult(result: TelegramResult): string {
+function renderResult(result: TelegramResult, modelName: string): string {
   if (result.kind === "unauthorized") return "You do not have access to the CRM Update Agent.";
   if (result.kind === "invalid_text") return "Send a non-empty text request shorter than the configured limit.";
   if (result.kind === "busy") return "The agent is busy. Try again in a few seconds.";
-  if (result.kind === "conversation") return result.message;
+  if (result.kind === "conversation") {
+    return appendAgentRunFooter(result.message, modelName, result.workedMs);
+  }
   if (result.result.status === "review_required") {
     return `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`;
   }
@@ -37,6 +57,7 @@ function renderResult(result: TelegramResult): string {
 export function createCrmTelegramBot(
   token: string,
   application: CrmApplication,
+  modelName: string,
 ): Bot {
   const bot = new Bot(token);
   bot.command("start", async context => {
@@ -53,7 +74,12 @@ export function createCrmTelegramBot(
       return;
     }
     try {
-      await context.reply(renderResult(await application.handleTelegramText(message)));
+      await context.reply(
+        renderTelegramHtml(
+          renderResult(await application.handleTelegramText(message), modelName),
+        ),
+        { parse_mode: "HTML" },
+      );
     } catch (error) {
       console.error("crm_telegram_message_failed", {
         errorName: error instanceof Error ? error.name : "UnknownError",

@@ -22,7 +22,7 @@ export type AgentOutcomeResult =
 
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "conversation"; message: string }
+  | { kind: "conversation"; message: string; workedMs: number }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
   | { kind: "busy" };

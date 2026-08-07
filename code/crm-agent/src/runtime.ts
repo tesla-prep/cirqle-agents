@@ -31,7 +31,7 @@ type CrmRunOptions = Pick<
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "conversation"; message: string };
+  | { kind: "conversation"; message: string; workedMs: number };
 
 class CrmRunEvidenceError extends Error {
   constructor(
@@ -99,6 +99,7 @@ export class CrmAgentRuntime {
     options: CrmRunOptions,
   ): Promise<CrmRunResult> {
     const state: CrmRunState = { ...options };
+    const startedAt = Date.now();
     const run = await this.runner.run(agent, input, {
       context: state,
       maxTurns: this.maxTurns,
@@ -111,7 +112,7 @@ export class CrmAgentRuntime {
         throw new CrmRunEvidenceError("invalid_model_output");
       }
       const response = parseTelegramModelOutput(run.finalOutput);
-      if (response) return response;
+      if (response) return { ...response, workedMs: Date.now() - startedAt };
       throw new CrmRunEvidenceError("invalid_model_output");
     }
     throw new CrmRunEvidenceError("tool_missing");
