@@ -20,13 +20,24 @@ export type CrmRunState = {
   expectedOutcomeId: string;
   expectedProducer: string;
   expectedOutcome?: ConversationOutcome;
+  progress?: CrmRunProgressSink;
   result?: CrmResult;
   evidenceError?: "tool_arguments_mismatch";
 };
 
+export type CrmRunProgress =
+  | { kind: "tool_started"; toolName: string }
+  | { kind: "tool_finished"; toolName: string };
+
+export type CrmRunProgressSink = (progress: CrmRunProgress) => void;
+
 type CrmRunOptions = Pick<
   CrmRunState,
-  "source" | "expectedOutcomeId" | "expectedProducer" | "expectedOutcome"
+  | "source"
+  | "expectedOutcomeId"
+  | "expectedProducer"
+  | "expectedOutcome"
+  | "progress"
 >;
 
 export type CrmRunResult =
@@ -72,6 +83,15 @@ export class CrmAgentRuntime {
       toolNotFoundBehavior: "raise_error",
     });
     this.runner.on(
+      "agent_tool_start",
+      (context: RunContext<CrmRunState>, _agent, tool) => {
+        context.context.progress?.({
+          kind: "tool_started",
+          toolName: tool.name,
+        });
+      },
+    );
+    this.runner.on(
       "agent_tool_end",
       (context: RunContext<CrmRunState>, _agent, tool, output, details) => {
         if (isHubSpotTool(tool.name)) {
@@ -89,6 +109,10 @@ export class CrmAgentRuntime {
           }
           context.context.result = parseHubSpotToolOutput(output);
         }
+        context.context.progress?.({
+          kind: "tool_finished",
+          toolName: tool.name,
+        });
       },
     );
   }

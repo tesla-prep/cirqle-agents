@@ -5,6 +5,7 @@ import type { CrmAgentConfiguration } from "./config.js";
 import type { ConversationOutcome, CrmResult } from "./contracts.js";
 import type {
   CrmAgentRuntime,
+  CrmRunProgressSink,
   CrmRunResult,
   CrmRunState,
 } from "./runtime.js";
@@ -72,12 +73,15 @@ export class CrmApplication {
     return this.requireTerminal(admitted.value);
   }
 
-  async handleTelegramText(input: {
-    chatId: number;
-    messageId: number;
-    senderUserId?: number;
-    text: string;
-  }): Promise<TelegramResult> {
+  async handleTelegramText(
+    input: {
+      chatId: number;
+      messageId: number;
+      senderUserId?: number;
+      text: string;
+    },
+    progress?: CrmRunProgressSink,
+  ): Promise<TelegramResult> {
     const senderUserId = input.senderUserId;
     if (!this.isTelegramUserAuthorized(senderUserId)) {
       return { kind: "unauthorized" };
@@ -120,6 +124,7 @@ export class CrmApplication {
             source: "telegram",
             expectedOutcomeId: state.outcomeId,
             expectedProducer: producer,
+            ...(progress ? { progress } : {}),
           },
         );
       },

@@ -12,6 +12,7 @@ import { CrmRunEvidenceError } from "./runtime.js";
 import { renderTelegramHtml } from "./telegram-html.js";
 import { splitTelegramHtml } from "./telegram-html-splitter.js";
 import { normalizeTelegramText } from "./telegram-text.js";
+import { TelegramThinkingDraft } from "./telegram-thinking.js";
 
 const TECHNICAL_ERROR =
   "The request could not be processed. Please send it again.";
@@ -75,16 +76,36 @@ export function createCrmTelegramBot(
       await context.reply("Only text messages are supported.");
       return;
     }
+    if (!application.isTelegramUserAuthorized(message.senderUserId)) {
+      await context.reply("You do not have access to the CRM Update Agent.");
+      return;
+    }
+    const thinkingDraft = new TelegramThinkingDraft(
+      modelName,
+      async richMessage =>
+        await context.replyWithRichMessageDraft(richMessage, {
+          draft_id: message.messageId,
+        }),
+    );
     try {
+      await thinkingDraft.start();
       const replies = splitTelegramHtml(
         renderTelegramHtml(
-          renderResult(await application.handleTelegramText(message), modelName),
+          renderResult(
+            await application.handleTelegramText(
+              message,
+              progress => thinkingDraft.update(progress),
+            ),
+            modelName,
+          ),
         ),
       );
+      await thinkingDraft.stop();
       for (const reply of replies) {
-        await context.reply(reply, { parse_mode: "HTML" });
+        await context.replyWithRichMessage({ html: reply });
       }
     } catch (error) {
+      await thinkingDraft.stop();
       console.error("crm_telegram_message_failed", {
         errorName: error instanceof Error ? error.name : "UnknownError",
         errorCode:
