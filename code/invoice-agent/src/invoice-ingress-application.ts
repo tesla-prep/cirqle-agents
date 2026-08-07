@@ -375,16 +375,16 @@ export class InvoiceIngressApplication {
 }
 
 const stateLabels: Readonly<Record<InvoiceWorkflowState, string>> = {
-  queued: "в очереди",
-  analyzing: "анализируется",
-  awaiting_clarification: "ожидает уточнения",
-  awaiting_provider: "ожидает выбора банка",
-  creating_draft: "создаётся черновик",
-  completed: "завершён",
-  not_invoice: "не является инвойсом",
-  cancelled: "отменён",
-  operator_required: "нужна проверка оператора",
-  failed: "завершён с ошибкой",
+  queued: "queued",
+  analyzing: "being analyzed",
+  awaiting_clarification: "waiting for your clarification",
+  awaiting_provider: "waiting for your bank choice",
+  creating_draft: "creating the draft",
+  completed: "completed",
+  not_invoice: "not an invoice",
+  cancelled: "cancelled",
+  operator_required: "waiting for an operator",
+  failed: "failed",
 };
 
 export function invoiceIngressResultToTelegramReply(
@@ -392,38 +392,38 @@ export function invoiceIngressResultToTelegramReply(
 ): string | undefined {
   switch (result.kind) {
     case "accepted":
-      return "Инвойс принят в обработку. Результат придёт отдельным сообщением.";
+      return "Invoice accepted. The result will arrive in a separate message.";
     case "clarification_accepted":
-      return "Уточнение принято.";
+      return "Clarification accepted.";
     case "provider_accepted":
-      return `Банк ${result.provider} выбран. Создаём черновик.`;
+      return `Bank ${result.provider} selected. Creating the draft.`;
     case "command_accepted":
       return result.command === "reject"
-          ? "Инвойс отклонён."
+          ? "Invoice rejected."
           : undefined;
     case "status":
-      return `Статус инвойса: ${stateLabels[result.status.state]}.`;
+      return `Invoice status: ${stateLabels[result.status.state]}.`;
     case "no_active_run":
-      return "Активного инвойса в этом чате нет.";
+      return "There is no active invoice in this chat.";
     case "draft_in_progress":
-      return "Создание черновика уже выполняется и не может быть отменено автоматически.";
+      return "The draft is already being created and cannot be cancelled automatically.";
     case "invalid_state":
-      return `Команда недоступна: инвойс сейчас ${stateLabels[result.state]}.`;
+      return `That command is unavailable: the invoice is ${stateLabels[result.state]}.`;
     case "provider_selection_required":
-      return `Напишите, в каком банке создать черновик: ${result.providers.join(", ")}. Можно ответить свободной фразой.`;
+      return `Tell me which bank should hold the draft: ${result.providers.join(", ")}. A plain sentence works.`;
     case "access_denied":
-      return "Доступ к Invoice Agent не разрешён.";
+      return "You do not have access to the Invoice Agent.";
     case "busy":
-      return "В этом чате уже обрабатывается инвойс. Завершите или отмените текущий запуск.";
+      return "This chat already has an invoice in progress. Finish or cancel that run first.";
     case "input_error":
       return result.code === "type"
-        ? "Поддерживаются PDF, JPEG, PNG и WEBP в пределах настроенного размера."
-        : "Сообщение пустое или превышает допустимый размер.";
+        ? "Supported files are PDF, JPEG, PNG, and WEBP within the configured size limit."
+        : "The message is empty or larger than the allowed size.";
     case "technical_error":
       return result.code === "auth"
-        ? "Не удалось авторизовать запрос. Обратитесь к оператору."
+        ? "The request could not be authorized. Please contact an operator."
         : result.code === "timeout"
-          ? "Сервис не ответил вовремя. Повторите тот же запрос позже."
-          : "Сервис временно недоступен. Повторите тот же запрос позже.";
+          ? "The service did not answer in time. Send the same request again later."
+          : "The service is temporarily unavailable. Send the same request again later.";
   }
 }
