@@ -21,6 +21,7 @@ CRM_NEXT_LINK="$DEPLOY_ROOT/.crm-current-$RELEASE_ID"
 INGRESS_ENV="$SHARED_DIR/invoice-ingress.env"
 WORKER_ENV="$SHARED_DIR/invoice-worker.env"
 CRM_ENV="$SHARED_DIR/crm-agent.env"
+CRM_STATE_DIR="$SHARED_DIR/crm-agent"
 INGRESS_ENV_BACKUP="$SHARED_DIR/.invoice-ingress.env-$RELEASE_ID"
 WORKER_ENV_BACKUP="$SHARED_DIR/.invoice-worker.env-$RELEASE_ID"
 CRM_ENV_BACKUP="$SHARED_DIR/.crm-agent.env-$RELEASE_ID"
@@ -252,6 +253,7 @@ trap 'exit 1' HUP INT TERM
 
 sudo install -d -o andrey -g andrey -m 755 \
   "$DEPLOY_ROOT" "$RELEASES_DIR" "$SHARED_DIR"
+sudo install -d -o andrey -g andrey -m 700 "$CRM_STATE_DIR"
 mkdir "$RELEASE_DIR" || fail "release already exists: $RELEASE_ID"
 
 if tar -tzf "$ARCHIVE_PATH" | grep -Eq '(^/|(^|/)\.\.(/|$))'; then

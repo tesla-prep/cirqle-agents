@@ -1,3 +1,5 @@
+import { isAbsolute } from "node:path";
+
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
@@ -13,42 +15,86 @@ const publicMcpUrl = serviceUrl.refine((value) => {
   const url = new URL(value);
   return url.pathname === "/mcp" && url.search === "" && url.hash === "";
 });
+const officialHubSpotMcpUrl = z.url().refine((value) => {
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    url.hostname === "mcp.hubspot.com" &&
+    url.pathname === "/" &&
+    url.search === "" &&
+    url.hash === ""
+  );
+});
+const loopbackOAuthRedirectUrl = z.url().refine((value) => {
+  const url = new URL(value);
+  return (
+    url.protocol === "http:" &&
+    ["localhost", "127.0.0.1"].includes(url.hostname) &&
+    url.port !== "" &&
+    url.pathname === "/oauth/callback" &&
+    url.search === "" &&
+    url.hash === ""
+  );
+});
+const absolutePath = z.string().trim().min(1).refine(isAbsolute);
 const telegramUserId = z.coerce.number().int().positive();
 
-const environmentSchema = z.object({
-  CRM_AGENT_MODEL_BASE_URL: serviceUrl,
-  CRM_AGENT_MODEL_NAME: z.string().trim().min(1).default("codex"),
-  CRM_AGENT_MODEL_AUTH_TOKEN_ENV: z
+const officialHubSpotEnvironmentSchema = z.object({
+  CRM_AGENT_HUBSPOT_REMOTE_MCP_URL: officialHubSpotMcpUrl,
+  CRM_AGENT_HUBSPOT_REMOTE_CLIENT_ID: z.string().trim().min(1).max(200),
+  CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET_ENV: z
     .string()
     .trim()
     .min(1)
-    .default("CRM_AGENT_MODEL_AUTH_TOKEN"),
-  CRM_AGENT_HUBSPOT_MCP_URL: publicMcpUrl,
-  CRM_AGENT_HUBSPOT_MCP_CLIENT_ID: z.string().trim().min(1).max(200),
-  CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV: z
-    .string()
-    .trim()
-    .min(1)
-    .default("CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET"),
-  CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV: z
-    .string()
-    .trim()
-    .min(1)
-    .default("CRM_AGENT_TELEGRAM_BOT_TOKEN"),
-  CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
-  CRM_AGENT_PUBLIC_MCP_URL: publicMcpUrl,
-  CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
-  CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
-  CRM_AGENT_APPROVED_CLIENTS: z.string().trim().min(1),
-  CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
-  CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
-  CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
-  CRM_AGENT_MAX_CONCURRENT_RUNS: positiveInteger.max(100).default(2),
-  CRM_AGENT_CLARIFICATION_TTL_MS: positiveInteger.default(30 * 60 * 1_000),
-  CRM_AGENT_MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+    .default("CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET"),
+  CRM_AGENT_HUBSPOT_REMOTE_REDIRECT_URL: loopbackOAuthRedirectUrl,
+  CRM_AGENT_HUBSPOT_REMOTE_TOKEN_FILE: absolutePath,
 });
 
+const environmentSchema = z
+  .object({
+    CRM_AGENT_MODEL_BASE_URL: serviceUrl,
+    CRM_AGENT_MODEL_NAME: z.string().trim().min(1).default("codex"),
+    CRM_AGENT_MODEL_AUTH_TOKEN_ENV: z
+      .string()
+      .trim()
+      .min(1)
+      .default("CRM_AGENT_MODEL_AUTH_TOKEN"),
+    CRM_AGENT_HUBSPOT_MCP_URL: publicMcpUrl,
+    CRM_AGENT_HUBSPOT_MCP_CLIENT_ID: z.string().trim().min(1).max(200),
+    CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV: z
+      .string()
+      .trim()
+      .min(1)
+      .default("CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET"),
+    CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV: z
+      .string()
+      .trim()
+      .min(1)
+      .default("CRM_AGENT_TELEGRAM_BOT_TOKEN"),
+    CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
+    CRM_AGENT_PUBLIC_MCP_URL: publicMcpUrl,
+    CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
+    CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
+    CRM_AGENT_APPROVED_CLIENTS: z.string().trim().min(1),
+    CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
+    CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
+    CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
+    CRM_AGENT_MAX_CONCURRENT_RUNS: positiveInteger.max(100).default(2),
+    CRM_AGENT_CLARIFICATION_TTL_MS: positiveInteger.default(30 * 60 * 1_000),
+    CRM_AGENT_MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+  })
+  .extend(officialHubSpotEnvironmentSchema.shape);
+
 export type ApprovedClient = { clientId: string; clientSecret: string };
+
+export type OfficialHubSpotConfiguration = {
+  mcpUrl: string;
+  clientId: string;
+  clientSecret: string;
+  redirectUrl: string;
+  tokenFile: string;
+};
 
 export type CrmAgentConfiguration = {
   modelBaseUrl: string;
@@ -57,6 +103,7 @@ export type CrmAgentConfiguration = {
   hubSpotMcpUrl: string;
   hubSpotMcpClientId: string;
   hubSpotMcpClientSecret: string;
+  officialHubSpot: OfficialHubSpotConfiguration;
   telegramBotToken: string;
   allowedTelegramUserIds: ReadonlySet<number>;
   publicMcpUrl: URL;
@@ -84,6 +131,27 @@ function readSecret(environment: NodeJS.ProcessEnv, reference: string): string {
   const value = environment[reference]?.trim();
   if (!value) throw new CrmAgentConfigurationError();
   return value;
+}
+
+export function readOfficialHubSpotConfiguration(
+  environment: NodeJS.ProcessEnv = process.env,
+): OfficialHubSpotConfiguration {
+  try {
+    const parsed = officialHubSpotEnvironmentSchema.parse(environment);
+    return {
+      mcpUrl: parsed.CRM_AGENT_HUBSPOT_REMOTE_MCP_URL,
+      clientId: parsed.CRM_AGENT_HUBSPOT_REMOTE_CLIENT_ID,
+      clientSecret: readSecret(
+        environment,
+        parsed.CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET_ENV,
+      ),
+      redirectUrl: parsed.CRM_AGENT_HUBSPOT_REMOTE_REDIRECT_URL,
+      tokenFile: parsed.CRM_AGENT_HUBSPOT_REMOTE_TOKEN_FILE,
+    };
+  } catch (error) {
+    if (error instanceof CrmAgentConfigurationError) throw error;
+    throw new CrmAgentConfigurationError();
+  }
 }
 
 function parseTelegramAllowlist(value: string): ReadonlySet<number> {
@@ -135,6 +203,7 @@ export function readCrmAgentConfiguration(
         environment,
         parsed.CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV,
       ),
+      officialHubSpot: readOfficialHubSpotConfiguration(environment),
       telegramBotToken: readSecret(
         environment,
         parsed.CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV,

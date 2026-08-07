@@ -27,6 +27,7 @@ ProtectHome=true
 ProtectKernelModules=true
 ProtectKernelTunables=true
 ProtectSystem=strict
+ReadWritePaths=/opt/cirqle-agents/shared/crm-agent
 RestrictRealtime=true
 RestrictSUIDSGID=true
 

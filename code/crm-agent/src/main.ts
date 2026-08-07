@@ -10,9 +10,13 @@ import {
   CrmAgentConfigurationError,
   readCrmAgentConfiguration,
 } from "./config.js";
-import { createCrmAgent } from "./crm-agent.js";
+import {
+  createApprovedOutcomeAgent,
+  createTelegramHubSpotAgent,
+} from "./crm-agent.js";
 import { HubSpotMcpConnection } from "./hubspot-mcp.js";
 import { createCrmInboundMcpApp } from "./inbound-mcp-server.js";
+import { OfficialHubSpotMcpConnection } from "./official-hubspot-mcp.js";
 import { CrmAgentRuntime } from "./runtime.js";
 import {
   createCrmTelegramBot,
@@ -36,10 +40,30 @@ async function run(): Promise<void> {
   setSensitiveDataLoggingEnabled(false);
   const configuration = readCrmAgentConfiguration();
   const hubSpot = new HubSpotMcpConnection(configuration);
+  const officialHubSpot = new OfficialHubSpotMcpConnection(configuration);
   await hubSpot.connectAndPreflight();
+  let officialToolCount: number;
+  try {
+    officialToolCount = await officialHubSpot.connectAndPreflight();
+  } catch (error) {
+    await hubSpot.close();
+    throw error;
+  }
   const runtime = new CrmAgentRuntime(configuration);
-  const agent = createCrmAgent(hubSpot.servers, configuration.modelName);
-  const application = new CrmApplication(configuration, agent, runtime);
+  const approvedOutcomeAgent = createApprovedOutcomeAgent(
+    hubSpot.servers,
+    configuration.modelName,
+  );
+  const telegramAgent = createTelegramHubSpotAgent(
+    officialHubSpot.servers,
+    configuration.modelName,
+  );
+  const application = new CrmApplication(
+    configuration,
+    approvedOutcomeAgent,
+    telegramAgent,
+    runtime,
+  );
   const inboundServer = await listen(
     createCrmInboundMcpApp(configuration, application),
     configuration.host,
@@ -55,6 +79,7 @@ async function run(): Promise<void> {
       await bot.stop().catch(() => undefined);
       await new Promise<void>(resolve => inboundServer.close(() => resolve()));
       await hubSpot.close();
+      await officialHubSpot.close();
       await runtime.close();
     })();
     return shutdownPromise;
@@ -65,7 +90,8 @@ async function run(): Promise<void> {
   try {
     await bot.start({
       allowed_updates: ["message"],
-      onStart: () => console.info("crm_agent_started"),
+      onStart: () =>
+        console.info("crm_agent_started", { officialToolCount }),
     });
   } finally {
     await shutdown();

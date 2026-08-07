@@ -1,14 +1,13 @@
 # CRM Update Agent
 
-CRM Update Agent accepts completed sales or support outcomes from approved agents over MCP and direct text requests from allowlisted Telegram users. It invokes one high-level Learning Center capability, `record_hubspot_conversation_outcome`, and returns only the observed `created`, `updated`, or `review_required` result.
-
-The model never receives raw HubSpot search, create, update, delete, merge, bulk, or administration tools. The capability performs deterministic identity resolution, contact-property allowlisting, mutation, and optional idempotent follow-up task handling.
+CRM Update Agent accepts completed sales or support outcomes from approved agents over MCP and direct conversations from allowlisted Telegram users. The two surfaces have separate agents and separate HubSpot capabilities.
 
 ## Surfaces
 
 - Agent-to-agent: stateless streamable HTTP MCP tool `record_conversation_outcome`, OAuth `client_credentials`, exact resource binding, and scope `crm.update`. Every approved source has a separate client identity.
-- Telegram: text-only messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The model decides whether to answer naturally, ask for missing information, or call the existing contact/task outcome tool. Non-terminal replies are retained per chat for the configured TTL.
-- HubSpot: outbound MCP uses a dedicated client identity, scope `hubspot.crm.update`, and an exact one-tool allowlist. Startup fails closed when the remote contract drifts.
+- Telegram: text-only messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained per chat for the configured TTL.
+- Approved-agent HubSpot path: outbound Learning Center MCP uses a dedicated client identity, scope `hubspot.crm.update`, and an exact one-tool allowlist. Startup fails closed when the remote contract drifts.
+- Telegram HubSpot path: outbound `https://mcp.hubspot.com` uses user-delegated OAuth 2.1 with PKCE. Every tool dynamically returned for the authenticated HubSpot user is available; the application applies no tool-name allowlist.
 
 ## Local checks
 
@@ -23,10 +22,10 @@ Use `code/crm-agent/.env.example` as the deployment configuration reference. Var
 
 ## Result behavior
 
-Approved-agent calls never return model prose. A completed call returns the structured HubSpot capability evidence; absence of tool evidence fails the run. Telegram accepts bounded natural-language prose when no HubSpot result was observed, retains that exchange for the next turn, and requires no commands or internal response markers.
+Approved-agent calls never return model prose. A completed call returns the structured Learning Center capability evidence; absence of tool evidence fails the run. Telegram runs can observe and chain official HubSpot tool results before producing bounded natural language, retain the exchange for the next turn, and require no commands or internal response markers.
 
 `review_required` means the capability performed no contact or task mutation. A task is created or updated only when owner, channel, and time are all present.
 
-Autonomous CRM actions remain limited to the existing high-level contact update and optional follow-up task capability. The model has no raw HubSpot tools and cannot access companies, deals, tickets, products, deletion, merge, or bulk operations.
+The official MCP tool set is determined by HubSpot and by the authenticated user's permissions and app installation scopes. New or removed official tools take effect on the next service start without a code change.
 
 Deployment and rollback order are documented in [the systemd runbook](docs/systemd-runbook.md).

@@ -33,7 +33,8 @@ export class CrmApplication {
 
   constructor(
     private readonly configuration: CrmAgentConfiguration,
-    private readonly agent: Agent<CrmRunState>,
+    private readonly approvedOutcomeAgent: Agent<CrmRunState>,
+    private readonly telegramAgent: Agent<CrmRunState>,
     private readonly runtime: CrmAgentRuntime,
   ) {
     this.admission = new BoundedRunAdmission(
@@ -57,7 +58,7 @@ export class CrmApplication {
       `agent:${clientId}:${outcome.outcomeId}`,
       async () =>
         await this.runtime.run(
-          this.agent,
+          this.approvedOutcomeAgent,
           JSON.stringify({ source: "approved_agent", outcome: boundOutcome }),
           {
             source: "approved_agent",
@@ -107,7 +108,7 @@ export class CrmApplication {
       async () => {
         const producer = `telegram-user-${senderUserId}`;
         return await this.runtime.run(
-          this.agent,
+          this.telegramAgent,
           JSON.stringify({
             source: "telegram",
             outcomeId: state.outcomeId,
