@@ -45,6 +45,7 @@ export async function startInvoiceWorker(
       agent,
       mcp,
       telegramBot: new Bot(configuration.telegramBotToken),
+      modelName: configuration.gbrainModelName,
     });
     const worker = await Worker.create({
       connection,
