@@ -5,6 +5,10 @@ import {
   InvoiceIngressClient,
   type OpenInvoiceRun,
 } from "./invoice/ingress-client.js";
+import type {
+  InvoiceActorIdentity,
+  InvoiceSourceIdentity,
+} from "./invoice/source-identity.js";
 import { InvoiceHttpError } from "./invoice/http-client.js";
 import {
   authorizeTelegramSender,
@@ -19,6 +23,7 @@ import type {
 import { isInvoiceWorkflowCancellable } from "./invoice/state.js";
 import {
   downloadTelegramInvoiceMedia,
+  readLocalInvoiceMedia,
   removeLocalInvoiceMedia,
   TelegramMediaError,
 } from "./telegram-media.js";
@@ -66,6 +71,26 @@ function parseCommand(message: TelegramInboundMessage): ParsedInvoiceCommand | u
   );
   const command = match?.[1] as InvoiceCommand | undefined;
   return command && !match?.[2] ? { command } : undefined;
+}
+
+function telegramActorIdentity(
+  message: TelegramInboundMessage,
+  actorId: number,
+): InvoiceActorIdentity {
+  return {
+    channel: "telegram",
+    updateId: message.updateId,
+    messageId: message.messageId,
+    chatId: message.chatId,
+    actorId,
+  };
+}
+
+function telegramSourceIdentity(
+  message: TelegramInboundMessage,
+  actorId: number,
+): InvoiceSourceIdentity {
+  return { ...telegramActorIdentity(message, actorId), sentAt: message.sentAt };
 }
 
 function requestedPaymentDraftProvider(
@@ -177,7 +202,7 @@ export class InvoiceIngressApplication {
         return await this.handleOpenRunMessage(message, openRun, actorId);
       }
 
-      return await this.startRun(message);
+      return await this.startRun(message, actorId);
     } catch (error) {
       return mapIngressError(error);
     }
@@ -185,19 +210,21 @@ export class InvoiceIngressApplication {
 
   private async startRun(
     message: TelegramInboundMessage,
+    actorId: number,
   ): Promise<InvoiceIngressResult> {
     const draftProvider = requestedPaymentDraftProvider(message);
+    const identity = telegramSourceIdentity(message, actorId);
     const source =
       message.content.kind === "text"
         ? await this.invoiceApi.createTextSource(
-            message,
+            identity,
             boundedInvoiceText(
               message.content.text,
               this.configuration.limits.maxTextCharacters,
             ),
             draftProvider,
           )
-        : await this.createAttachmentSource(message, draftProvider);
+        : await this.createAttachmentSource(message, identity, draftProvider);
     if (source.status === "busy") {
       return { kind: "busy" };
     }
@@ -213,6 +240,7 @@ export class InvoiceIngressApplication {
 
   private async createAttachmentSource(
     message: TelegramInboundMessage,
+    identity: InvoiceSourceIdentity,
     draftProvider?: PaymentDraftProvider,
   ) {
     if (message.content.kind === "text") {
@@ -231,8 +259,11 @@ export class InvoiceIngressApplication {
           )
         : undefined;
       return await this.invoiceApi.createAttachmentSource(
-        message,
-        localMedia,
+        identity,
+        {
+          mediaType: localMedia.mediaType,
+          bytes: await readLocalInvoiceMedia(localMedia),
+        },
         draftProvider,
         supplementalText,
       );
@@ -261,12 +292,9 @@ export class InvoiceIngressApplication {
     }
     const recorded = await this.invoiceApi.recordCommand({
       runId: openRun.runId,
+      identity: telegramActorIdentity(message, actorId),
       kind: "provider",
       provider,
-      updateId: message.updateId,
-      messageId: message.messageId,
-      chatId: message.chatId,
-      actorId,
     });
     if (recorded.kind !== "provider") {
       throw new Error("Recorded provider command has an unsupported kind.");
@@ -296,10 +324,7 @@ export class InvoiceIngressApplication {
     }
     const clarification = await this.invoiceApi.appendClarification({
       runId: openRun.runId,
-      updateId: message.updateId,
-      messageId: message.messageId,
-      chatId: message.chatId,
-      actorId,
+      identity: telegramActorIdentity(message, actorId),
       text: boundedInvoiceText(
         message.content.text,
         Math.min(this.configuration.limits.maxTextCharacters, 5_000),
@@ -332,11 +357,8 @@ export class InvoiceIngressApplication {
     }
     const recorded = await this.invoiceApi.recordCommand({
       runId: openRun.runId,
+      identity: telegramActorIdentity(message, actorId),
       kind: command,
-      updateId: message.updateId,
-      messageId: message.messageId,
-      chatId: message.chatId,
-      actorId,
     });
 
     if (recorded.kind === "reject") {
