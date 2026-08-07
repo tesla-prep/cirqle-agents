@@ -11,27 +11,27 @@ import type { CrmResult } from "./contracts.js";
 import { normalizeTelegramText } from "./telegram-text.js";
 
 const TECHNICAL_ERROR =
-  "Не удалось обработать запрос. Попробуйте отправить его ещё раз.";
+  "The request could not be processed. Please send it again.";
 const START_MESSAGE =
-  "Я CRM Update Agent. Могу обсудить запрос, помочь его уточнить и создать или обновить запись либо задачу в HubSpot. Опишите, что нужно сделать.";
+  "I am the CRM Update Agent. I can talk a request through, help you refine it, and create or update a record or task in HubSpot. Describe what you need.";
 
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
   if (!result.task) return "";
   return result.task.status === "created"
-    ? ` Задача создана: ${result.task.taskId}.`
-    : ` Задача обновлена: ${result.task.taskId}.`;
+    ? ` Task created: ${result.task.taskId}.`
+    : ` Task updated: ${result.task.taskId}.`;
 }
 
 function renderResult(result: TelegramResult): string {
-  if (result.kind === "unauthorized") return "У вас нет доступа к CRM Update Agent.";
-  if (result.kind === "invalid_text") return "Отправьте непустой текстовый запрос короче установленного лимита.";
-  if (result.kind === "busy") return "Агент занят. Повторите запрос через несколько секунд.";
+  if (result.kind === "unauthorized") return "You do not have access to the CRM Update Agent.";
+  if (result.kind === "invalid_text") return "Send a non-empty text request shorter than the configured limit.";
+  if (result.kind === "busy") return "The agent is busy. Try again in a few seconds.";
   if (result.kind === "conversation") return result.message;
   if (result.result.status === "review_required") {
-    return `Нужна проверка человеком. Причина: ${result.result.reason}. Данные CRM не изменены.`;
+    return `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`;
   }
-  const action = result.result.status === "created" ? "создана" : "обновлена";
-  return `Запись CRM ${action}: ${result.result.recordId}.${taskSuffix(result.result)}`;
+  const action = result.result.status === "created" ? "created" : "updated";
+  return `CRM record ${action}: ${result.result.recordId}.${taskSuffix(result.result)}`;
 }
 
 export function createCrmTelegramBot(
@@ -43,13 +43,13 @@ export function createCrmTelegramBot(
     await context.reply(
       application.isTelegramUserAuthorized(context.from?.id)
         ? START_MESSAGE
-        : "У вас нет доступа к CRM Update Agent.",
+        : "You do not have access to the CRM Update Agent.",
     );
   });
   bot.on("message:text", async context => {
     const message = normalizeTelegramText(context.update);
     if (!message) {
-      await context.reply("Поддерживаются только текстовые сообщения.");
+      await context.reply("Only text messages are supported.");
       return;
     }
     try {
@@ -62,7 +62,7 @@ export function createCrmTelegramBot(
     }
   });
   bot.on("message", async context => {
-    await context.reply("Поддерживаются только текстовые сообщения.");
+    await context.reply("Only text messages are supported.");
   });
   return bot;
 }
