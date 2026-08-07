@@ -23,6 +23,7 @@ export type AgentOutcomeResult =
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "clarification"; question: string }
+  | { kind: "conversation"; message: string }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
   | { kind: "busy" };
@@ -38,6 +39,13 @@ export class CrmApplication {
   ) {
     this.admission = new BoundedRunAdmission(
       configuration.limits.maxConcurrentRuns,
+    );
+  }
+
+  isTelegramUserAuthorized(senderUserId: number | undefined): boolean {
+    return (
+      senderUserId !== undefined &&
+      this.configuration.allowedTelegramUserIds.has(senderUserId)
     );
   }
 
@@ -71,10 +79,7 @@ export class CrmApplication {
     text: string;
   }): Promise<TelegramResult> {
     const senderUserId = input.senderUserId;
-    if (
-      senderUserId === undefined ||
-      !this.configuration.allowedTelegramUserIds.has(senderUserId)
-    ) {
+    if (!this.isTelegramUserAuthorized(senderUserId)) {
       return { kind: "unauthorized" };
     }
     const text = input.text.trim();
@@ -124,13 +129,17 @@ export class CrmApplication {
       this.telegramState.delete(input.chatId);
       return admitted.value;
     }
+    const assistantText =
+      admitted.value.kind === "clarification"
+        ? admitted.value.question
+        : admitted.value.message;
     this.telegramState.set(input.chatId, {
       outcomeId: state.outcomeId,
       expiresAt: Date.now() + this.configuration.limits.clarificationTtlMs,
       turns: [
         ...state.turns,
         { role: "user", text },
-        { role: "assistant", text: admitted.value.question },
+        { role: "assistant", text: assistantText },
       ],
     });
     return admitted.value;

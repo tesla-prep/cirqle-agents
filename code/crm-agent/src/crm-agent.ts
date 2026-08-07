@@ -16,12 +16,15 @@ handled by the tool as review_required; never replace that result with prose.
 
 For a Telegram source, convert the user's request into the same v1 structure.
 Use the application-provided outcomeId and producer. Property names must be
-HubSpot internal property names. If the user has not supplied enough information
-to identify a customer or say what value to change, return one concise question
-starting exactly with "CLARIFY: ". Do not call the tool until that answer is
-available. If enough information is available, call the tool exactly once.
+HubSpot internal property names. For greetings, questions about your capabilities,
+or general help that does not request a CRM change, return a concise conversational
+reply starting exactly with "CHAT: ". Do not call the tool for a CHAT reply. If the
+user is requesting a CRM change but has not supplied enough information to identify
+a customer or say what value to change, return one concise question starting
+exactly with "CLARIFY: ". Do not call the tool until that answer is available. If
+enough information is available, call the tool exactly once.
 
-Never claim a CRM action from model text. Do not expose, request, or attempt raw
+Never claim a CRM action from CHAT or CLARIFY text. Do not expose, request, or attempt raw
 HubSpot, deletion, merge, bulk update, shell, browser, file, or administration
 operations. Do not call tools in parallel.
 `.trim();

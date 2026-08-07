@@ -30,7 +30,8 @@ type CrmRunOptions = Pick<
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "clarification"; question: string };
+  | { kind: "clarification"; question: string }
+  | { kind: "conversation"; message: string };
 
 class CrmRunEvidenceError extends Error {
   constructor(
@@ -48,17 +49,20 @@ function isHubSpotTool(name: string): boolean {
   return name === MODEL_HUBSPOT_OUTCOME_TOOL_NAME;
 }
 
-function clarification(finalOutput: string): string | undefined {
+export function parseTelegramModelOutput(
+  finalOutput: string,
+): Extract<CrmRunResult, { kind: "clarification" | "conversation" }> | undefined {
   const value = finalOutput.trim();
-  if (
-    !value.startsWith("CLARIFY: ") ||
-    value.length > 1_000 ||
-    !value.endsWith("?")
-  ) {
-    return undefined;
+  if (value.length === 0 || value.length > 1_000) return undefined;
+  if (value.startsWith("CLARIFY: ") && value.endsWith("?")) {
+    const question = value.slice("CLARIFY: ".length).trim();
+    return question ? { kind: "clarification", question } : undefined;
   }
-  const question = value.slice("CLARIFY: ".length).trim();
-  return question || undefined;
+  if (value.startsWith("CHAT: ")) {
+    const message = value.slice("CHAT: ".length).trim();
+    return message ? { kind: "conversation", message } : undefined;
+  }
+  return undefined;
 }
 
 export class CrmAgentRuntime {
@@ -122,8 +126,8 @@ export class CrmAgentRuntime {
       if (typeof run.finalOutput !== "string") {
         throw new CrmRunEvidenceError("invalid_clarification");
       }
-      const question = clarification(run.finalOutput);
-      if (question) return { kind: "clarification", question };
+      const response = parseTelegramModelOutput(run.finalOutput);
+      if (response) return response;
       throw new CrmRunEvidenceError("invalid_clarification");
     }
     throw new CrmRunEvidenceError("tool_missing");
