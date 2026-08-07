@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import { TemporalClientError } from "@cirqle/orchestration";
@@ -6,6 +6,7 @@ import { TemporalClientError } from "@cirqle/orchestration";
 import type { InvoiceMcpIngressConfiguration } from "../config.js";
 import { InvoiceHttpError } from "../invoice/http-client.js";
 import { InvoiceIngressClient } from "../invoice/ingress-client.js";
+import type { OpenRunResponse } from "../invoice/contracts.js";
 import type { RunId } from "../invoice/identifiers.js";
 import type {
   InvoiceRunOwner,
@@ -20,6 +21,16 @@ import { boundedInvoiceText, InvoiceInputError } from "../invoice-input.js";
 import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 
 const STATUS_POLL_INTERVAL_MS = 2_000;
+
+/**
+ * GBrain replays a command when its key repeats, so a retry of the same
+ * logical attempt has to produce the same key. Deriving it from the attempt
+ * beats asking the calling model to remember one.
+ */
+function commandRequestId(parts: readonly string[]): string {
+  const digest = createHash("sha256").update(parts.join("\u0000")).digest("hex");
+  return `cmd_${digest.slice(0, 48)}`;
+}
 
 export type InvoiceMcpFailureCode =
   | "busy"
@@ -117,7 +128,7 @@ export class InvoiceMcpApplication {
     provider?: PaymentDraftProvider;
   }): Promise<InvoiceMcpRunState> {
     try {
-      const identity = this.identity(input.actorId);
+      const identity = this.identity(input.actorId, randomUUID());
       const source = input.attachment
         ? await this.invoiceApi.createAttachmentSource(
             identity,
@@ -169,7 +180,10 @@ export class InvoiceMcpApplication {
     try {
       const clarification = await this.invoiceApi.appendClarification({
         runId: input.runId as RunId,
-        identity: this.identity(input.actorId),
+        identity: this.identity(
+          input.actorId,
+          commandRequestId(["clarify", input.runId, input.text]),
+        ),
         text: boundedInvoiceText(
           input.text,
           Math.min(this.configuration.limits.maxTextCharacters, 5_000),
@@ -190,7 +204,10 @@ export class InvoiceMcpApplication {
     try {
       const recorded = await this.invoiceApi.recordCommand({
         runId: input.runId as RunId,
-        identity: this.identity(input.actorId),
+        identity: this.identity(
+          input.actorId,
+          commandRequestId(["provider", input.runId, input.provider]),
+        ),
         kind: "provider",
         provider: input.provider,
       });
@@ -215,9 +232,13 @@ export class InvoiceMcpApplication {
     runId: string;
   }): Promise<InvoiceMcpRunState> {
     try {
+      await this.recoverQueuedRun(input.actorId);
       const recorded = await this.invoiceApi.recordCommand({
         runId: input.runId as RunId,
-        identity: this.identity(input.actorId),
+        identity: this.identity(
+          input.actorId,
+          commandRequestId(["cancel", input.runId]),
+        ),
         kind: "cancel",
       });
       if (recorded.kind !== "cancel") {
@@ -244,7 +265,11 @@ export class InvoiceMcpApplication {
   }): Promise<InvoiceMcpRunReport | { runId: null }> {
     try {
       const owner: InvoiceRunOwner = { channel: "mcp", actorId: input.actorId };
-      const runId = await this.resolveRunId(input.actorId, input.runId);
+      const open = await this.recoverQueuedRun(input.actorId);
+      const runId = (input.runId ??
+        (open.status === "open" ? open.runId : undefined)) as
+        | RunId
+        | undefined;
       if (!runId) {
         return { runId: null };
       }
@@ -279,23 +304,34 @@ export class InvoiceMcpApplication {
     }
   }
 
-  /** Without this, a caller that lost its runId could not reach its own run. */
-  private async resolveRunId(
+  private identity(
     actorId: string,
-    runId: string | undefined,
-  ): Promise<RunId | undefined> {
-    if (runId !== undefined) {
-      return runId as RunId;
-    }
+    requestId: string,
+  ): McpInvoiceActorIdentity {
+    return { channel: "mcp", actorId, requestId };
+  }
+
+  /**
+   * Telegram restarts a queued run on the next inbound message. Without the
+   * same step an MCP run whose Temporal start failed after GBrain created it
+   * stays open forever: status and cancel both reach a workflow that is not
+   * there, and every new submit answers busy.
+   */
+  private async recoverQueuedRun(actorId: string): Promise<OpenRunResponse> {
     const open = await this.invoiceApi.findOpenInvoiceRun({
       channel: "mcp",
       actorId,
     });
-    return open.status === "open" ? open.runId : undefined;
-  }
-
-  private identity(actorId: string): McpInvoiceActorIdentity {
-    return { channel: "mcp", actorId, requestId: randomUUID() };
+    if (open.status === "open" && open.state === "queued") {
+      await this.temporal.recover({
+        runId: open.runId,
+        snapshotId: open.snapshotId,
+        inputRevisionId: open.inputRevisionId,
+        ...(open.draftProvider ? { draftProvider: open.draftProvider } : {}),
+        idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
+      });
+    }
+    return open;
   }
 
   private bounded(text: string): string {
