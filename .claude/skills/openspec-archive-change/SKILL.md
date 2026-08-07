@@ -6,32 +6,23 @@ compatibility: Requires openspec CLI.
 metadata:
   author: openspec
   version: "1.0"
-  generatedBy: "1.3.0"
+  generatedBy: "1.4.1"
 ---
 
 Archive a completed change in the experimental workflow.
 
-**Input**: Optionally specify a change name. If omitted, infer the change from conversation context when clear; otherwise inspect active changes and auto-select the only active change. Prompt only when multiple active changes remain plausible.
+**Input**: Optionally specify a change name. If omitted, check if it can be inferred from conversation context. If vague or ambiguous you MUST prompt for available changes.
 
 **Steps**
 
-1. **Select the change**
+1. **If no change name provided, prompt for selection**
 
-   If a change name was provided, use it.
-
-   If no change name was provided:
-   - Infer from conversation context when a current change/proposal is clear
-   - Otherwise run `openspec list --json` to get available changes
-   - If exactly one active change exists, auto-select it
-   - If no active changes exist, report that there is nothing to archive
-   - If multiple active changes exist and context is unclear, use the **AskUserQuestion tool** to let the user select
+   Run `openspec list --json` to get available changes. Use the **AskUserQuestion tool** to let the user select.
 
    Show only active changes (not already archived).
    Include the schema used for each change if available.
 
-   Always announce: "Using change: <name>" and how to override (e.g., `/opsx:archive <other>`).
-
-   **IMPORTANT**: Do not prompt when exactly one active change exists or conversation context clearly identifies the intended change.
+   **IMPORTANT**: Do NOT guess or auto-select a change. Always let the user choose.
 
 2. **Check artifact completion status**
 
@@ -39,7 +30,10 @@ Archive a completed change in the experimental workflow.
 
    Parse the JSON to understand:
    - `schemaName`: The workflow being used
+   - `planningHome`, `changeRoot`, `artifactPaths`, and `actionContext`: path and scope context
    - `artifacts`: List of artifacts with their status (`done` or other)
+
+   If status reports `actionContext.mode: "workspace-planning"`, explain that workspace archive is not supported in this slice and STOP. Do not move workspace changes into repo-local archives or edit linked repos.
 
    **If any artifacts are not `done`:**
    - Display warning listing incomplete artifacts
@@ -61,26 +55,35 @@ Archive a completed change in the experimental workflow.
 
 4. **Assess delta spec sync state**
 
-   Check for delta specs at `openspec/changes/<name>/specs/`. If none exist, proceed without sync-related notes.
+   Use `artifactPaths.specs.existingOutputPaths` from status JSON to check for delta specs. If none exist, proceed without sync prompt.
 
    **If delta specs exist:**
    - Compare each delta spec with its corresponding main spec at `openspec/specs/<capability>/spec.md`
    - Determine what changes would be applied (adds, modifications, removals, renames)
-   - Show a combined summary before archiving
-   - Let `openspec archive "<name>" --yes` sync the delta specs into the main specs automatically
-   - Do not ask whether to sync and do not offer an "archive without syncing" option
+   - Show a combined summary before prompting
 
-   If sync/archive fails, stop and report the blocker; do not manually move the change to archive.
+   **Prompt options:**
+   - If changes needed: "Sync now (recommended)", "Archive without syncing"
+   - If already synced: "Archive now", "Sync anyway", "Cancel"
+
+   If user chooses sync, use Task tool (subagent_type: "general-purpose", prompt: "Use Skill tool to invoke openspec-sync-specs for change '<name>'. Delta spec analysis: <include the analyzed delta spec summary>"). Proceed to archive regardless of choice.
 
 5. **Perform the archive**
 
+   Create an `archive` directory under `planningHome.changesDir` if it doesn't exist:
    ```bash
-   openspec archive "<name>" --yes
+   mkdir -p "<planningHome.changesDir>/archive"
    ```
 
-   Do not pass `--skip-specs`. The archive command updates main specs for delta specs and moves the change to `openspec/changes/archive/YYYY-MM-DD-<name>/`.
+   Generate target name using current date: `YYYY-MM-DD-<change-name>`
 
-   **If target already exists:** Fail with error, suggest renaming existing archive or using a different date.
+   **Check if target already exists:**
+   - If yes: Fail with error, suggest renaming existing archive or using different date
+   - If no: Move `changeRoot` to the archive directory
+
+   ```bash
+   mv "<changeRoot>" "<planningHome.changesDir>/archive/YYYY-MM-DD-<name>"
+   ```
 
 6. **Display summary**
 
@@ -88,7 +91,7 @@ Archive a completed change in the experimental workflow.
    - Change name
    - Schema that was used
    - Archive location
-   - Spec sync status (synced / no delta specs)
+   - Whether specs were synced (if applicable)
    - Note about any warnings (incomplete artifacts/tasks)
 
 **Output On Success**
@@ -98,21 +101,17 @@ Archive a completed change in the experimental workflow.
 
 **Change:** <change-name>
 **Schema:** <schema-name>
-**Archived to:** openspec/changes/archive/YYYY-MM-DD-<name>/
-**Specs:** ✓ Synced to main specs (or "No delta specs")
+**Archived to:** the archive path derived from `planningHome.changesDir`/YYYY-MM-DD-<name>/
+**Specs:** ✓ Synced to main specs (or "No delta specs" or "Sync skipped")
 
 All artifacts complete. All tasks complete.
 ```
 
 **Guardrails**
-- Auto-select the inferred/current change, or the only active change, when no name is provided
-- Prompt for change selection only when multiple active changes are plausible and context is unclear
+- Always prompt for change selection if not provided
 - Use artifact graph (openspec status --json) for completion checking
 - Don't block archive on warnings - just inform and confirm
 - Preserve .openspec.yaml when moving to archive (it moves with the directory)
 - Show clear summary of what happened
-- Use `openspec archive "<name>" --yes` so CLI confirmation prompts are skipped after skill-level checks
-- Never pass `--skip-specs`
-- If delta specs exist, always run the sync assessment and show the combined summary before archive
-- Never ask whether to sync and never archive without syncing delta specs
-- If sync/archive fails, do not manually move the change; report the failure
+- If sync is requested, use openspec-sync-specs approach (agent-driven)
+- If delta specs exist, always run the sync assessment and show the combined summary before prompting
