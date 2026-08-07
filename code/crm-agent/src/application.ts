@@ -3,7 +3,11 @@ import type { Agent } from "@openai/agents";
 import { BoundedRunAdmission } from "./admission.js";
 import type { CrmAgentConfiguration } from "./config.js";
 import type { ConversationOutcome, CrmResult } from "./contracts.js";
-import type { CrmAgentRuntime, CrmRunResult } from "./runtime.js";
+import type {
+  CrmAgentRuntime,
+  CrmRunResult,
+  CrmRunState,
+} from "./runtime.js";
 
 type TelegramTurn = { role: "user" | "assistant"; text: string };
 type TelegramState = {
@@ -29,7 +33,7 @@ export class CrmApplication {
 
   constructor(
     private readonly configuration: CrmAgentConfiguration,
-    private readonly agent: Agent<unknown>,
+    private readonly agent: Agent<CrmRunState>,
     private readonly runtime: CrmAgentRuntime,
   ) {
     this.admission = new BoundedRunAdmission(

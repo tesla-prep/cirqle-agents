@@ -25,7 +25,9 @@ function constantTimeEqual(actual: string, expected: string): boolean {
   );
 }
 
-function bodyString(value: unknown): string | undefined {
+function bodyString(
+  value: string | string[] | undefined,
+): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 

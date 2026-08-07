@@ -13,5 +13,26 @@ export default tseslint.config(
         process: "readonly",
       },
     },
+    rules: {
+      "@typescript-eslint/no-restricted-types": [
+        "error",
+        {
+          types: {
+            unknown: {
+              message:
+                "Use a concrete type (for example CrmRunState or JsonValue) instead of unknown.",
+            },
+          },
+        },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "TSUnknownKeyword",
+          message:
+            "Use a concrete type (for example CrmRunState or JsonValue) instead of unknown.",
+        },
+      ],
+    },
   },
 );

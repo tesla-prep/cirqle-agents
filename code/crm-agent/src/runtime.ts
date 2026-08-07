@@ -48,8 +48,7 @@ function isHubSpotTool(name: string): boolean {
   return name === MODEL_HUBSPOT_OUTCOME_TOOL_NAME;
 }
 
-function clarification(finalOutput: unknown): string | undefined {
-  if (typeof finalOutput !== "string") return undefined;
+function clarification(finalOutput: string): string | undefined {
   const value = finalOutput.trim();
   if (
     !value.startsWith("CLARIFY: ") ||
@@ -107,7 +106,7 @@ export class CrmAgentRuntime {
   }
 
   async run(
-    agent: Agent<unknown>,
+    agent: Agent<CrmRunState>,
     input: string,
     options: CrmRunOptions,
   ): Promise<CrmRunResult> {
@@ -120,6 +119,9 @@ export class CrmAgentRuntime {
     if (state.evidenceError) throw new CrmRunEvidenceError(state.evidenceError);
     if (state.result) return { kind: "terminal", result: state.result };
     if (options.source === "telegram") {
+      if (typeof run.finalOutput !== "string") {
+        throw new CrmRunEvidenceError("invalid_clarification");
+      }
       const question = clarification(run.finalOutput);
       if (question) return { kind: "clarification", question };
       throw new CrmRunEvidenceError("invalid_clarification");

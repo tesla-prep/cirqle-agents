@@ -27,6 +27,10 @@ type ToolDefinition = Awaited<
   ReturnType<MCPServerStreamableHttp["listTools"]>
 >[number];
 
+type JsonPrimitive = string | number | boolean | null;
+type JsonObject = { [key: string]: JsonValue };
+type JsonValue = JsonPrimitive | JsonValue[] | JsonObject;
+
 class HubSpotMcpError extends Error {
   constructor(
     readonly code: "binding" | "connect" | "contract" | "invalid_output",
@@ -36,14 +40,18 @@ class HubSpotMcpError extends Error {
   }
 }
 
+function parseJsonValue(raw: string): JsonValue {
+  return JSON.parse(raw) as JsonValue;
+}
+
 export function requireBoundHubSpotToolArguments(
   state: CrmRunState,
-  rawArguments: unknown,
+  rawArguments: string | object | null,
 ): ConversationOutcome {
   try {
     const parsedArguments =
       typeof rawArguments === "string"
-        ? (JSON.parse(rawArguments) as unknown)
+        ? parseJsonValue(rawArguments)
         : rawArguments;
     const outcome = conversationOutcomeSchema.parse(parsedArguments);
     if (
@@ -61,8 +69,8 @@ export function requireBoundHubSpotToolArguments(
   }
 }
 
-function canonicalJson(value: unknown): string {
-  const canonicalize = (input: unknown): unknown => {
+function canonicalJson(value: JsonValue): string {
+  const canonicalize = (input: JsonValue): JsonValue => {
     if (Array.isArray(input)) return input.map(canonicalize);
     if (typeof input !== "object" || input === null) return input;
     return Object.fromEntries(
@@ -82,23 +90,23 @@ function requireExactOutcomeContract(tools: ToolDefinition[]): void {
   if (
     tools.length !== 1 ||
     !tool ||
-    canonicalJson(tool.inputSchema) !== canonicalJson(expectedSchema)
+    canonicalJson(tool.inputSchema as JsonValue) !==
+      canonicalJson(expectedSchema as JsonValue)
   ) {
     throw new HubSpotMcpError("contract");
   }
 }
 
-function unwrapToolOutput(rawOutput: string): unknown {
-  const parsed: unknown = JSON.parse(rawOutput);
+function unwrapToolOutput(rawOutput: string): JsonValue {
+  const parsed = parseJsonValue(rawOutput);
   if (
     typeof parsed === "object" &&
     parsed !== null &&
-    "type" in parsed &&
+    !Array.isArray(parsed) &&
     parsed.type === "text" &&
-    "text" in parsed &&
     typeof parsed.text === "string"
   ) {
-    return JSON.parse(parsed.text);
+    return parseJsonValue(parsed.text);
   }
   return parsed;
 }

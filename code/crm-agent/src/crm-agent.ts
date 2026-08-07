@@ -1,6 +1,7 @@
 import { Agent, type MCPServer } from "@openai/agents";
 
 import { MODEL_HUBSPOT_OUTCOME_TOOL_NAME } from "./hubspot-mcp.js";
+import type { CrmRunState } from "./runtime.js";
 
 const INSTRUCTIONS = `
 You are CIRQLE CRM Update Agent. You receive either a structured source outcome
@@ -28,7 +29,7 @@ operations. Do not call tools in parallel.
 export function createCrmAgent(
   mcpServers: MCPServer[],
   modelName: string,
-): Agent<unknown> {
+): Agent<CrmRunState> {
   return new Agent({
     name: "CIRQLE CRM Update Agent",
     instructions: INSTRUCTIONS,

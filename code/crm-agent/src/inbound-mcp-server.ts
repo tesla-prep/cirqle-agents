@@ -2,10 +2,7 @@ import express, { type Request, type Response } from "express";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import {
-  StreamableHTTPServerTransport,
-  type StreamableHTTPServerTransportOptions,
-} from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import type { CrmApplication } from "./application.js";
@@ -118,11 +115,9 @@ export function createCrmInboundMcpApp(
         return;
       }
       const server = createServer(application, clientId);
-      const transport = new StreamableHTTPServerTransport({
-        sessionIdGenerator: undefined,
-      } as unknown as StreamableHTTPServerTransportOptions);
+      const transport = new StreamableHTTPServerTransport({});
       try {
-        await server.connect(transport as unknown as Transport);
+        await server.connect(transport as Transport);
         await transport.handleRequest(request, response, request.body);
       } catch {
         if (!response.headersSent) {
