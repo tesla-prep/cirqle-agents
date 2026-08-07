@@ -15,6 +15,7 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
+import { InvoiceConversationRuntime } from "./invoice-conversation-runtime.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 import type {
   InvoiceWorkflowState,
@@ -38,7 +39,8 @@ type InvoiceCommand = "reject" | "status" | "cancel";
 type ParsedInvoiceCommand = { command: InvoiceCommand };
 
 export type InvoiceIngressResult =
-  | { kind: "accepted" }
+  | { kind: "accepted"; message?: string }
+  | { kind: "chat"; message: string }
   | { kind: "clarification_accepted" }
   | { kind: "provider_accepted"; provider: PaymentDraftProvider }
   | { kind: "command_accepted"; command: "reject" | "cancel" }
@@ -151,15 +153,18 @@ export class InvoiceIngressApplication {
   private readonly configuration: InvoiceIngressConfiguration;
   private readonly invoiceApi: InvoiceIngressClient;
   private readonly temporal: InvoiceTemporalClient;
+  private readonly conversation: InvoiceConversationRuntime;
 
   constructor(
     configuration: InvoiceIngressConfiguration,
     invoiceApi: InvoiceIngressClient,
     temporal: InvoiceTemporalClient,
+    conversation: InvoiceConversationRuntime,
   ) {
     this.configuration = configuration;
     this.invoiceApi = invoiceApi;
     this.temporal = temporal;
+    this.conversation = conversation;
   }
 
   async handle(message: TelegramInboundMessage): Promise<InvoiceIngressResult> {
@@ -201,6 +206,33 @@ export class InvoiceIngressApplication {
           return await this.handleProviderSelection(message, openRun, actorId);
         }
         return await this.handleOpenRunMessage(message, openRun, actorId);
+      }
+
+      // Only a message with no run behind it can be small talk. Inside an open
+      // run every message is an answer the workflow is already waiting for, and
+      // an attachment is always invoice work, so neither reaches the model.
+      if (message.content.kind === "text") {
+        const frontDoor = await this.conversation.handle(
+          boundedInvoiceText(
+            message.content.text,
+            this.configuration.limits.maxTextCharacters,
+          ),
+          async () => {
+            const started = await this.startRun(message, actorId);
+            return started.kind === "busy" ? "busy" : "started";
+          },
+        );
+        if (frontDoor.kind === "chat") {
+          return { kind: "chat", message: frontDoor.message };
+        }
+        if (frontDoor.kind === "started") {
+          return frontDoor.outcome === "busy"
+            ? { kind: "busy" }
+            : {
+                kind: "accepted",
+                ...(frontDoor.message ? { message: frontDoor.message } : {}),
+              };
+        }
       }
 
       return await this.startRun(message, actorId);
@@ -392,7 +424,12 @@ export function invoiceIngressResultToTelegramReply(
 ): string | undefined {
   switch (result.kind) {
     case "accepted":
-      return "Invoice accepted. The result will arrive in a separate message.";
+      return (
+        result.message ??
+        "Invoice accepted. The result will arrive in a separate message."
+      );
+    case "chat":
+      return result.message;
     case "clarification_accepted":
       return "Clarification accepted.";
     case "provider_accepted":
