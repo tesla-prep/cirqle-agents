@@ -51,16 +51,21 @@ invoice -> queued -> analyzing ----------------------------+
 ## Границы процессов
 
 ```text
-Telegram ingress                         Invoice Worker
-----------------                         --------------
-Telegram allowlist                       OpenAI Agents runtime
-GBrain invoice write                    GBrain read MCP
-Temporal Client start/signal/query       invoice MCP (`analyze_invoice`)
-                                         protected payment-draft MCP (3 tools)
-                                         GBrain invoice read/write
-                                         Telegram delivery
-                                         Temporal Worker
+Telegram ingress        MCP ingress              Invoice Worker
+----------------        -----------             --------------
+Telegram allowlist      bearer allowlist         OpenAI Agents runtime
+GBrain invoice write    GBrain invoice write     GBrain read MCP
+Temporal start/signal   Temporal start/signal    invoice MCP (`analyze_invoice`)
+                        Temporal query           protected payment-draft MCP (3 tools)
+                                                 GBrain invoice read/write
+                                                 Telegram delivery
+                                                 Temporal Worker
 ```
+
+Оба ingress равноправны и пишут в один и тот же run. Ни один из них не видит
+модель. Run, начатый через MCP, не появится в Telegram и наоборот: GBrain
+привязывает run к каналу, который его создал, и отклоняет команды с чужой
+идентичностью.
 
 Ingress никогда не получает model, invoice-analysis MCP или payment-draft MCP
 credentials. Модель видит только GBrain read tools и `analyze_invoice`; draft
@@ -100,6 +105,44 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 ```
 
 Ingress GBrain OAuth client запрашивает scope `invoice`.
+
+## Конфигурация MCP ingress
+
+```sh
+export GBRAIN_URL='https://gbrain.example/'
+export GBRAIN_MCP_INGRESS_CLIENT_ID='cirqle-invoice-mcp-ingress'
+export GBRAIN_MCP_INGRESS_CLIENT_SECRET='deployment secret'
+
+export MCP_INGRESS_HOST='127.0.0.1'
+export MCP_INGRESS_PORT='8790'
+export MCP_INGRESS_ACTOR_TOKENS='andrey=<не менее 32 символов>'
+
+export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
+export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
+export TEMPORAL_API_KEY='deployment secret'
+export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
+```
+
+`MCP_INGRESS_ACTOR_TOKENS` — список пар `actorId=token` через запятую. `actorId`
+становится владельцем run в GBrain; токен хранится в процессе только как
+SHA-256. Процесс слушает `POST /mcp` открытым HTTP на loopback и обязан стоять
+за тем же TLS-терминатором, что и GBrain.
+
+Подключение клиента:
+
+```sh
+claude mcp add --transport http cirqle-invoice https://invoice.example/mcp \
+  --header "Authorization: Bearer <token>"
+```
+
+У одного actor одновременно открыт максимум один run — то же правило, что и
+один run на чат в Telegram. `get_invoice_status` без `runId` возвращает текущий
+открытый run, поэтому потерянный идентификатор не блокирует actor до idle
+timeout.
+
+Инвойс передаётся как `text` либо как `attachmentBase64` вместе с `mediaType`.
+Вложение упирается в контекст вызывающей модели, а не в транспорт: 256 KB PDF —
+это порядка 90k токенов у неё в окне. Для больших файлов надёжнее текст.
 
 ## Конфигурация Worker
 
@@ -153,7 +196,9 @@ namespace.
 
 | Переменная | Процесс | Default |
 | --- | --- | ---: |
-| `MAX_TEXT_CHARACTERS` | ingress | `20000` |
+| `MAX_TEXT_CHARACTERS` | оба ingress | `20000` |
+| `MCP_INGRESS_MAX_ATTACHMENT_BYTES` | MCP ingress | `262144` |
+| `MCP_INGRESS_STATUS_WAIT_MS` | MCP ingress | `25000` |
 | `MAX_MEDIA_BYTES` | ingress | `10485760` |
 | `GBRAIN_TIMEOUT_MS` | оба | `30000` |
 | `TEMPORAL_RPC_TIMEOUT_MS` | оба | `10000` |
@@ -176,6 +221,7 @@ npm run check --workspace @cirqle/invoice-agent
 npm run build --workspace @cirqle/invoice-agent
 npm run start:worker --workspace @cirqle/invoice-agent
 npm run start:ingress --workspace @cirqle/invoice-agent
+npm run start:mcp --workspace @cirqle/invoice-agent
 ```
 
 Worker выполняет preflight Temporal, GBrain invoice API и MCP/tool contracts до polling
