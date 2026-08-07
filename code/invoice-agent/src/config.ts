@@ -1,8 +1,15 @@
+import { createHash } from "node:crypto";
+
 import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
 import { z } from "zod";
 
 const positiveInteger = z.coerce.number().int().positive();
 const MAX_INVOICE_MEDIA_BYTES = 10 * 1024 * 1024;
+// An MCP caller has to inline an attachment as base64 inside a tool argument,
+// which lands in the calling model's context. 256 KB of PDF is already ~90k
+// tokens there, so the ceiling is a context budget, not a transport limit.
+const MAX_MCP_ATTACHMENT_BYTES = 256 * 1024;
+const MIN_MCP_ACTOR_TOKEN_CHARACTERS = 32;
 const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
 const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.-]+:[0-9]+$/);
 const gbrainClientId = z.string().trim().regex(/^gbrain_cl_[a-f0-9]{64}$/);
@@ -87,6 +94,33 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
   INVOICE_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
 });
 
+const mcpActorIdSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .max(200)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/);
+
+const mcpIngressEnvironmentSchema = temporalEnvironmentSchema.extend({
+  GBRAIN_URL: serviceUrl,
+  GBRAIN_MCP_INGRESS_CLIENT_ID: gbrainClientId,
+  GBRAIN_MCP_INGRESS_CLIENT_SECRET_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("GBRAIN_MCP_INGRESS_CLIENT_SECRET"),
+  MCP_INGRESS_HOST: z.string().trim().min(1).default("127.0.0.1"),
+  MCP_INGRESS_PORT: positiveInteger.max(65_535).default(8790),
+  MCP_INGRESS_ACTOR_TOKENS: z.string().trim().min(1),
+  MCP_INGRESS_MAX_ATTACHMENT_BYTES: positiveInteger
+    .max(MAX_MCP_ATTACHMENT_BYTES)
+    .default(MAX_MCP_ATTACHMENT_BYTES),
+  MCP_INGRESS_STATUS_WAIT_MS: positiveInteger.max(25_000).default(25_000),
+  MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
+  GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
+  INVOICE_IDLE_TIMEOUT_MS: positiveInteger.default(30 * 24 * 60 * 60 * 1_000),
+});
+
 const telegramUserIdSchema = z.coerce.number().int().positive();
 
 export interface TemporalConfiguration extends TemporalConnectionConfiguration {
@@ -138,6 +172,20 @@ export interface InvoiceWorkerConfiguration {
   };
 }
 
+export interface InvoiceMcpIngressConfiguration {
+  temporal: TemporalConfiguration;
+  invoiceApi: InvoiceApiConfiguration;
+  http: { host: string; port: number };
+  /** Keyed by SHA-256 of the bearer token so no raw token is held in memory. */
+  actorIdByTokenHash: ReadonlyMap<string, string>;
+  limits: {
+    maxTextCharacters: number;
+    maxAttachmentBytes: number;
+    statusWaitMs: number;
+    workflowIdleTimeoutMs: number;
+  };
+}
+
 export class InvoiceAgentConfigurationError extends Error {
   constructor(message: string) {
     super(message);
@@ -173,6 +221,35 @@ function parseTelegramAllowlist(value: string): ReadonlySet<number> {
   }
 
   return allowlist;
+}
+
+function parseMcpActorTokens(value: string): ReadonlyMap<string, string> {
+  const actorIdByTokenHash = new Map<string, string>();
+
+  for (const entry of value.split(",")) {
+    const separator = entry.indexOf("=");
+    if (separator <= 0) {
+      throw new InvoiceAgentConfigurationError(
+        "MCP_INGRESS_ACTOR_TOKENS must contain comma-separated actorId=token pairs.",
+      );
+    }
+    const actorId = mcpActorIdSchema.parse(entry.slice(0, separator));
+    const token = entry.slice(separator + 1).trim();
+    if (token.length < MIN_MCP_ACTOR_TOKEN_CHARACTERS) {
+      throw new InvoiceAgentConfigurationError(
+        `MCP ingress token for ${actorId} is shorter than ${MIN_MCP_ACTOR_TOKEN_CHARACTERS} characters.`,
+      );
+    }
+    const tokenHash = createHash("sha256").update(token).digest("hex");
+    if (actorIdByTokenHash.has(tokenHash)) {
+      throw new InvoiceAgentConfigurationError(
+        "MCP_INGRESS_ACTOR_TOKENS reuses one token for more than one actor.",
+      );
+    }
+    actorIdByTokenHash.set(tokenHash, actorId);
+  }
+
+  return actorIdByTokenHash;
 }
 
 function temporalConfiguration(parsed: {
@@ -288,6 +365,43 @@ export function readInvoiceWorkerConfiguration(
     }
     throw new InvoiceAgentConfigurationError(
       "Invoice Worker deployment configuration is invalid.",
+    );
+  }
+}
+
+export function readInvoiceMcpIngressConfiguration(
+  environment: NodeJS.ProcessEnv = process.env,
+): InvoiceMcpIngressConfiguration {
+  try {
+    const parsed = mcpIngressEnvironmentSchema.parse(environment);
+
+    return {
+      temporal: temporalConfiguration(parsed),
+      invoiceApi: {
+        baseUrl: parsed.GBRAIN_URL,
+        clientId: parsed.GBRAIN_MCP_INGRESS_CLIENT_ID,
+        clientSecret: readSecretReference(
+          environment,
+          parsed.GBRAIN_MCP_INGRESS_CLIENT_SECRET_ENV,
+        ),
+        scope: "invoice",
+        timeoutMs: parsed.GBRAIN_TIMEOUT_MS,
+      },
+      http: { host: parsed.MCP_INGRESS_HOST, port: parsed.MCP_INGRESS_PORT },
+      actorIdByTokenHash: parseMcpActorTokens(parsed.MCP_INGRESS_ACTOR_TOKENS),
+      limits: {
+        maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
+        maxAttachmentBytes: parsed.MCP_INGRESS_MAX_ATTACHMENT_BYTES,
+        statusWaitMs: parsed.MCP_INGRESS_STATUS_WAIT_MS,
+        workflowIdleTimeoutMs: parsed.INVOICE_IDLE_TIMEOUT_MS,
+      },
+    };
+  } catch (error) {
+    if (error instanceof InvoiceAgentConfigurationError) {
+      throw error;
+    }
+    throw new InvoiceAgentConfigurationError(
+      "Invoice MCP ingress deployment configuration is invalid.",
     );
   }
 }
