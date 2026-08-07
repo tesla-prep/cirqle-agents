@@ -18,6 +18,11 @@ const supportedMediaTypes = [
 ] as const;
 
 type SupportedMediaType = (typeof supportedMediaTypes)[number];
+const supportedPhotoMediaTypes: readonly SupportedMediaType[] = [
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+];
 
 export interface LocalInvoiceMedia {
   directory: string;
@@ -46,6 +51,7 @@ const telegramGetFileResponseSchema = z.object({
 
 function mediaMetadata(message: TelegramInboundMessage): {
   fileId: string;
+  acceptedMediaTypes: readonly SupportedMediaType[];
   declaredByteSize?: number;
   declaredMediaType?: string;
 } {
@@ -58,12 +64,14 @@ function mediaMetadata(message: TelegramInboundMessage): {
 
   return {
     fileId: message.content.fileId,
+    acceptedMediaTypes:
+      message.content.kind === "photo"
+        ? supportedPhotoMediaTypes
+        : supportedMediaTypes,
     ...(message.content.byteSize !== undefined
       ? { declaredByteSize: message.content.byteSize }
       : {}),
-    ...(message.content.kind === "photo"
-      ? { declaredMediaType: "image/jpeg" }
-      : message.content.mimeType
+    ...(message.content.kind === "document" && message.content.mimeType
         ? { declaredMediaType: message.content.mimeType }
         : {}),
   };
@@ -185,7 +193,11 @@ async function downloadSingleTelegramInvoiceMedia(options: {
     const bytes = await readResponseBounded(fileResponse, options.maxBytes);
     const mediaType = detectMediaType(bytes);
 
-    if (!mediaType || (metadata.declaredMediaType && metadata.declaredMediaType !== mediaType)) {
+    if (
+      !mediaType ||
+      !metadata.acceptedMediaTypes.includes(mediaType) ||
+      (metadata.declaredMediaType && metadata.declaredMediaType !== mediaType)
+    ) {
       throw new TelegramMediaError("type");
     }
 

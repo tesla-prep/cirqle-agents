@@ -366,7 +366,7 @@ const stateLabels: Readonly<Record<InvoiceWorkflowState, string>> = {
 
 export function invoiceIngressResultToTelegramReply(
   result: InvoiceIngressResult,
-): string {
+): string | undefined {
   switch (result.kind) {
     case "accepted":
       return "Инвойс принят в обработку. Результат придёт отдельным сообщением.";
@@ -377,7 +377,7 @@ export function invoiceIngressResultToTelegramReply(
     case "command_accepted":
       return result.command === "reject"
           ? "Инвойс отклонён."
-          : "Команда отмены принята.";
+          : undefined;
     case "status":
       return `Статус инвойса: ${stateLabels[result.status.state]}.`;
     case "no_active_run":
