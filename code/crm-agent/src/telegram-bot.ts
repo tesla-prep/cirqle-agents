@@ -12,6 +12,8 @@ import { normalizeTelegramText } from "./telegram-text.js";
 
 const TECHNICAL_ERROR =
   "Не удалось обработать запрос. Попробуйте отправить его ещё раз.";
+const START_MESSAGE =
+  "Я CRM Update Agent. Могу обсудить запрос, помочь его уточнить и создать или обновить запись либо задачу в HubSpot. Опишите, что нужно сделать.";
 
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
   if (!result.task) return "";
@@ -25,6 +27,7 @@ function renderResult(result: TelegramResult): string {
   if (result.kind === "invalid_text") return "Отправьте непустой текстовый запрос короче установленного лимита.";
   if (result.kind === "busy") return "Агент занят. Повторите запрос через несколько секунд.";
   if (result.kind === "clarification") return result.question;
+  if (result.kind === "conversation") return result.message;
   if (result.result.status === "review_required") {
     return `Нужна проверка человеком. Причина: ${result.result.reason}. Данные CRM не изменены.`;
   }
@@ -37,6 +40,13 @@ export function createCrmTelegramBot(
   application: CrmApplication,
 ): Bot {
   const bot = new Bot(token);
+  bot.command("start", async context => {
+    await context.reply(
+      application.isTelegramUserAuthorized(context.from?.id)
+        ? START_MESSAGE
+        : "У вас нет доступа к CRM Update Agent.",
+    );
+  });
   bot.on("message:text", async context => {
     const message = normalizeTelegramText(context.update);
     if (!message) {

@@ -12,6 +12,7 @@ import {
   parseHubSpotToolOutput,
   requireBoundHubSpotToolArguments,
 } from "./hubspot-mcp.js";
+import { parseTelegramModelOutput } from "./telegram-model-output.js";
 
 type RunSource = "approved_agent" | "telegram";
 export type CrmRunState = {
@@ -30,7 +31,8 @@ type CrmRunOptions = Pick<
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "clarification"; question: string };
+  | { kind: "clarification"; question: string }
+  | { kind: "conversation"; message: string };
 
 class CrmRunEvidenceError extends Error {
   constructor(
@@ -46,19 +48,6 @@ class CrmRunEvidenceError extends Error {
 
 function isHubSpotTool(name: string): boolean {
   return name === MODEL_HUBSPOT_OUTCOME_TOOL_NAME;
-}
-
-function clarification(finalOutput: string): string | undefined {
-  const value = finalOutput.trim();
-  if (
-    !value.startsWith("CLARIFY: ") ||
-    value.length > 1_000 ||
-    !value.endsWith("?")
-  ) {
-    return undefined;
-  }
-  const question = value.slice("CLARIFY: ".length).trim();
-  return question || undefined;
 }
 
 export class CrmAgentRuntime {
@@ -122,8 +111,8 @@ export class CrmAgentRuntime {
       if (typeof run.finalOutput !== "string") {
         throw new CrmRunEvidenceError("invalid_clarification");
       }
-      const question = clarification(run.finalOutput);
-      if (question) return { kind: "clarification", question };
+      const response = parseTelegramModelOutput(run.finalOutput);
+      if (response) return response;
       throw new CrmRunEvidenceError("invalid_clarification");
     }
     throw new CrmRunEvidenceError("tool_missing");
