@@ -117,7 +117,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
   async recordCommand(options: {
     runId: RunId;
     identity: InvoiceActorIdentity;
-    kind: "provider" | "reject" | "cancel";
+    kind: "provider" | "cancel";
     provider?: PaymentDraftProvider;
   }): Promise<
     | {

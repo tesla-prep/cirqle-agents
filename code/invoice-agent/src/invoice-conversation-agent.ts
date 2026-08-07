@@ -62,8 +62,8 @@ Reply in the language the user wrote in.
 
 You accept an invoice as text, PDF, or photo, read it, ask for anything missing,
 and prepare a payment draft in Revolut, Mercury, or Wise once the user picks a
-bank. Every draft is unfunded and unsent — a human funds or approves it. /reject
-and /cancel drop an invoice, /status reports where a run stands.
+bank. Every draft is unfunded and unsent — a human funds or approves it. /cancel
+drops an invoice, /status reports where a run stands.
 `.trim();
 
 export function createInvoiceConversationAgent(

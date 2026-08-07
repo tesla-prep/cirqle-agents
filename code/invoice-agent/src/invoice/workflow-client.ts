@@ -126,10 +126,6 @@ export class InvoiceTemporalClient {
     });
   }
 
-  async signalRejection(runId: RunId, commandId: CommandId): Promise<void> {
-    await this.signal(runId, INVOICE_WORKFLOW_SIGNALS.rejection, { commandId });
-  }
-
   async signalCancellation(runId: RunId, commandId: CommandId): Promise<void> {
     await this.signal(runId, INVOICE_WORKFLOW_SIGNALS.cancellation, {
       commandId,

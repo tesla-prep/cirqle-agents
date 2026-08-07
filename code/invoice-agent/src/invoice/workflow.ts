@@ -182,6 +182,10 @@ export async function invoiceWorkflow(
       cancellationRequested = true;
     }
   };
+  // /reject is gone from the ingress, but a run started before that change can
+  // still carry an invoiceRejection in its history and replays for up to the
+  // idle timeout. The handler stays so those replays keep resolving the same
+  // way; nothing sends this signal any more.
   setHandler(rejectionSignal, requestCancellation);
   setHandler(cancellationSignal, requestCancellation);
 

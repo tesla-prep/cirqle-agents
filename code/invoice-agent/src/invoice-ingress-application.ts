@@ -35,7 +35,7 @@ import {
   type PaymentDraftProvider,
 } from "./payment-draft-domain.js";
 
-type InvoiceCommand = "reject" | "status" | "cancel";
+type InvoiceCommand = "status" | "cancel";
 type ParsedInvoiceCommand = { command: InvoiceCommand };
 
 export type InvoiceIngressResult =
@@ -43,7 +43,7 @@ export type InvoiceIngressResult =
   | { kind: "chat"; message: string }
   | { kind: "clarification_accepted" }
   | { kind: "provider_accepted"; provider: PaymentDraftProvider }
-  | { kind: "command_accepted"; command: "reject" | "cancel" }
+  | { kind: "command_accepted" }
   | { kind: "status"; status: InvoiceWorkflowStatus }
   | { kind: "no_active_run" }
   | { kind: "draft_in_progress" }
@@ -68,7 +68,7 @@ function parseCommand(message: TelegramInboundMessage): ParsedInvoiceCommand | u
   if (message.content.kind !== "text") {
     return undefined;
   }
-  const match = /^\/(reject|status|cancel)(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/.exec(
+  const match = /^\/(status|cancel)(?:@[A-Za-z0-9_]+)?(?:\s+(\S+))?$/.exec(
     message.content.text.trim(),
   );
   const command = match?.[1] as InvoiceCommand | undefined;
@@ -381,7 +381,7 @@ export class InvoiceIngressApplication {
       };
     }
     if (
-      (command === "cancel" || command === "reject") &&
+      command === "cancel" &&
       !isInvoiceWorkflowCancellable(openRun.state)
     ) {
       return openRun.state === "creating_draft"
@@ -394,13 +394,9 @@ export class InvoiceIngressApplication {
       kind: command,
     });
 
-    if (recorded.kind === "reject") {
-      await this.temporal.signalRejection(openRun.runId, recorded.commandId);
-      return { kind: "command_accepted", command: "reject" };
-    }
     if (recorded.kind === "cancel") {
       await this.temporal.signalCancellation(openRun.runId, recorded.commandId);
-      return { kind: "command_accepted", command: "cancel" };
+      return { kind: "command_accepted" };
     }
     throw new Error("Recorded invoice command has an unsupported kind.");
   }
@@ -435,9 +431,9 @@ export function invoiceIngressResultToTelegramReply(
     case "provider_accepted":
       return `Bank ${result.provider} selected. Creating the draft.`;
     case "command_accepted":
-      return result.command === "reject"
-          ? "Invoice rejected."
-          : undefined;
+      // The workflow delivers the cancellation notice itself, so an immediate
+      // acknowledgement here would only contradict it.
+      return undefined;
     case "status":
       return `Invoice status: ${stateLabels[result.status.state]}.`;
     case "no_active_run":
