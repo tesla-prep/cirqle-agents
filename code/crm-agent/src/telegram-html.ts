@@ -134,7 +134,7 @@ function isTableSeparator(cells: readonly string[]): boolean {
 }
 
 interface RenderedTable {
-  lines: string[];
+  html: string;
   nextLineIndex: number;
 }
 
@@ -175,11 +175,11 @@ function renderTable(
   }
 
   return {
-    lines: rows.flatMap((row, rowIndex) => {
+    html: `<ul>${rows.map(row => {
       const primary = row[0] ?? "";
-      const renderedRow = [
-        primary ? `• <b>${renderInlineMarkdown(primary)}</b>` : "•",
-      ];
+      const renderedRow = primary
+        ? [`<b>${renderInlineMarkdown(primary)}</b>`]
+        : [];
 
       for (let columnIndex = 1; columnIndex < headers.length; columnIndex += 1) {
         const value = row[columnIndex] ?? "";
@@ -187,32 +187,55 @@ function renderTable(
           continue;
         }
         renderedRow.push(
-          `  <b>${renderInlineMarkdown(headers[columnIndex] ?? "")}:</b> ${renderInlineMarkdown(value)}`,
+          `<b>${renderInlineMarkdown(headers[columnIndex] ?? "")}:</b> ${renderInlineMarkdown(value)}`,
         );
       }
-
-      if (rowIndex < rows.length - 1) {
-        renderedRow.push("");
-      }
-      return renderedRow;
-    }),
+      return `<li>${renderedRow.join("<br>") || "—"}</li>`;
+    }).join("")}</ul>`,
     nextLineIndex,
   };
 }
 
-export function renderTelegramHtml(markdown: string): string {
-  const rendered: string[] = [];
+export function renderTelegramRichHtml(markdown: string): string {
+  const renderedBlocks: string[] = [];
+  const paragraphLines: string[] = [];
+  let listKind: "ol" | "ul" | undefined;
+  let listItems: string[] = [];
   let fencedCode: string[] | undefined;
   const sourceLines = markdown.split("\n");
   let lineIndex = 0;
+
+  const flushParagraph = (): void => {
+    if (paragraphLines.length === 0) return;
+    renderedBlocks.push(`<p>${paragraphLines.join("<br>")}</p>`);
+    paragraphLines.length = 0;
+  };
+  const flushList = (): void => {
+    if (!listKind || listItems.length === 0) return;
+    renderedBlocks.push(
+      `<${listKind}>${listItems.map(item => `<li>${item}</li>`).join("")}</${listKind}>`,
+    );
+    listKind = undefined;
+    listItems = [];
+  };
+  const startListItem = (kind: "ol" | "ul", item: string): void => {
+    flushParagraph();
+    if (listKind && listKind !== kind) flushList();
+    listKind = kind;
+    listItems.push(renderInlineMarkdown(item));
+  };
 
   while (lineIndex < sourceLines.length) {
     const line = sourceLines[lineIndex] ?? "";
     if (line.startsWith("```")) {
       if (fencedCode) {
-        rendered.push(`<pre><code>${escapeHtmlText(fencedCode.join("\n"))}</code></pre>`);
+        renderedBlocks.push(
+          `<pre><code>${escapeHtmlText(fencedCode.join("\n"))}</code></pre>`,
+        );
         fencedCode = undefined;
       } else {
+        flushParagraph();
+        flushList();
         fencedCode = [];
       }
       lineIndex += 1;
@@ -227,23 +250,63 @@ export function renderTelegramHtml(markdown: string): string {
 
     const table = renderTable(sourceLines, lineIndex);
     if (table) {
-      rendered.push(...table.lines);
+      flushParagraph();
+      flushList();
+      renderedBlocks.push(table.html);
       lineIndex = table.nextLineIndex;
       continue;
     }
 
+    if (line.trim() === "") {
+      flushParagraph();
+      flushList();
+      lineIndex += 1;
+      continue;
+    }
+
     const heading = /^#{1,6}\s+(.+)$/.exec(line);
-    rendered.push(
-      heading
-        ? `<b>${renderInlineMarkdown(heading[1] ?? "")}</b>`
-        : renderInlineMarkdown(line),
-    );
+    if (heading) {
+      flushParagraph();
+      flushList();
+      const level = line.indexOf(" ");
+      renderedBlocks.push(
+        `<h${level}>${renderInlineMarkdown(heading[1] ?? "")}</h${level}>`,
+      );
+      lineIndex += 1;
+      continue;
+    }
+
+    const unorderedItem = /^\s*(?:[-+*]|•)\s+(.+)$/.exec(line);
+    if (unorderedItem) {
+      startListItem("ul", unorderedItem[1] ?? "");
+      lineIndex += 1;
+      continue;
+    }
+    const orderedItem = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    if (orderedItem) {
+      startListItem("ol", orderedItem[1] ?? "");
+      lineIndex += 1;
+      continue;
+    }
+    if (listItems.length > 0 && /^\s{2,}\S/u.test(line)) {
+      const lastItemIndex = listItems.length - 1;
+      listItems[lastItemIndex] = `${listItems[lastItemIndex]}<br>${renderInlineMarkdown(line.trim())}`;
+      lineIndex += 1;
+      continue;
+    }
+
+    flushList();
+    paragraphLines.push(renderInlineMarkdown(line));
     lineIndex += 1;
   }
 
   if (fencedCode) {
-    rendered.push(escapeHtmlText(["```", ...fencedCode].join("\n")));
+    renderedBlocks.push(
+      `<pre><code>${escapeHtmlText(fencedCode.join("\n"))}</code></pre>`,
+    );
   }
+  flushParagraph();
+  flushList();
 
-  return rendered.join("\n");
+  return renderedBlocks.join("");
 }

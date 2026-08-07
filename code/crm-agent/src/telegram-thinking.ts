@@ -2,14 +2,28 @@ import type { InputRichMessageWithoutUpload } from "grammy/types";
 
 import type { CrmRunProgress } from "./runtime.js";
 
-const DRAFT_KEEP_ALIVE_MS = 25_000;
+const DRAFT_REFRESH_INTERVAL_MS = 1_000;
 
 type SendThinkingDraft = (
   richMessage: InputRichMessageWithoutUpload,
 ) => Promise<true>;
 
 function formatElapsedTime(startedAt: number): string {
-  return `${Math.max(0, Math.round((Date.now() - startedAt) / 1_000))}s`;
+  const totalSeconds = Math.max(
+    0,
+    Math.floor((Date.now() - startedAt) / 1_000),
+  );
+  const minutes = Math.floor(totalSeconds / 60);
+  const seconds = totalSeconds % 60;
+  return minutes === 0 ? `${seconds}s` : `${minutes}m ${seconds}s`;
+}
+
+function escapeRichHtml(value: string): string {
+  return value
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 function readableToolName(toolName: string): string {
@@ -27,9 +41,10 @@ function readableToolName(toolName: string): string {
 export class TelegramThinkingDraft {
   private readonly startedAt = Date.now();
   private status = "Thinking";
-  private pendingUpdate: Promise<void> = Promise.resolve();
-  private keepAlive: NodeJS.Timeout | undefined;
+  private activeRefresh: Promise<void> | undefined;
+  private refreshTimer: NodeJS.Timeout | undefined;
   private enabled = true;
+  private stopped = false;
 
   constructor(
     private readonly modelName: string,
@@ -37,10 +52,13 @@ export class TelegramThinkingDraft {
   ) {}
 
   async start(): Promise<void> {
-    this.enqueueUpdate();
-    this.keepAlive = setInterval(() => this.enqueueUpdate(), DRAFT_KEEP_ALIVE_MS);
-    this.keepAlive.unref();
-    await this.pendingUpdate;
+    await this.refresh();
+    if (!this.enabled || this.stopped) return;
+    this.refreshTimer = setInterval(
+      () => void this.refresh(),
+      DRAFT_REFRESH_INTERVAL_MS,
+    );
+    this.refreshTimer.unref();
   }
 
   update(progress: CrmRunProgress): void {
@@ -48,51 +66,44 @@ export class TelegramThinkingDraft {
       progress.kind === "tool_started"
         ? `Using ${readableToolName(progress.toolName)}`
         : "Reviewing HubSpot result";
-    this.enqueueUpdate();
+    void this.refresh();
   }
 
   async stop(): Promise<void> {
-    this.stopKeepAlive();
-    await this.pendingUpdate;
+    this.stopped = true;
+    this.stopRefreshTimer();
+    await this.activeRefresh;
   }
 
-  private enqueueUpdate(): void {
-    const status = this.status;
-    this.pendingUpdate = this.pendingUpdate.then(async () => {
-      if (!this.enabled) return;
-      try {
-        await this.sendDraft({
-          blocks: [
-            {
-              type: "thinking",
-              text: [
-                status,
-                " · ",
-                { type: "code", text: this.modelName },
-                " · ",
-                {
-                  type: "date_time",
-                  text: formatElapsedTime(this.startedAt),
-                  unix_time: Math.floor(this.startedAt / 1_000),
-                  date_time_format: "r",
-                },
-              ],
-            },
-          ],
-        });
-      } catch (error) {
+  private refresh(): Promise<void> {
+    if (this.activeRefresh) return this.activeRefresh;
+    if (!this.enabled || this.stopped) return Promise.resolve();
+    this.activeRefresh = this.sendCurrentDraft()
+      .catch(error => {
         this.enabled = false;
-        this.stopKeepAlive();
+        this.stopRefreshTimer();
         console.warn("crm_telegram_thinking_draft_failed", {
           errorName: error instanceof Error ? error.name : "UnknownError",
         });
-      }
+      })
+      .finally(() => {
+        this.activeRefresh = undefined;
+      });
+    return this.activeRefresh;
+  }
+
+  private async sendCurrentDraft(): Promise<void> {
+    const status = escapeRichHtml(this.status);
+    const modelName = escapeRichHtml(this.modelName);
+    await this.sendDraft({
+      markdown: `<tg-thinking>${status} · <code>${modelName}</code> · ${formatElapsedTime(this.startedAt)}</tg-thinking>`,
+      skip_entity_detection: true,
     });
   }
 
-  private stopKeepAlive(): void {
-    if (!this.keepAlive) return;
-    clearInterval(this.keepAlive);
-    this.keepAlive = undefined;
+  private stopRefreshTimer(): void {
+    if (!this.refreshTimer) return;
+    clearInterval(this.refreshTimer);
+    this.refreshTimer = undefined;
   }
 }

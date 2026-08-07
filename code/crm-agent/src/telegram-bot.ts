@@ -9,8 +9,8 @@ import {
 import type { CrmApplication, TelegramResult } from "./application.js";
 import type { CrmResult } from "./contracts.js";
 import { CrmRunEvidenceError } from "./runtime.js";
-import { renderTelegramHtml } from "./telegram-html.js";
-import { splitTelegramHtml } from "./telegram-html-splitter.js";
+import { renderTelegramRichHtml } from "./telegram-html.js";
+import { splitTelegramRichHtml } from "./telegram-html-splitter.js";
 import { normalizeTelegramText } from "./telegram-text.js";
 import { TelegramThinkingDraft } from "./telegram-thinking.js";
 
@@ -89,8 +89,8 @@ export function createCrmTelegramBot(
     );
     try {
       await thinkingDraft.start();
-      const replies = splitTelegramHtml(
-        renderTelegramHtml(
+      const replies = splitTelegramRichHtml(
+        renderTelegramRichHtml(
           renderResult(
             await application.handleTelegramText(
               message,

@@ -1,6 +1,6 @@
 const TELEGRAM_TEXT_LIMIT = 4_096;
 const TELEGRAM_HTML_TAG =
-  /^(?:<(b|i|code|pre|a)(?:\s[^>]*)?>|<\/(b|i|code|pre|a)>)$/;
+  /^(?:<(b|i|code|pre|a|p|h[1-6]|ul|ol|li)(?:\s[^>]*)?>|<\/(b|i|code|pre|a|p|h[1-6]|ul|ol|li)>|<(br)\s*\/?>)$/;
 const TELEGRAM_HTML_ENTITY = /^&(amp|lt|gt|quot);/;
 
 interface HtmlToken {
@@ -27,6 +27,11 @@ function tokenizeTelegramHtml(html: string): HtmlToken[] {
         const raw = html.slice(index, end + 1);
         const tag = TELEGRAM_HTML_TAG.exec(raw);
         if (tag) {
+          if (tag[3]) {
+            tokens.push({ raw, textLength: 1, whitespace: true });
+            index = end + 1;
+            continue;
+          }
           tokens.push({
             raw,
             textLength: 0,
@@ -82,7 +87,7 @@ function groupTextLength(tokens: readonly HtmlToken[]): number {
   return tokens.reduce((length, token) => length + token.textLength, 0);
 }
 
-export function splitTelegramHtml(
+export function splitTelegramRichHtml(
   html: string,
   textLimit = TELEGRAM_TEXT_LIMIT,
 ): string[] {
