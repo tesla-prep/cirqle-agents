@@ -84,9 +84,7 @@ function canonicalJson(value: JsonValue): string {
 
 function requireExactOutcomeContract(tools: ToolDefinition[]): void {
   const tool = tools.find(candidate => candidate.name === HUBSPOT_OUTCOME_TOOL_NAME);
-  const expectedSchema = z.toJSONSchema(conversationOutcomeSchema, {
-    target: "draft-7",
-  });
+  const expectedSchema = z.toJSONSchema(conversationOutcomeSchema);
   if (
     tools.length !== 1 ||
     !tool ||
