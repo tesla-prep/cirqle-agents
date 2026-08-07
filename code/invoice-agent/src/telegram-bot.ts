@@ -14,11 +14,11 @@ import {
 } from "./telegram-inbound-message.js";
 
 const FAILED_MESSAGE =
-  "Не удалось принять сообщение. Попробуйте отправить его ещё раз.";
+  "The message could not be accepted. Please send it again.";
 const MEDIA_GROUP_DEDUP_TTL_MS = 60 * 60 * 1_000;
 const MEDIA_GROUP_SETTLE_MS = 1_000;
 const UNSUPPORTED_MESSAGE =
-  "Поддерживаются текстовые сообщения, документы и фотографии.";
+  "Supported inputs are text messages, documents, and photos.";
 
 interface TelegramErrorLog {
   errorType:
