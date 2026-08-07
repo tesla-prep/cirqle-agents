@@ -10,14 +10,17 @@ import {
   commandResponseSchema,
   createSourceResponseSchema,
   emptyResponseSchema,
+  invoiceMessagesResponseSchema,
   openRunResponseSchema,
   type CreateSourceResponse,
+  type InvoiceMessagesResponse,
   type OpenRunResponse,
 } from "./contracts.js";
 import { InvoiceHttpClient } from "./http-client.js";
 import {
   invoiceCommandActor,
   type InvoiceActorIdentity,
+  type InvoiceRunOwner,
   type InvoiceSourceIdentity,
 } from "./source-identity.js";
 
@@ -80,15 +83,15 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
     );
   }
 
-  async findOpenInvoiceRun(options: {
-    updateId: number;
-    chatId: number;
-    actorId: number;
-  }): Promise<OpenRunResponse> {
+  async findOpenInvoiceRun(
+    options:
+      | { channel: "telegram"; updateId: number; chatId: number; actorId: number }
+      | { channel: "mcp"; actorId: string },
+  ): Promise<OpenRunResponse> {
     return await this.jsonRequest(
       "v1/invoice/open:find",
       "POST",
-      { channel: "telegram", ...options },
+      options,
       openRunResponseSchema,
     );
   }
@@ -135,6 +138,18 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
         ...(options.provider ? { provider: options.provider } : {}),
       },
       commandResponseSchema,
+    );
+  }
+
+  async listMessages(options: {
+    runId: RunId;
+    owner: InvoiceRunOwner;
+  }): Promise<InvoiceMessagesResponse> {
+    return await this.jsonRequest(
+      `v1/invoice/${encodeURIComponent(options.runId)}:messages`,
+      "POST",
+      options.owner,
+      invoiceMessagesResponseSchema,
     );
   }
 }

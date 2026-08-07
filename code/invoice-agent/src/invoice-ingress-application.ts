@@ -6,8 +6,8 @@ import {
   type OpenInvoiceRun,
 } from "./invoice/ingress-client.js";
 import type {
-  InvoiceActorIdentity,
   InvoiceSourceIdentity,
+  TelegramInvoiceActorIdentity,
 } from "./invoice/source-identity.js";
 import { InvoiceHttpError } from "./invoice/http-client.js";
 import {
@@ -76,7 +76,7 @@ function parseCommand(message: TelegramInboundMessage): ParsedInvoiceCommand | u
 function telegramActorIdentity(
   message: TelegramInboundMessage,
   actorId: number,
-): InvoiceActorIdentity {
+): TelegramInvoiceActorIdentity {
   return {
     channel: "telegram",
     updateId: message.updateId,
@@ -168,6 +168,7 @@ export class InvoiceIngressApplication {
       const actorId = telegramActorId(message);
       const command = parseCommand(message);
       const openRun = await this.invoiceApi.findOpenInvoiceRun({
+        channel: "telegram",
         updateId: message.updateId,
         chatId: message.chatId,
         actorId,

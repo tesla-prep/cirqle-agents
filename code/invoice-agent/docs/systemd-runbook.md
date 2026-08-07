@@ -8,15 +8,17 @@ this runbook or merging the PR does not start the workflow.
 
 ```text
 /opt/cirqle-agents/current/                         release checkout
-/opt/cirqle-agents/shared/invoice-ingress.env       ingress-only secrets
+/opt/cirqle-agents/shared/invoice-ingress.env       Telegram ingress secrets
+/opt/cirqle-agents/shared/invoice-mcp.env           MCP ingress secrets
 /opt/cirqle-agents/shared/invoice-worker.env        Worker-only secrets
 /etc/systemd/system/cirqle-invoice-agent.service
+/etc/systemd/system/cirqle-invoice-mcp.service
 /etc/systemd/system/cirqle-invoice-worker.service
 /run/cirqle-invoice-worker/healthy
 ```
 
-Both environment files must be owned by the runtime user and have mode `0600`.
-The ingress environment must not contain model, invoice-analysis MCP, or
+Every environment file must be owned by the runtime user and have mode `0600`.
+No ingress environment may contain model, invoice-analysis MCP, or
 payment-draft MCP credentials. The user may name Revolut, Mercury, or Wise in
 the initial invoice message or attachment caption. If omitted, ingress accepts
 a later free-form bank reply after analysis; the Worker creates the selected
@@ -56,6 +58,40 @@ PrivateTmp=true
 [Install]
 WantedBy=multi-user.target
 ```
+
+## MCP ingress unit
+
+The MCP ingress is a second entry into the same runs. It is not wired into
+`deploy/invoice-agent/deploy.sh`, so a release never starts it implicitly:
+install it by hand once its environment file and OAuth client exist.
+
+```ini
+[Unit]
+Description=CIRQLE Invoice MCP ingress
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=andrey
+WorkingDirectory=/opt/cirqle-agents/current
+EnvironmentFile=/opt/cirqle-agents/shared/invoice-mcp.env
+ExecStart=/usr/bin/node code/invoice-agent/dist/mcp-main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
+```
+
+It binds `127.0.0.1` by default and speaks plain HTTP, so it must sit behind
+the same TLS terminator as GBrain and never be exposed directly. Each entry in
+`MCP_INGRESS_ACTOR_TOKENS` is a bearer credential that grants one caller the
+ability to create payment drafts; rotate an entry by editing the file and
+restarting the unit, which invalidates the old token immediately.
 
 ## Worker unit
 
