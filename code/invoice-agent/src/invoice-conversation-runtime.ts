@@ -10,8 +10,13 @@ import { getSafeErrorName } from "./safe-error-name.js";
 const MAX_REPLY_CHARACTERS = 1_000;
 
 export type InvoiceFrontDoorResult =
-  | { kind: "started"; outcome: InvoiceRunStartOutcome; message?: string }
-  | { kind: "chat"; message: string }
+  | {
+      kind: "started";
+      outcome: InvoiceRunStartOutcome;
+      message?: string;
+      workedMs: number;
+    }
+  | { kind: "chat"; message: string; workedMs: number }
   // The model neither acted nor spoke, or the run itself failed. The caller
   // starts the invoice run, which is what the ingress did before the front door
   // existed, so a broken model can never cost the user an invoice.
@@ -67,6 +72,8 @@ export class InvoiceConversationRuntime {
     startInvoiceRun: () => Promise<InvoiceRunStartOutcome>,
   ): Promise<InvoiceFrontDoorResult> {
     const context: InvoiceFrontDoorContext = { startInvoiceRun };
+    const startedAt = Date.now();
+    const workedMs = (): number => Date.now() - startedAt;
     let finalOutput: unknown;
     try {
       const run = await this.runner.run(this.agent, text, {
@@ -79,7 +86,11 @@ export class InvoiceConversationRuntime {
       // The run already started before the model failed, so report it as such
       // rather than letting the caller start a second one.
       if (context.outcome) {
-        return { kind: "started", outcome: context.outcome };
+        return {
+          kind: "started",
+          outcome: context.outcome,
+          workedMs: workedMs(),
+        };
       }
       console.error("invoice_front_door_failed", {
         errorName: getSafeErrorName(error),
@@ -95,11 +106,14 @@ export class InvoiceConversationRuntime {
       return {
         kind: "started",
         outcome: context.outcome,
+        workedMs: workedMs(),
         ...(message ? { message } : {}),
       };
     }
     const message = replyText(finalOutput);
-    return message ? { kind: "chat", message } : { kind: "unhandled" };
+    return message
+      ? { kind: "chat", message, workedMs: workedMs() }
+      : { kind: "unhandled" };
   }
 
   async close(): Promise<void> {
