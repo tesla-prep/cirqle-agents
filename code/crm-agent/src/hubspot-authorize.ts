@@ -89,6 +89,7 @@ async function authorize(): Promise<void> {
     }
     console.info("hubspot_oauth_authorized");
   } finally {
+    server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 }
