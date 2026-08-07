@@ -83,11 +83,131 @@ function renderInlineMarkdown(value: string): string {
   return rendered;
 }
 
+function splitTableRow(line: string): string[] | undefined {
+  const cells: string[] = [];
+  let cell = "";
+  let hasSeparator = false;
+  let inCode = false;
+
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index] ?? "";
+
+    if (character === "\\" && index + 1 < line.length) {
+      cell += character + (line[index + 1] ?? "");
+      index += 1;
+      continue;
+    }
+
+    if (character === "`") {
+      inCode = !inCode;
+      cell += character;
+      continue;
+    }
+
+    if (character === "|" && !inCode) {
+      cells.push(cell.trim());
+      cell = "";
+      hasSeparator = true;
+      continue;
+    }
+
+    cell += character;
+  }
+
+  if (!hasSeparator || inCode) {
+    return undefined;
+  }
+
+  cells.push(cell.trim());
+  if (cells[0] === "") {
+    cells.shift();
+  }
+  if (cells.at(-1) === "") {
+    cells.pop();
+  }
+
+  return cells;
+}
+
+function isTableSeparator(cells: readonly string[]): boolean {
+  return cells.length >= 2 && cells.every((cell) => /^:?-{3,}:?$/.test(cell));
+}
+
+interface RenderedTable {
+  lines: string[];
+  nextLineIndex: number;
+}
+
+function renderTable(
+  sourceLines: readonly string[],
+  headerLineIndex: number,
+): RenderedTable | undefined {
+  const headers = splitTableRow(sourceLines[headerLineIndex] ?? "");
+  const separators = splitTableRow(sourceLines[headerLineIndex + 1] ?? "");
+
+  if (
+    !headers ||
+    headers.length < 2 ||
+    !separators ||
+    separators.length !== headers.length ||
+    !isTableSeparator(separators)
+  ) {
+    return undefined;
+  }
+
+  const rows: string[][] = [];
+  let nextLineIndex = headerLineIndex + 2;
+
+  while (nextLineIndex < sourceLines.length) {
+    const row = splitTableRow(sourceLines[nextLineIndex] ?? "");
+    if (!row) {
+      break;
+    }
+    if (row.length > headers.length) {
+      return undefined;
+    }
+    rows.push([...row, ...Array<string>(headers.length - row.length).fill("")]);
+    nextLineIndex += 1;
+  }
+
+  if (rows.length === 0) {
+    return undefined;
+  }
+
+  return {
+    lines: rows.flatMap((row, rowIndex) => {
+      const primary = row[0] ?? "";
+      const renderedRow = [
+        primary ? `• <b>${renderInlineMarkdown(primary)}</b>` : "•",
+      ];
+
+      for (let columnIndex = 1; columnIndex < headers.length; columnIndex += 1) {
+        const value = row[columnIndex] ?? "";
+        if (!value) {
+          continue;
+        }
+        renderedRow.push(
+          `  <b>${renderInlineMarkdown(headers[columnIndex] ?? "")}:</b> ${renderInlineMarkdown(value)}`,
+        );
+      }
+
+      if (rowIndex < rows.length - 1) {
+        renderedRow.push("");
+      }
+      return renderedRow;
+    }),
+    nextLineIndex,
+  };
+}
+
 export function renderTelegramHtml(markdown: string): string {
   const rendered: string[] = [];
   let fencedCode: string[] | undefined;
+  const sourceLines = markdown.split("\n");
+  let lineIndex = 0;
 
-  for (const line of markdown.split("\n")) {
+  while (lineIndex < sourceLines.length) {
+    const line = sourceLines[lineIndex] ?? "";
     if (line.startsWith("```")) {
       if (fencedCode) {
         rendered.push(`<pre><code>${escapeHtmlText(fencedCode.join("\n"))}</code></pre>`);
@@ -95,11 +215,20 @@ export function renderTelegramHtml(markdown: string): string {
       } else {
         fencedCode = [];
       }
+      lineIndex += 1;
       continue;
     }
 
     if (fencedCode) {
       fencedCode.push(line);
+      lineIndex += 1;
+      continue;
+    }
+
+    const table = renderTable(sourceLines, lineIndex);
+    if (table) {
+      rendered.push(...table.lines);
+      lineIndex = table.nextLineIndex;
       continue;
     }
 
@@ -109,6 +238,7 @@ export function renderTelegramHtml(markdown: string): string {
         ? `<b>${renderInlineMarkdown(heading[1] ?? "")}</b>`
         : renderInlineMarkdown(line),
     );
+    lineIndex += 1;
   }
 
   if (fencedCode) {
