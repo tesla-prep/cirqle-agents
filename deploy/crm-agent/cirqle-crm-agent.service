@@ -9,7 +9,7 @@ StartLimitBurst=5
 Type=simple
 User=andrey
 Group=andrey
-WorkingDirectory=/opt/cirqle-agents/current
+WorkingDirectory=/opt/cirqle-agents/crm-current
 EnvironmentFile=/opt/cirqle-agents/shared/crm-agent.env
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node code/crm-agent/dist/main.js

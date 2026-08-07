@@ -11,11 +11,13 @@ DEPLOY_ROOT=/opt/cirqle-agents
 RELEASES_DIR="$DEPLOY_ROOT/releases"
 SHARED_DIR="$DEPLOY_ROOT/shared"
 CURRENT_LINK="$DEPLOY_ROOT/current"
+CRM_CURRENT_LINK="$DEPLOY_ROOT/crm-current"
 INGRESS_SERVICE=cirqle-invoice-agent.service
 WORKER_SERVICE=cirqle-invoice-worker.service
 CRM_SERVICE=cirqle-crm-agent.service
 RELEASE_DIR="$RELEASES_DIR/$RELEASE_ID"
 NEXT_LINK="$DEPLOY_ROOT/.current-$RELEASE_ID"
+CRM_NEXT_LINK="$DEPLOY_ROOT/.crm-current-$RELEASE_ID"
 INGRESS_ENV="$SHARED_DIR/invoice-ingress.env"
 WORKER_ENV="$SHARED_DIR/invoice-worker.env"
 CRM_ENV="$SHARED_DIR/crm-agent.env"
@@ -38,6 +40,7 @@ had_ingress_unit=0
 had_worker_unit=0
 had_crm_unit=0
 previous_release=
+previous_crm_release=
 
 fail() {
   echo "[cirqle-agents-deploy] $1" >&2
@@ -94,11 +97,12 @@ cleanup() {
   status=$?
   trap - EXIT
 
-  if [ "$status" -ne 0 ] && [ "$changes_started" -eq 1 ]; then
+  if [ "$status" -ne 0 ] && [ "$changes_started" -eq 1 ] && [ "$release_ready" -eq 0 ]; then
     rollback
   fi
 
-  rm -f "$ARCHIVE_PATH" "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH" "$CRM_ENV_PATH" "$NEXT_LINK"
+  rm -f "$ARCHIVE_PATH" "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH" "$CRM_ENV_PATH" \
+    "$NEXT_LINK" "$CRM_NEXT_LINK"
   rm -f "$INGRESS_ENV_BACKUP" "$WORKER_ENV_BACKUP" "$CRM_ENV_BACKUP"
   sudo rm -f "$INGRESS_UNIT_BACKUP" "$WORKER_UNIT_BACKUP" "$CRM_UNIT_BACKUP"
 
@@ -161,6 +165,38 @@ rollback() {
     rm -f "$CURRENT_LINK"
     sudo systemctl stop "$INGRESS_SERVICE" || true
     sudo systemctl stop "$WORKER_SERVICE" || true
+    sudo systemctl stop "$CRM_SERVICE" || true
+  fi
+}
+
+rollback_crm() {
+  echo "[cirqle-agents-deploy] CRM failed; preserving the active Invoice release" >&2
+
+  if [ "$had_crm_env" -eq 1 ]; then
+    mv -f "$CRM_ENV_BACKUP" "$CRM_ENV"
+  else
+    rm -f "$CRM_ENV"
+  fi
+
+  if [ "$had_crm_unit" -eq 1 ]; then
+    sudo mv -f "$CRM_UNIT_BACKUP" "$CRM_UNIT_PATH"
+  else
+    sudo systemctl disable "$CRM_SERVICE" >/dev/null 2>&1 || true
+    sudo rm -f "$CRM_UNIT_PATH"
+  fi
+
+  rm -f "$CRM_NEXT_LINK"
+  if [ -n "$previous_crm_release" ]; then
+    ln -s "$previous_crm_release" "$CRM_NEXT_LINK"
+    mv -Tf "$CRM_NEXT_LINK" "$CRM_CURRENT_LINK"
+  else
+    rm -f "$CRM_CURRENT_LINK"
+  fi
+
+  sudo systemctl daemon-reload || true
+  if [ "$had_crm_unit" -eq 1 ]; then
+    sudo systemctl restart "$CRM_SERVICE" || true
+  else
     sudo systemctl stop "$CRM_SERVICE" || true
   fi
 }
@@ -240,13 +276,15 @@ node --env-file="$INGRESS_ENV_PATH" \
   "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" ingress
 node --env-file="$WORKER_ENV_PATH" \
   "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" worker
-node --env-file="$CRM_ENV_PATH" \
-  "$RELEASE_DIR/code/crm-agent/dist/config-check.js"
-
 previous_release="$(readlink "$CURRENT_LINK" 2>/dev/null || true)"
 case "$previous_release" in
   "$RELEASES_DIR"/*) ;;
   *) previous_release= ;;
+esac
+previous_crm_release="$(readlink "$CRM_CURRENT_LINK" 2>/dev/null || true)"
+case "$previous_crm_release" in
+  "$RELEASES_DIR"/*) ;;
+  *) previous_crm_release= ;;
 esac
 
 if [ -f "$INGRESS_ENV" ]; then
@@ -293,8 +331,8 @@ sudo systemctl daemon-reload
 ln -s "$RELEASE_DIR" "$NEXT_LINK"
 mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
 
-sudo systemctl enable "$WORKER_SERVICE" "$INGRESS_SERVICE" "$CRM_SERVICE" >/dev/null
-sudo systemctl reset-failed "$WORKER_SERVICE" "$INGRESS_SERVICE" "$CRM_SERVICE" 2>/dev/null || true
+sudo systemctl enable "$WORKER_SERVICE" "$INGRESS_SERVICE" >/dev/null
+sudo systemctl reset-failed "$WORKER_SERVICE" "$INGRESS_SERVICE" 2>/dev/null || true
 
 if ! sudo systemctl restart "$WORKER_SERVICE"; then
   exit 1
@@ -310,20 +348,41 @@ if ! wait_for_service_log "$INGRESS_SERVICE" 'telegram_ingress_started'; then
   exit 1
 fi
 
+release_ready=1
+echo "[cirqle-agents-deploy] Invoice release $RELEASE_ID is active"
+
+if ! node --env-file="$CRM_ENV_PATH" \
+  "$RELEASE_DIR/code/crm-agent/dist/config-check.js"; then
+  rollback_crm
+  exit 1
+fi
+
+ln -s "$RELEASE_DIR" "$CRM_NEXT_LINK"
+mv -Tf "$CRM_NEXT_LINK" "$CRM_CURRENT_LINK"
+sudo systemctl enable "$CRM_SERVICE" >/dev/null
+sudo systemctl reset-failed "$CRM_SERVICE" 2>/dev/null || true
+
 if ! sudo systemctl restart "$CRM_SERVICE"; then
+  rollback_crm
   exit 1
 fi
 if ! wait_for_service_log "$CRM_SERVICE" 'crm_agent_started'; then
+  rollback_crm
   exit 1
 fi
 
-release_ready=1
 echo "[cirqle-agents-deploy] release $RELEASE_ID is active"
 
+active_invoice_release="$(readlink "$CURRENT_LINK" 2>/dev/null || true)"
+active_crm_release="$(readlink "$CRM_CURRENT_LINK" 2>/dev/null || true)"
 find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d \
   -name '[0-9]*-[0-9]*-[0-9a-f]*' -printf '%T@ %f\n' \
   | sort -nr \
   | awk 'NR > 5 { print $2 }' \
   | while IFS= read -r old_release; do
-      rm -rf "$RELEASES_DIR/$old_release"
+      old_release_path="$RELEASES_DIR/$old_release"
+      if [ "$old_release_path" != "$active_invoice_release" ] \
+        && [ "$old_release_path" != "$active_crm_release" ]; then
+        rm -rf "$old_release_path"
+      fi
     done

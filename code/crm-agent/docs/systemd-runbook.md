@@ -5,7 +5,7 @@ Deploy and verify the Learning Center HubSpot capability before CRM Update Agent
 ## Files
 
 ```text
-/opt/cirqle-agents/current/
+/opt/cirqle-agents/crm-current/
 /opt/cirqle-agents/shared/crm-agent.env
 /etc/systemd/system/cirqle-crm-agent.service
 ```
@@ -23,7 +23,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=andrey
-WorkingDirectory=/opt/cirqle-agents/current
+WorkingDirectory=/opt/cirqle-agents/crm-current
 EnvironmentFile=/opt/cirqle-agents/shared/crm-agent.env
 ExecStartPre=/usr/bin/npm run config:check --workspace @cirqle/crm-agent
 ExecStart=/usr/bin/npm run start --workspace @cirqle/crm-agent
@@ -39,7 +39,7 @@ WantedBy=multi-user.target
 
 ## Rollout
 
-The `Deploy Cirqle Agents` workflow packages CRM Update Agent and Invoice Agent into one atomic release because both services use `/opt/cirqle-agents/current`. A failed CRM startup restores the previous release and runtime environment together.
+The `Deploy Cirqle Agents` workflow packages CRM Update Agent and Invoice Agent into one release archive. Invoice uses `/opt/cirqle-agents/current`; CRM uses `/opt/cirqle-agents/crm-current`. A failed Invoice startup restores the entire previous release. A failed CRM startup restores only the previous CRM link and environment, preserving the healthy Invoice release and its refreshed model token.
 
 1. Build and start the Learning Center HubSpot capability with the CRM-agent client disabled from external traffic.
 2. Verify OAuth metadata, token issuance, one-tool MCP discovery, and a non-mutating `review_required` call.
