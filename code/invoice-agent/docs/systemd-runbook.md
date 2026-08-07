@@ -62,7 +62,7 @@ WantedBy=multi-user.target
 ## MCP ingress unit
 
 The MCP ingress is a second entry into the same runs. It is not wired into
-`deploy/invoice-agent/deploy.sh`, so a release never starts it implicitly:
+`deploy/cirqle-agents/deploy.sh`, so a release never starts it implicitly:
 install it by hand once its environment file and OAuth client exist.
 
 ```ini

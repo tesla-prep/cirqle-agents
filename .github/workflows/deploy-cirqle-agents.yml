@@ -1,4 +1,4 @@
-name: Deploy Invoice Agent
+name: Deploy Cirqle Agents
 
 on:
   push:
@@ -11,7 +11,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: deploy-invoice-agent-production
+  group: deploy-cirqle-agents-production
   cancel-in-progress: false
 
 permissions:
@@ -19,7 +19,7 @@ permissions:
 
 jobs:
   deploy:
-    name: Deploy production worker
+    name: Deploy production services
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -44,6 +44,9 @@ jobs:
       TEMPORAL_ADDRESS: ${{ vars.TEMPORAL_ADDRESS }}
       TEMPORAL_NAMESPACE: ${{ vars.TEMPORAL_NAMESPACE }}
       TEMPORAL_INVOICE_TASK_QUEUE: ${{ vars.TEMPORAL_INVOICE_TASK_QUEUE }}
+      CRM_AGENT_HUBSPOT_MCP_URL: ${{ vars.CRM_AGENT_HUBSPOT_MCP_URL }}
+      CRM_AGENT_HUBSPOT_MCP_CLIENT_ID: ${{ vars.CRM_AGENT_HUBSPOT_MCP_CLIENT_ID }}
+      CRM_AGENT_PUBLIC_MCP_URL: ${{ vars.CRM_AGENT_PUBLIC_MCP_URL }}
 
     steps:
       - name: Checkout
@@ -60,6 +63,7 @@ jobs:
           npm ci --ignore-scripts
           npm run check:all
           npm run build:invoice-agent
+          npm run build:crm-agent
 
       - name: Package release
         run: |
@@ -70,8 +74,11 @@ jobs:
             code/orchestration/dist \
             code/invoice-agent/package.json \
             code/invoice-agent/dist \
+            code/crm-agent/package.json \
+            code/crm-agent/dist \
             deploy/invoice-agent/cirqle-invoice-agent.service \
-            deploy/invoice-agent/cirqle-invoice-worker.service
+            deploy/invoice-agent/cirqle-invoice-worker.service \
+            deploy/crm-agent/cirqle-crm-agent.service
 
       - name: Configure SSH
         env:
@@ -143,13 +150,18 @@ jobs:
           INVOICE_MCP_CLIENT_SECRET: ${{ secrets.INVOICE_MCP_CLIENT_SECRET }}
           PAYMENT_DRAFT_MCP_CLIENT_SECRET: ${{ secrets.PAYMENT_DRAFT_MCP_CLIENT_SECRET }}
           TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
+          CRM_AGENT_TELEGRAM_BOT_TOKEN: ${{ secrets.CRM_AGENT_TELEGRAM_BOT_TOKEN }}
+          CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET: ${{ secrets.CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET }}
+          CRM_AGENT_APPROVED_CLIENT_SECRET: ${{ secrets.CRM_AGENT_APPROVED_CLIENT_SECRET }}
         run: |
           local_archive="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           worker_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
+          crm_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env"
           remote_archive="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           remote_ingress_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           remote_worker_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
+          remote_crm_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env"
           release_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
@@ -161,6 +173,12 @@ jobs:
           )
 
           umask 077
+          test -n "$CRM_AGENT_HUBSPOT_MCP_URL"
+          test -n "$CRM_AGENT_HUBSPOT_MCP_CLIENT_ID"
+          test -n "$CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET"
+          test -n "$CRM_AGENT_PUBLIC_MCP_URL"
+          test -n "$CRM_AGENT_TELEGRAM_BOT_TOKEN"
+          test -n "$CRM_AGENT_APPROVED_CLIENT_SECRET"
           {
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
             printf 'TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
@@ -195,7 +213,25 @@ jobs:
             printf 'TEMPORAL_INVOICE_TASK_QUEUE=%s\n' "$TEMPORAL_INVOICE_TASK_QUEUE"
             printf 'INVOICE_WORKER_HEALTH_FILE=/run/cirqle-invoice-worker/healthy\n'
           } > "$worker_env"
-          chmod 600 "$ingress_env" "$worker_env"
+          {
+            printf 'CRM_AGENT_MODEL_BASE_URL=%s\n' "$GBRAIN_MODEL_BASE_URL"
+            printf 'CRM_AGENT_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
+            printf 'CRM_AGENT_MODEL_AUTH_TOKEN_ENV=CRM_AGENT_MODEL_AUTH_TOKEN\n'
+            printf 'CRM_AGENT_MODEL_AUTH_TOKEN=%s\n' "$GBRAIN_MODEL_AUTH_TOKEN"
+            printf 'CRM_AGENT_HUBSPOT_MCP_URL=%s\n' "$CRM_AGENT_HUBSPOT_MCP_URL"
+            printf 'CRM_AGENT_HUBSPOT_MCP_CLIENT_ID=%s\n' "$CRM_AGENT_HUBSPOT_MCP_CLIENT_ID"
+            printf 'CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV=CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET\n'
+            printf 'CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET=%s\n' "$CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET"
+            printf 'CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV=CRM_AGENT_TELEGRAM_BOT_TOKEN\n'
+            printf 'CRM_AGENT_TELEGRAM_BOT_TOKEN=%s\n' "$CRM_AGENT_TELEGRAM_BOT_TOKEN"
+            printf 'CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
+            printf 'CRM_AGENT_PUBLIC_MCP_URL=%s\n' "$CRM_AGENT_PUBLIC_MCP_URL"
+            printf 'CRM_AGENT_HOST=127.0.0.1\n'
+            printf 'CRM_AGENT_PORT=8789\n'
+            printf 'CRM_AGENT_APPROVED_CLIENTS=approved-agent:CRM_AGENT_APPROVED_CLIENT_SECRET\n'
+            printf 'CRM_AGENT_APPROVED_CLIENT_SECRET=%s\n' "$CRM_AGENT_APPROVED_CLIENT_SECRET"
+          } > "$crm_env"
+          chmod 600 "$ingress_env" "$worker_env" "$crm_env"
 
           scp "${ssh_options[@]}" -P "$SSH_PORT" \
             "$local_archive" \
@@ -210,8 +246,12 @@ jobs:
             < "$worker_env"
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "bash -s -- '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$release_id'" \
-            < deploy/invoice-agent/deploy.sh
+            "umask 077; dd of='$remote_crm_env' status=none; stat -c %a '$remote_crm_env' | grep -qx 600" \
+            < "$crm_env"
+
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$remote_crm_env' '$release_id'" \
+            < deploy/cirqle-agents/deploy.sh
 
       - name: Clean remote staging files
         if: always()
@@ -219,6 +259,7 @@ jobs:
           remote_archive="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           remote_ingress_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           remote_worker_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
+          remote_crm_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
             -o BatchMode=yes
@@ -229,9 +270,10 @@ jobs:
           )
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "rm -f '$remote_archive' '$remote_ingress_env' '$remote_worker_env'" || true
+            "rm -f '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$remote_crm_env'" || true
 
           rm -f \
             "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env" \
             "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env" \
+            "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env" \
             "$RUNNER_TEMP/ssh/deploy_key"

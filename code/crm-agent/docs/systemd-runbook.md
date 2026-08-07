@@ -39,6 +39,8 @@ WantedBy=multi-user.target
 
 ## Rollout
 
+The `Deploy Cirqle Agents` workflow packages CRM Update Agent and Invoice Agent into one atomic release because both services use `/opt/cirqle-agents/current`. A failed CRM startup restores the previous release and runtime environment together.
+
 1. Build and start the Learning Center HubSpot capability with the CRM-agent client disabled from external traffic.
 2. Verify OAuth metadata, token issuance, one-tool MCP discovery, and a non-mutating `review_required` call.
 3. Build CRM Update Agent, run its configuration check, and start the unit. Startup preflight must succeed before the MCP listener and Telegram polling start.
