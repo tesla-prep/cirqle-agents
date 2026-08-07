@@ -8,6 +8,34 @@ import {
 import type { CrmAgentConfiguration } from "./config.js";
 import { HubSpotOAuthProvider } from "./hubspot-oauth.js";
 
+const MODEL_TOOL_DESCRIPTION_LIMIT = 4_096;
+
+type OfficialHubSpotTool = Awaited<
+  ReturnType<MCPServerStreamableHttp["listTools"]>
+>[number];
+
+export function fitOfficialHubSpotToolForModel(
+  tool: OfficialHubSpotTool,
+): OfficialHubSpotTool {
+  if (
+    tool.description === undefined ||
+    tool.description.length <= MODEL_TOOL_DESCRIPTION_LIMIT
+  ) {
+    return tool;
+  }
+
+  return {
+    ...tool,
+    description: tool.description.slice(0, MODEL_TOOL_DESCRIPTION_LIMIT),
+  };
+}
+
+class ModelCompatibleHubSpotMcpServer extends MCPServerStreamableHttp {
+  override async listTools(): Promise<OfficialHubSpotTool[]> {
+    return (await super.listTools()).map(fitOfficialHubSpotToolForModel);
+  }
+}
+
 class OfficialHubSpotMcpError extends Error {
   constructor(readonly code: "connect" | "no_tools") {
     super(`Official HubSpot MCP integration failed: ${code}.`);
@@ -22,7 +50,7 @@ export class OfficialHubSpotMcpConnection {
 
   constructor(configuration: CrmAgentConfiguration) {
     this.timeoutMs = configuration.limits.mcpTimeoutMs;
-    this.server = new MCPServerStreamableHttp({
+    this.server = new ModelCompatibleHubSpotMcpServer({
       name: "official_hubspot",
       url: configuration.officialHubSpot.mcpUrl,
       cacheToolsList: true,
