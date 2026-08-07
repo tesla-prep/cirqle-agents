@@ -26,7 +26,6 @@ function renderResult(result: TelegramResult): string {
   if (result.kind === "unauthorized") return "У вас нет доступа к CRM Update Agent.";
   if (result.kind === "invalid_text") return "Отправьте непустой текстовый запрос короче установленного лимита.";
   if (result.kind === "busy") return "Агент занят. Повторите запрос через несколько секунд.";
-  if (result.kind === "clarification") return result.question;
   if (result.kind === "conversation") return result.message;
   if (result.result.status === "review_required") {
     return `Нужна проверка человеком. Причина: ${result.result.reason}. Данные CRM не изменены.`;

@@ -31,7 +31,6 @@ type CrmRunOptions = Pick<
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "clarification"; question: string }
   | { kind: "conversation"; message: string };
 
 class CrmRunEvidenceError extends Error {
@@ -39,7 +38,7 @@ class CrmRunEvidenceError extends Error {
     readonly code:
       | "tool_arguments_mismatch"
       | "tool_missing"
-      | "invalid_clarification",
+      | "invalid_model_output",
   ) {
     super(`CRM run evidence gate rejected the run: ${code}.`);
     this.name = "CrmRunEvidenceError";
@@ -109,11 +108,11 @@ export class CrmAgentRuntime {
     if (state.result) return { kind: "terminal", result: state.result };
     if (options.source === "telegram") {
       if (typeof run.finalOutput !== "string") {
-        throw new CrmRunEvidenceError("invalid_clarification");
+        throw new CrmRunEvidenceError("invalid_model_output");
       }
       const response = parseTelegramModelOutput(run.finalOutput);
       if (response) return response;
-      throw new CrmRunEvidenceError("invalid_clarification");
+      throw new CrmRunEvidenceError("invalid_model_output");
     }
     throw new CrmRunEvidenceError("tool_missing");
   }

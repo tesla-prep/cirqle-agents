@@ -22,7 +22,6 @@ export type AgentOutcomeResult =
 
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "clarification"; question: string }
   | { kind: "conversation"; message: string }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
@@ -129,10 +128,7 @@ export class CrmApplication {
       this.telegramState.delete(input.chatId);
       return admitted.value;
     }
-    const assistantText =
-      admitted.value.kind === "clarification"
-        ? admitted.value.question
-        : admitted.value.message;
+    const assistantText = admitted.value.message;
     this.telegramState.set(input.chatId, {
       outcomeId: state.outcomeId,
       expiresAt: Date.now() + this.configuration.limits.clarificationTtlMs,
