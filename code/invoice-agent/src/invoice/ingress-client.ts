@@ -1,8 +1,3 @@
-import {
-  readLocalInvoiceMedia,
-  type LocalInvoiceMedia,
-} from "../telegram-media.js";
-import type { TelegramInboundMessage } from "../telegram-inbound-message.js";
 import type {
   CommandId,
   InputRevisionId,
@@ -20,18 +15,15 @@ import {
   type OpenRunResponse,
 } from "./contracts.js";
 import { InvoiceHttpClient } from "./http-client.js";
+import {
+  invoiceCommandActor,
+  type InvoiceActorIdentity,
+  type InvoiceSourceIdentity,
+} from "./source-identity.js";
 
-function telegramIdentity(message: TelegramInboundMessage): object {
-  return {
-    channel: "telegram",
-    updateId: message.updateId,
-    chatId: message.chatId,
-    messageId: message.messageId,
-    sentAt: message.sentAt,
-    ...(message.senderTelegramUserId === undefined
-      ? {}
-      : { actorId: message.senderTelegramUserId }),
-  };
+export interface InvoiceAttachment {
+  mediaType: string;
+  bytes: Buffer;
 }
 
 export class InvoiceIngressClient extends InvoiceHttpClient {
@@ -44,7 +36,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
   }
 
   async createTextSource(
-    message: TelegramInboundMessage,
+    identity: InvoiceSourceIdentity,
     text: string,
     draftProvider?: PaymentDraftProvider,
   ): Promise<CreateSourceResponse> {
@@ -52,7 +44,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
       "v1/invoice/sources/text",
       "POST",
       {
-        identity: telegramIdentity(message),
+        identity,
         text,
         ...(draftProvider ? { draftProvider } : {}),
       },
@@ -61,25 +53,24 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
   }
 
   async createAttachmentSource(
-    message: TelegramInboundMessage,
-    localMedia: LocalInvoiceMedia,
+    identity: InvoiceSourceIdentity,
+    attachment: InvoiceAttachment,
     draftProvider?: PaymentDraftProvider,
     supplementalText?: string,
   ): Promise<CreateSourceResponse> {
     const form = new FormData();
-    const bytes = await readLocalInvoiceMedia(localMedia);
     form.set(
       "metadata",
       JSON.stringify({
-        identity: telegramIdentity(message),
-        mediaType: localMedia.mediaType,
+        identity,
+        mediaType: attachment.mediaType,
         ...(draftProvider ? { draftProvider } : {}),
         ...(supplementalText ? { supplementalText } : {}),
       }),
     );
     form.set(
       "attachment",
-      new Blob([Uint8Array.from(bytes)], { type: localMedia.mediaType }),
+      new Blob([Uint8Array.from(attachment.bytes)], { type: attachment.mediaType }),
       "invoice-input",
     );
     return await this.request(
@@ -104,10 +95,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
 
   async appendClarification(options: {
     runId: RunId;
-    updateId: number;
-    messageId: number;
-    chatId: number;
-    actorId: number;
+    identity: InvoiceActorIdentity;
     text: string;
   }): Promise<{
     runId: RunId;
@@ -115,23 +103,19 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
     inputRevisionId: InputRevisionId;
     commandId: CommandId;
   }> {
-    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/clarifications`,
+      `v1/invoice/${encodeURIComponent(options.runId)}/clarifications`,
       "POST",
-      body,
+      { ...invoiceCommandActor(options.identity), text: options.text },
       clarificationResponseSchema,
     );
   }
 
   async recordCommand(options: {
     runId: RunId;
+    identity: InvoiceActorIdentity;
     kind: "provider" | "reject" | "cancel";
     provider?: PaymentDraftProvider;
-    updateId: number;
-    messageId: number;
-    chatId: number;
-    actorId: number;
   }): Promise<
     | {
         kind: "provider";
@@ -142,11 +126,14 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
       }
     | { kind: "reject" | "cancel"; commandId: CommandId }
   > {
-    const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/commands`,
+      `v1/invoice/${encodeURIComponent(options.runId)}/commands`,
       "POST",
-      body,
+      {
+        ...invoiceCommandActor(options.identity),
+        kind: options.kind,
+        ...(options.provider ? { provider: options.provider } : {}),
+      },
       commandResponseSchema,
     );
   }
