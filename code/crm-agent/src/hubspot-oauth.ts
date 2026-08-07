@@ -139,13 +139,13 @@ export class HubSpotOAuthProvider implements OAuthClientProvider {
     return this.storedCodeVerifier;
   }
 
-  addClientAuthentication(
+  readonly addClientAuthentication = (
     _headers: Headers,
     parameters: URLSearchParams,
-  ): void {
+  ): void => {
     parameters.set("client_id", this.configuration.clientId);
     parameters.set("client_secret", this.configuration.clientSecret);
-  }
+  };
 
   async invalidateCredentials(
     scope: "all" | "client" | "tokens" | "verifier" | "discovery",

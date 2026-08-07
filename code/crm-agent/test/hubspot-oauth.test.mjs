@@ -25,6 +25,12 @@ test("persists and reloads the latest HubSpot OAuth tokens privately", async t =
   };
   const provider = new HubSpotOAuthProvider(configuration);
 
+  const addClientAuthentication = provider.addClientAuthentication;
+  const clientParameters = new URLSearchParams();
+  addClientAuthentication(new Headers(), clientParameters);
+  assert.equal(clientParameters.get("client_id"), configuration.clientId);
+  assert.equal(clientParameters.get("client_secret"), configuration.clientSecret);
+
   await provider.saveTokens(initialTokens);
   assert.equal((await stat(tokenFile)).mode & 0o777, 0o600);
   assert.deepEqual(
