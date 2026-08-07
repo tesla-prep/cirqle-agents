@@ -102,7 +102,7 @@ export function createInvoiceTelegramBot({
       return;
     }
 
-    let reply: string;
+    let reply: string | undefined;
     try {
       reply = await onInboundMessage(album);
     } catch (error) {
@@ -115,6 +115,10 @@ export function createInvoiceTelegramBot({
         logger,
         new TelegramInboundProcessingError(album, error),
       );
+      return;
+    }
+
+    if (!reply) {
       return;
     }
 
