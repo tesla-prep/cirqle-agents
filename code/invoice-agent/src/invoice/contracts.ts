@@ -47,10 +47,26 @@ export const openRunResponseSchema = z.discriminatedUnion("status", [
       status: z.literal("open"),
       state: invoiceWorkflowStateSchema,
       draftProvider: paymentDraftProviderSchema.optional(),
-      matchesSourceUpdate: z.boolean(),
+      matchesSourceUpdate: z.boolean().optional(),
     })
     .strict(),
 ]);
+export const invoiceMessagesResponseSchema = z
+  .object({
+    state: invoiceWorkflowStateSchema,
+    messages: z
+      .array(
+        z
+          .object({
+            deliveryId: deliveryIdSchema,
+            purpose: z.string().min(1).max(100),
+            text: z.string().min(1).max(20_000),
+          })
+          .strict(),
+      )
+      .max(200),
+  })
+  .strict();
 export const clarificationResponseSchema = revisionReferenceSchema
   .extend({ commandId: commandIdSchema })
   .strict();
@@ -138,6 +154,9 @@ export const finalizeResponseSchema = z
   .strict();
 export const emptyResponseSchema = z.object({}).strict();
 
+export type InvoiceMessagesResponse = z.infer<
+  typeof invoiceMessagesResponseSchema
+>;
 export type CreateSourceResponse = z.infer<typeof createSourceResponseSchema>;
 export type OpenRunResponse = z.infer<typeof openRunResponseSchema>;
 export type DeliveryReservation = z.infer<typeof deliveryReservationSchema>;
