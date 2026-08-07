@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { parseTelegramModelOutput } from "../dist/runtime.js";
+import { parseTelegramModelOutput } from "../dist/telegram-model-output.js";
 
 test("accepts a bounded conversational reply", () => {
   assert.deepEqual(parseTelegramModelOutput("CHAT: Привет! Чем помочь с CRM?"), {

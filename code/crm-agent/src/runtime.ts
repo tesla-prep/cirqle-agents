@@ -12,6 +12,7 @@ import {
   parseHubSpotToolOutput,
   requireBoundHubSpotToolArguments,
 } from "./hubspot-mcp.js";
+import { parseTelegramModelOutput } from "./telegram-model-output.js";
 
 type RunSource = "approved_agent" | "telegram";
 export type CrmRunState = {
@@ -47,22 +48,6 @@ class CrmRunEvidenceError extends Error {
 
 function isHubSpotTool(name: string): boolean {
   return name === MODEL_HUBSPOT_OUTCOME_TOOL_NAME;
-}
-
-export function parseTelegramModelOutput(
-  finalOutput: string,
-): Extract<CrmRunResult, { kind: "clarification" | "conversation" }> | undefined {
-  const value = finalOutput.trim();
-  if (value.length === 0 || value.length > 1_000) return undefined;
-  if (value.startsWith("CLARIFY: ") && value.endsWith("?")) {
-    const question = value.slice("CLARIFY: ".length).trim();
-    return question ? { kind: "clarification", question } : undefined;
-  }
-  if (value.startsWith("CHAT: ")) {
-    const message = value.slice("CHAT: ".length).trim();
-    return message ? { kind: "conversation", message } : undefined;
-  }
-  return undefined;
 }
 
 export class CrmAgentRuntime {
