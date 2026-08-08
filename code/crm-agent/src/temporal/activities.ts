@@ -1,7 +1,11 @@
 import type { Agent } from "@openai/agents";
 import { Context } from "@temporalio/activity";
 
-import type { CrmAgentRuntime, CrmRunState } from "../runtime.js";
+import type {
+  CrmAgentRuntime,
+  CrmRunProgressSink,
+  CrmRunState,
+} from "../runtime.js";
 import type { CrmWorkflowActivities } from "./workflow-contracts.js";
 
 export function createCrmActivities(input: {
@@ -26,8 +30,12 @@ export function createCrmActivities(input: {
       }
       return result.result;
     },
-    processTelegramTurn: async (turn) =>
-      await input.runtime.run(
+    processTelegramTurn: async (turn) => {
+      const progressEvents: {
+        sequence: number;
+        progress: Parameters<CrmRunProgressSink>[0];
+      }[] = [];
+      return await input.runtime.run(
         input.telegramAgent,
         JSON.stringify({
           source: "telegram",
@@ -40,8 +48,18 @@ export function createCrmActivities(input: {
           source: "telegram",
           expectedOutcomeId: turn.outcomeId,
           expectedProducer: turn.producer,
-          progress: progress => Context.current().heartbeat(progress),
+          progress: progress => {
+            progressEvents.push({
+              sequence: progressEvents.length + 1,
+              progress,
+            });
+            Context.current().heartbeat({
+              messageId: turn.messageId,
+              events: [...progressEvents],
+            });
+          },
         },
-      ),
+      );
+    },
   };
 }
