@@ -15,6 +15,7 @@ CRM_CURRENT_LINK="$DEPLOY_ROOT/crm-current"
 INGRESS_SERVICE=cirqle-invoice-agent.service
 WORKER_SERVICE=cirqle-invoice-worker.service
 CRM_SERVICE=cirqle-crm-agent.service
+CRM_WORKER_SERVICE=cirqle-crm-worker.service
 RELEASE_DIR="$RELEASES_DIR/$RELEASE_ID"
 NEXT_LINK="$DEPLOY_ROOT/.current-$RELEASE_ID"
 CRM_NEXT_LINK="$DEPLOY_ROOT/.crm-current-$RELEASE_ID"
@@ -28,9 +29,11 @@ CRM_ENV_BACKUP="$SHARED_DIR/.crm-agent.env-$RELEASE_ID"
 INGRESS_UNIT_PATH="/etc/systemd/system/$INGRESS_SERVICE"
 WORKER_UNIT_PATH="/etc/systemd/system/$WORKER_SERVICE"
 CRM_UNIT_PATH="/etc/systemd/system/$CRM_SERVICE"
+CRM_WORKER_UNIT_PATH="/etc/systemd/system/$CRM_WORKER_SERVICE"
 INGRESS_UNIT_BACKUP="$SHARED_DIR/.$INGRESS_SERVICE-$RELEASE_ID"
 WORKER_UNIT_BACKUP="$SHARED_DIR/.$WORKER_SERVICE-$RELEASE_ID"
 CRM_UNIT_BACKUP="$SHARED_DIR/.$CRM_SERVICE-$RELEASE_ID"
+CRM_WORKER_UNIT_BACKUP="$SHARED_DIR/.$CRM_WORKER_SERVICE-$RELEASE_ID"
 
 release_ready=0
 changes_started=0
@@ -40,6 +43,7 @@ had_crm_env=0
 had_ingress_unit=0
 had_worker_unit=0
 had_crm_unit=0
+had_crm_worker_unit=0
 previous_release=
 previous_crm_release=
 
@@ -105,7 +109,8 @@ cleanup() {
   rm -f "$ARCHIVE_PATH" "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH" "$CRM_ENV_PATH" \
     "$NEXT_LINK" "$CRM_NEXT_LINK"
   rm -f "$INGRESS_ENV_BACKUP" "$WORKER_ENV_BACKUP" "$CRM_ENV_BACKUP"
-  sudo rm -f "$INGRESS_UNIT_BACKUP" "$WORKER_UNIT_BACKUP" "$CRM_UNIT_BACKUP"
+  sudo rm -f "$INGRESS_UNIT_BACKUP" "$WORKER_UNIT_BACKUP" "$CRM_UNIT_BACKUP" \
+    "$CRM_WORKER_UNIT_BACKUP"
 
   if [ "$release_ready" -eq 0 ] && [ -d "$RELEASE_DIR" ]; then
     rm -rf "$RELEASE_DIR"
@@ -149,6 +154,12 @@ rollback() {
     sudo systemctl disable "$CRM_SERVICE" >/dev/null 2>&1 || true
     sudo rm -f "$CRM_UNIT_PATH"
   fi
+  if [ "$had_crm_worker_unit" -eq 1 ]; then
+    sudo mv -f "$CRM_WORKER_UNIT_BACKUP" "$CRM_WORKER_UNIT_PATH"
+  else
+    sudo systemctl disable "$CRM_WORKER_SERVICE" >/dev/null 2>&1 || true
+    sudo rm -f "$CRM_WORKER_UNIT_PATH"
+  fi
   sudo systemctl daemon-reload || true
 
   rm -f "$NEXT_LINK"
@@ -157,6 +168,11 @@ rollback() {
     mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
     sudo systemctl restart "$WORKER_SERVICE" || true
     sudo systemctl restart "$INGRESS_SERVICE" || true
+    if [ "$had_crm_worker_unit" -eq 1 ]; then
+      sudo systemctl restart "$CRM_WORKER_SERVICE" || true
+    else
+      sudo systemctl stop "$CRM_WORKER_SERVICE" || true
+    fi
     if [ "$had_crm_unit" -eq 1 ]; then
       sudo systemctl restart "$CRM_SERVICE" || true
     else
@@ -166,6 +182,7 @@ rollback() {
     rm -f "$CURRENT_LINK"
     sudo systemctl stop "$INGRESS_SERVICE" || true
     sudo systemctl stop "$WORKER_SERVICE" || true
+    sudo systemctl stop "$CRM_WORKER_SERVICE" || true
     sudo systemctl stop "$CRM_SERVICE" || true
   fi
 }
@@ -185,6 +202,12 @@ rollback_crm() {
     sudo systemctl disable "$CRM_SERVICE" >/dev/null 2>&1 || true
     sudo rm -f "$CRM_UNIT_PATH"
   fi
+  if [ "$had_crm_worker_unit" -eq 1 ]; then
+    sudo mv -f "$CRM_WORKER_UNIT_BACKUP" "$CRM_WORKER_UNIT_PATH"
+  else
+    sudo systemctl disable "$CRM_WORKER_SERVICE" >/dev/null 2>&1 || true
+    sudo rm -f "$CRM_WORKER_UNIT_PATH"
+  fi
 
   rm -f "$CRM_NEXT_LINK"
   if [ -n "$previous_crm_release" ]; then
@@ -195,6 +218,11 @@ rollback_crm() {
   fi
 
   sudo systemctl daemon-reload || true
+  if [ "$had_crm_worker_unit" -eq 1 ]; then
+    sudo systemctl restart "$CRM_WORKER_SERVICE" || true
+  else
+    sudo systemctl stop "$CRM_WORKER_SERVICE" || true
+  fi
   if [ "$had_crm_unit" -eq 1 ]; then
     sudo systemctl restart "$CRM_SERVICE" || true
   else
@@ -265,9 +293,11 @@ tar -xzf "$ARCHIVE_PATH" -C "$RELEASE_DIR"
 test -f "$RELEASE_DIR/code/invoice-agent/dist/main.js" || fail "compiled entrypoint is missing"
 test -f "$RELEASE_DIR/code/invoice-agent/dist/worker-main.js" || fail "compiled Worker entrypoint is missing"
 test -f "$RELEASE_DIR/code/crm-agent/dist/main.js" || fail "compiled CRM entrypoint is missing"
+test -f "$RELEASE_DIR/code/crm-agent/dist/worker-main.js" || fail "compiled CRM Worker entrypoint is missing"
 test -f "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-agent.service" || fail "ingress systemd unit is missing"
 test -f "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-worker.service" || fail "Worker systemd unit is missing"
 test -f "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-agent.service" || fail "CRM systemd unit is missing"
+test -f "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-worker.service" || fail "CRM Worker systemd unit is missing"
 
 (
   cd "$RELEASE_DIR"
@@ -278,6 +308,10 @@ node --env-file="$INGRESS_ENV_PATH" \
   "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" ingress
 node --env-file="$WORKER_ENV_PATH" \
   "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" worker
+node --env-file="$CRM_ENV_PATH" \
+  "$RELEASE_DIR/code/crm-agent/dist/config-check.js" ingress
+node --env-file="$CRM_ENV_PATH" \
+  "$RELEASE_DIR/code/crm-agent/dist/config-check.js" worker
 previous_release="$(readlink "$CURRENT_LINK" 2>/dev/null || true)"
 case "$previous_release" in
   "$RELEASES_DIR"/*) ;;
@@ -314,6 +348,10 @@ if sudo test -f "$CRM_UNIT_PATH"; then
   sudo cp -p "$CRM_UNIT_PATH" "$CRM_UNIT_BACKUP"
   had_crm_unit=1
 fi
+if sudo test -f "$CRM_WORKER_UNIT_PATH"; then
+  sudo cp -p "$CRM_WORKER_UNIT_PATH" "$CRM_WORKER_UNIT_BACKUP"
+  had_crm_worker_unit=1
+fi
 
 changes_started=1
 install -m 600 "$INGRESS_ENV_PATH" "$INGRESS_ENV"
@@ -328,6 +366,9 @@ sudo install -m 644 \
 sudo install -m 644 \
   "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-agent.service" \
   "$CRM_UNIT_PATH"
+sudo install -m 644 \
+  "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-worker.service" \
+  "$CRM_WORKER_UNIT_PATH"
 sudo systemctl daemon-reload
 
 ln -s "$RELEASE_DIR" "$NEXT_LINK"
@@ -353,16 +394,19 @@ fi
 release_ready=1
 echo "[cirqle-agents-deploy] Invoice release $RELEASE_ID is active"
 
-if ! node --env-file="$CRM_ENV_PATH" \
-  "$RELEASE_DIR/code/crm-agent/dist/config-check.js"; then
+ln -s "$RELEASE_DIR" "$CRM_NEXT_LINK"
+mv -Tf "$CRM_NEXT_LINK" "$CRM_CURRENT_LINK"
+sudo systemctl enable "$CRM_WORKER_SERVICE" "$CRM_SERVICE" >/dev/null
+sudo systemctl reset-failed "$CRM_WORKER_SERVICE" "$CRM_SERVICE" 2>/dev/null || true
+
+if ! sudo systemctl restart "$CRM_WORKER_SERVICE"; then
   rollback_crm
   exit 1
 fi
-
-ln -s "$RELEASE_DIR" "$CRM_NEXT_LINK"
-mv -Tf "$CRM_NEXT_LINK" "$CRM_CURRENT_LINK"
-sudo systemctl enable "$CRM_SERVICE" >/dev/null
-sudo systemctl reset-failed "$CRM_SERVICE" 2>/dev/null || true
+if ! wait_for_service_log "$CRM_WORKER_SERVICE" 'crm_worker_started' '/run/cirqle-crm-worker/healthy'; then
+  rollback_crm
+  exit 1
+fi
 
 if ! sudo systemctl restart "$CRM_SERVICE"; then
   rollback_crm

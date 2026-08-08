@@ -9,6 +9,7 @@ Deploy and verify the Learning Center HubSpot capability before CRM Update Agent
 /opt/cirqle-agents/shared/crm-agent.env
 /opt/cirqle-agents/shared/crm-agent/hubspot-oauth-tokens.json
 /etc/systemd/system/cirqle-crm-agent.service
+/etc/systemd/system/cirqle-crm-worker.service
 ```
 
 The environment file must be owned by the runtime user with mode `0600`. It contains the model token, Telegram token, both outbound MCP client secrets, and one secret for each approved upstream agent. The OAuth token file and its parent directory must be owned by `andrey` with modes `0600` and `0700`. Publish the loopback inbound MCP port through the approved HTTPS reverse proxy; do not expose it directly.
@@ -20,32 +21,13 @@ The environment file must be owned by the runtime user with mode `0600`. It cont
 3. Run `npm run hubspot:authorize --workspace @cirqle/crm-agent`, open the printed HubSpot URL, and approve the app. The command writes the token response with mode `0600` and never prints it.
 4. Transfer that file to `/opt/cirqle-agents/shared/crm-agent/hubspot-oauth-tokens.json`, set owner `andrey:andrey`, and retain mode `0600`. Never place it in Git or a release archive.
 
-The service persists every refreshed token response atomically at that path. Re-run authorization when HubSpot access is revoked or the refresh token is no longer valid. Accounts with HubSpot Sensitive Data enabled may not expose activities such as tasks through the official MCP.
+The CRM worker persists every refreshed token response atomically at that path. Re-run authorization when HubSpot access is revoked or the refresh token is no longer valid. Accounts with HubSpot Sensitive Data enabled may not expose activities such as tasks through the official MCP.
 
-## Unit
+## Services
 
-```ini
-[Unit]
-Description=CIRQLE CRM Update Agent
-After=network-online.target
-Wants=network-online.target
+`cirqle-crm-worker.service` connects to Temporal, verifies both HubSpot MCP connections, owns model execution, and writes `/run/cirqle-crm-worker/healthy`. It is the only CRM process with write access to the persistent HubSpot OAuth token directory.
 
-[Service]
-Type=simple
-User=andrey
-WorkingDirectory=/opt/cirqle-agents/crm-current
-EnvironmentFile=/opt/cirqle-agents/shared/crm-agent.env
-ExecStartPre=/usr/bin/npm run config:check --workspace @cirqle/crm-agent
-ExecStart=/usr/bin/npm run start --workspace @cirqle/crm-agent
-Restart=on-failure
-RestartSec=5
-TimeoutStopSec=45
-NoNewPrivileges=true
-PrivateTmp=true
-
-[Install]
-WantedBy=multi-user.target
-```
+`cirqle-crm-agent.service` connects to Temporal, serves inbound MCP, and polls Telegram. It starts after the worker and does not open model or HubSpot connections.
 
 ## Rollout
 
@@ -54,10 +36,10 @@ The `Deploy Cirqle Agents` workflow packages CRM Update Agent and Invoice Agent 
 1. Build and start the Learning Center HubSpot capability with the CRM-agent client disabled from external traffic.
 2. Verify OAuth metadata, token issuance, one-tool MCP discovery, and a non-mutating `review_required` call.
 3. Complete official HubSpot authorization and install the token file before deploying CRM Update Agent.
-4. Build CRM Update Agent, run its configuration check, and start the unit. Both outbound MCP preflights must succeed before the inbound listener and Telegram polling start.
-5. Verify the startup log reports a non-zero `officialToolCount`. From Telegram, run one read-only request and one controlled standalone task creation. Verify the result in HubSpot.
+4. Build CRM Update Agent and run configuration checks for `ingress` and `worker`. Start the worker and require `crm_worker_started` plus its health file before starting ingress.
+5. Verify the worker startup log reports a non-zero `officialToolCount` and ingress reports `crm_agent_started`. From Telegram, run one read-only request and one controlled standalone task creation. Verify the result in HubSpot.
 6. Verify CRM Agent OAuth discovery and token issuance for one approved test client, then discover exactly `record_conversation_outcome` and run the existing controlled contact-update scenario.
 
 ## Rollback
 
-Stop `cirqle-crm-agent.service` to stop Telegram and agent-to-agent intake. Rotate or remove an approved-agent secret to revoke that source; restart clears all in-memory inbound access tokens. Revoke the MCP Auth App or dedicated HubSpot user's access to stop official MCP access, and remove the server token file only after the service is stopped. Stop the Learning Center capability only after CRM Agent is stopped. Do not retry a request with an unknown external outcome until HubSpot is checked manually.
+Stop `cirqle-crm-agent.service` to stop Telegram and agent-to-agent intake, then stop `cirqle-crm-worker.service` to stop queued CRM execution. Rotate or remove an approved-agent secret to revoke that source; restart clears all in-memory inbound access tokens. Revoke the MCP Auth App or dedicated HubSpot user's access to stop official MCP access, and remove the server token file only after the worker is stopped. Stop the Learning Center capability only after both CRM services are stopped. Do not retry an interactive request with an unknown external outcome until HubSpot is checked manually.
