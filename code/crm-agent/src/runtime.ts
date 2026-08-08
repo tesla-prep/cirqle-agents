@@ -5,6 +5,8 @@ import {
   type RunContext,
 } from "@openai/agents";
 
+import type { TelegramThinkingProgress } from "@cirqle/telegram";
+
 import type { CrmAgentConfiguration } from "./config.js";
 import type { ConversationOutcome, CrmResult } from "./contracts.js";
 import {
@@ -25,11 +27,7 @@ export type CrmRunState = {
   evidenceError?: "tool_arguments_mismatch";
 };
 
-export type CrmRunProgress =
-  | { kind: "tool_started"; toolName: string }
-  | { kind: "tool_finished"; toolName: string };
-
-export type CrmRunProgressSink = (progress: CrmRunProgress) => void;
+export type CrmRunProgressSink = (progress: TelegramThinkingProgress) => void;
 
 type CrmRunOptions = Pick<
   CrmRunState,

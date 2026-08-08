@@ -12,10 +12,10 @@ import { CrmRunEvidenceError } from "./runtime.js";
 import {
   renderTelegramAgentRunFooter,
   renderTelegramRichHtml,
-} from "./telegram-html.js";
-import { splitTelegramRichHtml } from "./telegram-html-splitter.js";
+  splitTelegramRichHtml,
+  TelegramThinkingDraft,
+} from "@cirqle/telegram";
 import { normalizeTelegramText } from "./telegram-text.js";
-import { TelegramThinkingDraft } from "./telegram-thinking.js";
 
 const TECHNICAL_ERROR =
   "The request could not be processed. Please send it again.";
