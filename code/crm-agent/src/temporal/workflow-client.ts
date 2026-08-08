@@ -50,6 +50,22 @@ const crmRunProgressSchema = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 
+const crmRunProgressHeartbeatSchema = z
+  .object({
+    messageId: z.number().int().positive(),
+    events: z
+      .array(
+        z
+          .object({
+            sequence: z.number().int().positive(),
+            progress: crmRunProgressSchema,
+          })
+          .strict(),
+      )
+      .max(100),
+  })
+  .strict();
+
 const TELEGRAM_PROGRESS_POLL_INTERVAL_MS = 1_000;
 const TELEGRAM_ACTIVITY_NAME = "processTelegramTurn";
 
@@ -142,6 +158,7 @@ export class CrmTemporalClient {
       const polling = progress
         ? this.pollTelegramProgress(
             workflowHandle,
+            input.messageId,
             progress,
             progressPolling.signal,
           )
@@ -161,10 +178,11 @@ export class CrmTemporalClient {
 
   private async pollTelegramProgress(
     workflow: WorkflowHandle,
+    messageId: number,
     progress: CrmRunProgressSink,
     signal: AbortSignal,
   ): Promise<void> {
-    let previousProgress: string | undefined;
+    let processedSequence = 0;
     while (!signal.aborted) {
       await delay(TELEGRAM_PROGRESS_POLL_INTERVAL_MS, undefined, {
         signal,
@@ -180,14 +198,15 @@ export class CrmTemporalClient {
         );
         const payloads = activity?.heartbeatDetails?.payloads;
         if (!payloads?.length) continue;
-        const parsed = crmRunProgressSchema.safeParse(
+        const parsed = crmRunProgressHeartbeatSchema.safeParse(
           fromPayloadsAtIndex(defaultPayloadConverter, 0, payloads),
         );
-        if (!parsed.success) continue;
-        const progressKey = `${parsed.data.kind}:${parsed.data.toolName}`;
-        if (progressKey === previousProgress) continue;
-        previousProgress = progressKey;
-        progress(parsed.data);
+        if (!parsed.success || parsed.data.messageId !== messageId) continue;
+        for (const event of parsed.data.events) {
+          if (event.sequence <= processedSequence) continue;
+          processedSequence = event.sequence;
+          progress(event.progress);
+        }
       } catch {
         if (signal.aborted) return;
       }
