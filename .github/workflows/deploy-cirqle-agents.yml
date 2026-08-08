@@ -75,6 +75,8 @@ jobs:
             package-lock.json \
             code/orchestration/package.json \
             code/orchestration/dist \
+            code/telegram/package.json \
+            code/telegram/dist \
             code/invoice-agent/package.json \
             code/invoice-agent/dist \
             code/crm-agent/package.json \
