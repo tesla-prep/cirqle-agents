@@ -5,6 +5,8 @@ import {
   type RunContext,
 } from "@openai/agents";
 
+import type { TelegramThinkingProgress } from "@cirqle/telegram";
+
 import type { CrmAgentConfiguration } from "./config.js";
 import type { ConversationOutcome, CrmResult } from "./contracts.js";
 import {
@@ -20,20 +22,27 @@ export type CrmRunState = {
   expectedOutcomeId: string;
   expectedProducer: string;
   expectedOutcome?: ConversationOutcome;
+  progress?: CrmRunProgressSink;
   result?: CrmResult;
   evidenceError?: "tool_arguments_mismatch";
 };
 
+export type CrmRunProgressSink = (progress: TelegramThinkingProgress) => void;
+
 type CrmRunOptions = Pick<
   CrmRunState,
-  "source" | "expectedOutcomeId" | "expectedProducer" | "expectedOutcome"
+  | "source"
+  | "expectedOutcomeId"
+  | "expectedProducer"
+  | "expectedOutcome"
+  | "progress"
 >;
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "conversation"; message: string };
+  | { kind: "conversation"; message: string; workedMs: number };
 
-class CrmRunEvidenceError extends Error {
+export class CrmRunEvidenceError extends Error {
   constructor(
     readonly code:
       | "tool_arguments_mismatch"
@@ -72,6 +81,15 @@ export class CrmAgentRuntime {
       toolNotFoundBehavior: "raise_error",
     });
     this.runner.on(
+      "agent_tool_start",
+      (context: RunContext<CrmRunState>, _agent, tool) => {
+        context.context.progress?.({
+          kind: "tool_started",
+          toolName: tool.name,
+        });
+      },
+    );
+    this.runner.on(
       "agent_tool_end",
       (context: RunContext<CrmRunState>, _agent, tool, output, details) => {
         if (isHubSpotTool(tool.name)) {
@@ -89,6 +107,10 @@ export class CrmAgentRuntime {
           }
           context.context.result = parseHubSpotToolOutput(output);
         }
+        context.context.progress?.({
+          kind: "tool_finished",
+          toolName: tool.name,
+        });
       },
     );
   }
@@ -99,6 +121,7 @@ export class CrmAgentRuntime {
     options: CrmRunOptions,
   ): Promise<CrmRunResult> {
     const state: CrmRunState = { ...options };
+    const startedAt = Date.now();
     const run = await this.runner.run(agent, input, {
       context: state,
       maxTurns: this.maxTurns,
@@ -111,7 +134,7 @@ export class CrmAgentRuntime {
         throw new CrmRunEvidenceError("invalid_model_output");
       }
       const response = parseTelegramModelOutput(run.finalOutput);
-      if (response) return response;
+      if (response) return { ...response, workedMs: Date.now() - startedAt };
       throw new CrmRunEvidenceError("invalid_model_output");
     }
     throw new CrmRunEvidenceError("tool_missing");

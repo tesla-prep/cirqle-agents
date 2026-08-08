@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 
 import {
   WithStartWorkflowOperation,
@@ -7,6 +8,8 @@ import {
   type WorkflowHandle,
 } from "@temporalio/client";
 import {
+  defaultPayloadConverter,
+  fromPayloadsAtIndex,
   WorkflowIdConflictPolicy,
   WorkflowIdReusePolicy,
 } from "@temporalio/common";
@@ -15,7 +18,10 @@ import { z } from "zod";
 
 import type { CrmTemporalConfiguration } from "../config.js";
 import { crmResultSchema, type CrmResult } from "../contracts.js";
-import type { CrmRunResult } from "../runtime.js";
+import type {
+  CrmRunProgressSink,
+  CrmRunResult,
+} from "../runtime.js";
 import {
   CRM_APPROVED_OUTCOME_WORKFLOW_NAME,
   CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME,
@@ -27,9 +33,25 @@ import {
 const crmRunResultSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("terminal"), result: crmResultSchema }).strict(),
   z
-    .object({ kind: z.literal("conversation"), message: z.string().min(1) })
+    .object({
+      kind: z.literal("conversation"),
+      message: z.string().min(1),
+      workedMs: z.number().int().nonnegative(),
+    })
     .strict(),
 ]);
+
+const crmRunProgressSchema = z.discriminatedUnion("kind", [
+  z
+    .object({ kind: z.literal("tool_started"), toolName: z.string().min(1) })
+    .strict(),
+  z
+    .object({ kind: z.literal("tool_finished"), toolName: z.string().min(1) })
+    .strict(),
+]);
+
+const TELEGRAM_PROGRESS_POLL_INTERVAL_MS = 1_000;
+const TELEGRAM_ACTIVITY_NAME = "processTelegramTurn";
 
 function approvedWorkflowId(input: CrmApprovedOutcomeWorkflowInput): string {
   const identity = createHash("sha256")
@@ -88,6 +110,7 @@ export class CrmTemporalClient {
   async executeTelegramTurn(
     input: CrmTelegramTurnInput,
     idleTimeoutMs: number,
+    progress?: CrmRunProgressSink,
   ): Promise<CrmRunResult> {
     const startWorkflowOperation = new WithStartWorkflowOperation(
       CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME,
@@ -103,20 +126,71 @@ export class CrmTemporalClient {
     );
 
     try {
-      return crmRunResultSchema.parse(
-        await this.withRunDeadline(async () =>
-          await this.client.workflow.executeUpdateWithStart(
-            CRM_TELEGRAM_TURN_UPDATE,
-            {
-              args: [input],
-              updateId: `crm:telegram:${input.chatId}:${input.messageId}`,
-              startWorkflowOperation,
-            },
-          ),
+      const updateHandle = await this.withRpcDeadline(async () =>
+        await this.client.workflow.startUpdateWithStart(
+          CRM_TELEGRAM_TURN_UPDATE,
+          {
+            args: [input],
+            updateId: `crm:telegram:${input.chatId}:${input.messageId}`,
+            waitForStage: "ACCEPTED",
+            startWorkflowOperation,
+          },
         ),
       );
+      const workflowHandle = await startWorkflowOperation.workflowHandle();
+      const progressPolling = new AbortController();
+      const polling = progress
+        ? this.pollTelegramProgress(
+            workflowHandle,
+            progress,
+            progressPolling.signal,
+          )
+        : undefined;
+      try {
+        return crmRunResultSchema.parse(
+          await this.withRunDeadline(async () => await updateHandle.result()),
+        );
+      } finally {
+        progressPolling.abort();
+        await polling;
+      }
     } catch (error) {
       classifyTemporalClientFailure(error);
+    }
+  }
+
+  private async pollTelegramProgress(
+    workflow: WorkflowHandle,
+    progress: CrmRunProgressSink,
+    signal: AbortSignal,
+  ): Promise<void> {
+    let previousProgress: string | undefined;
+    while (!signal.aborted) {
+      await delay(TELEGRAM_PROGRESS_POLL_INTERVAL_MS, undefined, {
+        signal,
+      }).catch(() => undefined);
+      if (signal.aborted) return;
+      try {
+        const description = await this.client.withAbortSignal(
+          signal,
+          async () => await this.withRpcDeadline(async () => await workflow.describe()),
+        );
+        const activity = description.raw.pendingActivities?.find(
+          candidate => candidate.activityType?.name === TELEGRAM_ACTIVITY_NAME,
+        );
+        const payloads = activity?.heartbeatDetails?.payloads;
+        if (!payloads?.length) continue;
+        const parsed = crmRunProgressSchema.safeParse(
+          fromPayloadsAtIndex(defaultPayloadConverter, 0, payloads),
+        );
+        if (!parsed.success) continue;
+        const progressKey = `${parsed.data.kind}:${parsed.data.toolName}`;
+        if (progressKey === previousProgress) continue;
+        previousProgress = progressKey;
+        progress(parsed.data);
+      } catch {
+        if (signal.aborted) return;
+      }
     }
   }
 

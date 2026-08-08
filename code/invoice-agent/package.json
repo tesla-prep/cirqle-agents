@@ -19,6 +19,7 @@
   },
   "dependencies": {
     "@cirqle/orchestration": "*",
+    "@cirqle/telegram": "*",
     "@modelcontextprotocol/sdk": "^1.30.0",
     "@openai/agents": "^0.14.2",
     "@temporalio/client": "1.22.0",

@@ -1,4 +1,5 @@
 import type { Agent } from "@openai/agents";
+import { Context } from "@temporalio/activity";
 
 import type { CrmAgentRuntime, CrmRunState } from "../runtime.js";
 import type { CrmWorkflowActivities } from "./workflow-contracts.js";
@@ -39,6 +40,7 @@ export function createCrmActivities(input: {
           source: "telegram",
           expectedOutcomeId: turn.outcomeId,
           expectedProducer: turn.producer,
+          progress: progress => Context.current().heartbeat(progress),
         },
       ),
   };

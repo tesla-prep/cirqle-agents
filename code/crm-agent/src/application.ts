@@ -1,6 +1,7 @@
 import { BoundedRunAdmission } from "./admission.js";
 import type { CrmAgentConfiguration } from "./config.js";
 import type { ConversationOutcome, CrmResult } from "./contracts.js";
+import type { CrmRunProgressSink } from "./runtime.js";
 import type { CrmTemporalClient } from "./temporal/workflow-client.js";
 
 export type AgentOutcomeResult =
@@ -9,7 +10,7 @@ export type AgentOutcomeResult =
 
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "conversation"; message: string }
+  | { kind: "conversation"; message: string; workedMs: number }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
   | { kind: "busy" };
@@ -50,12 +51,15 @@ export class CrmApplication {
     return { kind: "terminal", result: admitted.value };
   }
 
-  async handleTelegramText(input: {
-    chatId: number;
-    messageId: number;
-    senderUserId?: number;
-    text: string;
-  }): Promise<TelegramResult> {
+  async handleTelegramText(
+    input: {
+      chatId: number;
+      messageId: number;
+      senderUserId?: number;
+      text: string;
+    },
+    progress?: CrmRunProgressSink,
+  ): Promise<TelegramResult> {
     const senderUserId = input.senderUserId;
     if (
       senderUserId === undefined ||
@@ -81,6 +85,7 @@ export class CrmApplication {
             text,
           },
           this.configuration.limits.clarificationTtlMs,
+          progress,
         ),
     );
     if (!admitted.accepted) return { kind: "busy" };

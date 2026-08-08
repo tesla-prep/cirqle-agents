@@ -44,7 +44,11 @@ async function run(): Promise<void> {
     configuration.host,
     configuration.port,
   );
-  const bot = createCrmTelegramBot(configuration.telegramBotToken, application);
+  const bot = createCrmTelegramBot(
+    configuration.telegramBotToken,
+    application,
+    configuration.modelName,
+  );
   registerTelegramErrorBoundary(bot);
 
   let shutdownPromise: Promise<void> | undefined;

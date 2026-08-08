@@ -58,6 +58,7 @@ export async function startCrmWorker(
       activities,
       maxConcurrentActivityTaskExecutions:
         configuration.limits.maxConcurrentRuns,
+      defaultHeartbeatThrottleInterval: "250ms",
     });
     const healthHeartbeat = startHealthHeartbeat(configuration.healthFilePath);
     const resources: WorkerResources = {

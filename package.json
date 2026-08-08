@@ -9,11 +9,13 @@
     "check:knip": "knip",
     "check:orchestration": "npm run check --workspace @cirqle/orchestration",
     "build:orchestration": "npm run build --workspace @cirqle/orchestration",
-    "build:invoice-agent": "npm run build:orchestration && npm run build --workspace @cirqle/invoice-agent",
-    "check:invoice-agent": "npm run build:orchestration && npm run check --workspace @cirqle/invoice-agent",
-    "build:crm-agent": "npm run build:orchestration && npm run build --workspace @cirqle/crm-agent",
-    "check:crm-agent": "npm run build:orchestration && npm run check --workspace @cirqle/crm-agent",
-    "check:all": "npm run check:orchestration && npm run check:invoice-agent && npm run check:crm-agent && npm run check:knip"
+    "build:invoice-agent": "npm run build:orchestration && npm run build:telegram && npm run build --workspace @cirqle/invoice-agent",
+    "check:invoice-agent": "npm run build:orchestration && npm run build:telegram && npm run check --workspace @cirqle/invoice-agent",
+    "build:crm-agent": "npm run build:orchestration && npm run build:telegram && npm run build --workspace @cirqle/crm-agent",
+    "check:crm-agent": "npm run build:orchestration && npm run build:telegram && npm run check --workspace @cirqle/crm-agent",
+    "check:all": "npm run check:orchestration && npm run check:telegram && npm run check:invoice-agent && npm run check:crm-agent && npm run check:knip",
+    "check:telegram": "npm run check --workspace @cirqle/telegram",
+    "build:telegram": "npm run build --workspace @cirqle/telegram"
   },
   "devDependencies": {
     "@types/node": "^24.10.1",
