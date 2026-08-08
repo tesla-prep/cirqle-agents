@@ -15,7 +15,6 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
-import { appendAgentRunFooter } from "./invoice/agent-run-footer.js";
 import { InvoiceConversationRuntime } from "./invoice-conversation-runtime.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 import type {
@@ -30,6 +29,7 @@ import {
   TelegramMediaError,
 } from "./telegram-media.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
+import type { InvoiceTelegramReply } from "./telegram-bot.js";
 import {
   paymentDraftProviderFromText,
   paymentDraftProviders,
@@ -430,50 +430,65 @@ const stateLabels: Readonly<Record<InvoiceWorkflowState, string>> = {
 // report work that did not happen.
 export function invoiceIngressResultToTelegramReply(
   result: InvoiceIngressResult,
-  modelName: string,
-): string | undefined {
+): InvoiceTelegramReply | undefined {
   switch (result.kind) {
     case "accepted": {
-      const text =
+      const message =
         result.message ??
         "Invoice accepted. The result will arrive in a separate message.";
       return result.workedMs === undefined
-        ? text
-        : appendAgentRunFooter(text, modelName, result.workedMs);
+        ? { message }
+        : { message, workedMs: result.workedMs };
     }
     case "chat":
-      return appendAgentRunFooter(result.message, modelName, result.workedMs);
+      return { message: result.message, workedMs: result.workedMs };
     case "clarification_accepted":
-      return "Clarification accepted.";
+      return { message: "Clarification accepted." };
     case "provider_accepted":
-      return `Bank ${result.provider} selected. Creating the draft.`;
+      return { message: `Bank ${result.provider} selected. Creating the draft.` };
     case "command_accepted":
       return result.command === "reject"
-          ? "Invoice rejected."
+          ? { message: "Invoice rejected." }
           : undefined;
     case "status":
-      return `Invoice status: ${stateLabels[result.status.state]}.`;
+      return { message: `Invoice status: ${stateLabels[result.status.state]}.` };
     case "no_active_run":
-      return "There is no active invoice in this chat.";
+      return { message: "There is no active invoice in this chat." };
     case "draft_in_progress":
-      return "The draft is already being created and cannot be cancelled automatically.";
+      return {
+        message:
+          "The draft is already being created and cannot be cancelled automatically.",
+      };
     case "invalid_state":
-      return `That command is unavailable: the invoice is ${stateLabels[result.state]}.`;
+      return {
+        message: `That command is unavailable: the invoice is ${stateLabels[result.state]}.`,
+      };
     case "provider_selection_required":
-      return `Tell me which bank should hold the draft: ${result.providers.join(", ")}. A plain sentence works.`;
+      return {
+        message: `Tell me which bank should hold the draft: ${result.providers.join(", ")}. A plain sentence works.`,
+      };
     case "access_denied":
-      return "You do not have access to the Invoice Agent.";
+      return { message: "You do not have access to the Invoice Agent." };
     case "busy":
-      return "This chat already has an invoice in progress. Finish or cancel that run first.";
+      return {
+        message:
+          "This chat already has an invoice in progress. Finish or cancel that run first.",
+      };
     case "input_error":
-      return result.code === "type"
-        ? "Supported files are PDF, JPEG, PNG, and WEBP within the configured size limit."
-        : "The message is empty or larger than the allowed size.";
+      return {
+        message:
+          result.code === "type"
+            ? "Supported files are PDF, JPEG, PNG, and WEBP within the configured size limit."
+            : "The message is empty or larger than the allowed size.",
+      };
     case "technical_error":
-      return result.code === "auth"
-        ? "The request could not be authorized. Please contact an operator."
-        : result.code === "timeout"
-          ? "The service did not answer in time. Send the same request again later."
-          : "The service is temporarily unavailable. Send the same request again later.";
+      return {
+        message:
+          result.code === "auth"
+            ? "The request could not be authorized. Please contact an operator."
+            : result.code === "timeout"
+              ? "The service did not answer in time. Send the same request again later."
+              : "The service is temporarily unavailable. Send the same request again later.",
+      };
   }
 }

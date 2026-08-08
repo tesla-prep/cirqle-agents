@@ -1,5 +1,7 @@
 import type { InputRichMessageWithoutUpload } from "grammy/types";
 
+import { displayModelName } from "./rich-html.js";
+
 export type TelegramThinkingProgress =
   | { kind: "tool_started"; toolName: string }
   | { kind: "tool_finished"; toolName: string };
@@ -95,7 +97,7 @@ export class TelegramThinkingDraft {
 
   private async sendCurrentDraft(): Promise<void> {
     const status = escapeRichHtml(this.status);
-    const modelName = escapeRichHtml(this.modelName);
+    const modelName = escapeRichHtml(displayModelName(this.modelName));
     await this.sendDraft({
       markdown: `<tg-thinking>${status} · <code>${modelName}</code> · ${formatElapsedTime(this.startedAt)}</tg-thinking>`,
       skip_entity_detection: true,

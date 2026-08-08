@@ -1,12 +1,15 @@
 import { MaxTurnsExceededError } from "@openai/agents";
 import { ApplicationFailure } from "@temporalio/common";
 import { Bot, GrammyError } from "grammy";
+import {
+  renderTelegramAgentRunFooter,
+  renderTelegramRichHtml,
+} from "@cirqle/telegram";
 
 import {
   InvoiceHttpError,
 } from "./http-client.js";
 import { InvoiceWorkerClient } from "./worker-client.js";
-import { appendAgentRunFooter } from "./agent-run-footer.js";
 import { serializeAgentInput } from "../invoice-input.js";
 import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
 import {
@@ -302,13 +305,19 @@ export function createInvoiceActivities(
       }
 
       try {
-        const message = await dependencies.telegramBot.api.sendMessage(
+        // Worker deliveries carry the invoice card, so they render through the
+        // same pipeline as the ingress replies instead of arriving as the one
+        // plain-text message in the conversation.
+        const message = await dependencies.telegramBot.api.sendRichMessage(
           reservation.telegramChatId,
-          appendAgentRunFooter(
-            reservation.text,
-            dependencies.modelName,
-            input.workedMs,
-          ),
+          {
+            html:
+              renderTelegramRichHtml(reservation.text) +
+              renderTelegramAgentRunFooter(
+                dependencies.modelName,
+                input.workedMs,
+              ),
+          },
         );
         await persistInvoiceApiOutcome(
           async () => await dependencies.invoiceApi.confirmDelivery({
