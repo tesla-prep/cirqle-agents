@@ -311,9 +311,33 @@ export function renderTelegramRichHtml(markdown: string): string {
   return renderedBlocks.join("");
 }
 
+const SECONDS_PER_MINUTE = 60;
+
+// Working time excludes the stretches where a run sits idle waiting for the
+// human, so a clarification answered a day later still reports the seconds the
+// agent actually spent. Deliveries recorded before a run started timing itself
+// carry no figure at all, and that has to read as zero rather than NaN.
+function formatWorkedTime(workedMs: number): string {
+  const totalSeconds = Number.isFinite(workedMs)
+    ? Math.max(0, Math.round(workedMs / 1_000))
+    : 0;
+  if (totalSeconds < SECONDS_PER_MINUTE) {
+    return `${totalSeconds}s`;
+  }
+  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
+  const seconds = totalSeconds % SECONDS_PER_MINUTE;
+  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
+}
+
+// The model arrives as a configuration value such as "codex", and both the
+// signature and the thinking indicator show it to the reader as a label.
+export function displayModelName(modelName: string): string {
+  return modelName.charAt(0).toUpperCase() + modelName.slice(1);
+}
+
 export function renderTelegramAgentRunFooter(
   modelName: string,
-  workedTime: string,
+  workedMs: number,
 ): string {
-  return `<footer>⏱ <code>${escapeHtmlText(modelName)}</code> · ${escapeHtmlText(workedTime)}</footer>`;
+  return `<footer>⏱ <code>${escapeHtmlText(displayModelName(modelName))}</code> · ${formatWorkedTime(workedMs)}</footer>`;
 }

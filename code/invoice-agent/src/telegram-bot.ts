@@ -7,6 +7,7 @@ import {
 } from "grammy";
 
 import {
+  renderTelegramAgentRunFooter,
   renderTelegramRichHtml,
   splitTelegramRichHtml,
   TelegramThinkingDraft,
@@ -51,9 +52,14 @@ export const consoleTelegramIngressLogger: TelegramIngressLogger = {
   },
 };
 
+export interface InvoiceTelegramReply {
+  message: string;
+  workedMs?: number;
+}
+
 type OnTelegramInboundMessage = (
   message: TelegramInboundMessage,
-) => Promise<string | undefined>;
+) => Promise<InvoiceTelegramReply | undefined>;
 
 interface CreateInvoiceTelegramBotOptions {
   token: string;
@@ -77,9 +83,15 @@ class TelegramInboundProcessingError extends Error {
 // failing the send and turning a created draft into an operator escalation.
 async function replyWithRichText(
   context: Context,
-  markdown: string,
+  reply: InvoiceTelegramReply,
+  modelName: string,
 ): Promise<void> {
-  for (const html of splitTelegramRichHtml(renderTelegramRichHtml(markdown))) {
+  const rendered =
+    renderTelegramRichHtml(reply.message) +
+    (reply.workedMs === undefined
+      ? ""
+      : renderTelegramAgentRunFooter(modelName, reply.workedMs));
+  for (const html of splitTelegramRichHtml(rendered)) {
     await context.replyWithRichMessage({ html });
   }
 }
@@ -122,7 +134,7 @@ export function createInvoiceTelegramBot({
       return;
     }
 
-    let reply: string | undefined;
+    let reply: InvoiceTelegramReply | undefined;
     try {
       reply = await onInboundMessage(album);
     } catch (error) {
@@ -143,7 +155,7 @@ export function createInvoiceTelegramBot({
     }
 
     try {
-      await replyWithRichText(pending.replyContext, reply);
+      await replyWithRichText(pending.replyContext, reply, modelName);
     } catch (error) {
       logTelegramBotError(logger, error);
     }
@@ -198,7 +210,7 @@ export function createInvoiceTelegramBot({
           }),
       );
 
-      let reply: string | undefined;
+      let reply: InvoiceTelegramReply | undefined;
       try {
         await thinkingDraft.start();
         reply = await onInboundMessage(inboundMessage);
@@ -210,7 +222,7 @@ export function createInvoiceTelegramBot({
       await thinkingDraft.stop();
 
       if (reply) {
-        await replyWithRichText(context, reply);
+        await replyWithRichText(context, reply, modelName);
       }
     },
   );

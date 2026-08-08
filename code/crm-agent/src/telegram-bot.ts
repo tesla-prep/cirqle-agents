@@ -21,15 +21,6 @@ const TECHNICAL_ERROR =
   "The request could not be processed. Please send it again.";
 const START_MESSAGE =
   "I am the CRM Update Agent. I can talk a request through, help you refine it, and create or update a record or task in HubSpot. Describe what you need.";
-const SECONDS_PER_MINUTE = 60;
-
-function formatWorkedTime(workedMs: number): string {
-  const totalSeconds = Math.max(0, Math.round(workedMs / 1_000));
-  if (totalSeconds < SECONDS_PER_MINUTE) return `${totalSeconds}s`;
-  const minutes = Math.floor(totalSeconds / SECONDS_PER_MINUTE);
-  const seconds = totalSeconds % SECONDS_PER_MINUTE;
-  return seconds === 0 ? `${minutes}m` : `${minutes}m ${seconds}s`;
-}
 
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
   if (!result.task) return "";
@@ -40,7 +31,7 @@ function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }
 
 interface RenderedTelegramResult {
   message: string;
-  workedTime?: string;
+  workedMs?: number;
 }
 
 function renderResult(result: TelegramResult): RenderedTelegramResult {
@@ -56,10 +47,7 @@ function renderResult(result: TelegramResult): RenderedTelegramResult {
     return { message: "The agent is busy. Try again in a few seconds." };
   }
   if (result.kind === "conversation") {
-    return {
-      message: result.message,
-      workedTime: formatWorkedTime(result.workedMs),
-    };
+    return { message: result.message, workedMs: result.workedMs };
   }
   if (result.result.status === "review_required") {
     return {
@@ -78,8 +66,6 @@ export function createCrmTelegramBot(
   modelName: string,
 ): Bot {
   const bot = new Bot(token);
-  const displayedModelName =
-    modelName.charAt(0).toUpperCase() + modelName.slice(1);
   bot.command("start", async context => {
     await context.reply(
       application.isTelegramUserAuthorized(context.from?.id)
@@ -98,7 +84,7 @@ export function createCrmTelegramBot(
       return;
     }
     const thinkingDraft = new TelegramThinkingDraft(
-      displayedModelName,
+      modelName,
       async richMessage =>
         await context.replyWithRichMessageDraft(richMessage, {
           draft_id: message.messageId,
@@ -112,12 +98,10 @@ export function createCrmTelegramBot(
           progress => thinkingDraft.update(progress),
         ),
       );
-      const footer = renderedResult.workedTime
-        ? renderTelegramAgentRunFooter(
-            displayedModelName,
-            renderedResult.workedTime,
-          )
-        : "";
+      const footer =
+        renderedResult.workedMs === undefined
+          ? ""
+          : renderTelegramAgentRunFooter(modelName, renderedResult.workedMs);
       const replies = splitTelegramRichHtml(
         renderTelegramRichHtml(renderedResult.message) + footer,
       );

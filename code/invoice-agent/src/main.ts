@@ -51,10 +51,7 @@ async function run(): Promise<void> {
     modelName: configuration.gbrainModelName,
     onInboundMessage: async (message) => {
       logger.info("telegram_message_received", { kind: message.content.kind });
-      return invoiceIngressResultToTelegramReply(
-        await application.handle(message),
-        configuration.gbrainModelName,
-      );
+      return invoiceIngressResultToTelegramReply(await application.handle(message));
     },
   });
 
