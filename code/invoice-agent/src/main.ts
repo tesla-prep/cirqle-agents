@@ -48,6 +48,7 @@ async function run(): Promise<void> {
   const logger = consoleTelegramIngressLogger;
   const bot = createInvoiceTelegramBot({
     token: configuration.telegramBotToken,
+    modelName: configuration.gbrainModelName,
     onInboundMessage: async (message) => {
       logger.info("telegram_message_received", { kind: message.content.kind });
       return invoiceIngressResultToTelegramReply(

@@ -1,6 +1,10 @@
 import type { InputRichMessageWithoutUpload } from "grammy/types";
 
-import type { CrmRunProgress } from "./runtime.js";
+export type TelegramThinkingProgress =
+  | { kind: "tool_started"; toolName: string }
+  | { kind: "tool_finished"; toolName: string };
+
+export type TelegramRichMessageDraft = InputRichMessageWithoutUpload;
 
 const DRAFT_REFRESH_INTERVAL_MS = 1_000;
 
@@ -30,11 +34,8 @@ function readableToolName(toolName: string): string {
   const separatorIndex = toolName.lastIndexOf("__");
   const unqualifiedName =
     separatorIndex === -1 ? toolName : toolName.slice(separatorIndex + 2);
-  const words = unqualifiedName
-    .replace(/^hubspot[_-]?/iu, "")
-    .replace(/[_-]+/gu, " ")
-    .trim();
-  if (!words) return "HubSpot";
+  const words = unqualifiedName.replace(/[_-]+/gu, " ").trim();
+  if (!words) return "the tool";
   return words.charAt(0).toUpperCase() + words.slice(1);
 }
 
@@ -61,11 +62,11 @@ export class TelegramThinkingDraft {
     this.refreshTimer.unref();
   }
 
-  update(progress: CrmRunProgress): void {
+  update(progress: TelegramThinkingProgress): void {
     this.status =
       progress.kind === "tool_started"
         ? `Using ${readableToolName(progress.toolName)}`
-        : "Reviewing HubSpot result";
+        : "Reviewing the result";
     void this.refresh();
   }
 

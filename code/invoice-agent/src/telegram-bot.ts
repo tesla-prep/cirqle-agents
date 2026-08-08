@@ -6,6 +6,12 @@ import {
   type Context,
 } from "grammy";
 
+import {
+  renderTelegramRichHtml,
+  splitTelegramRichHtml,
+  TelegramThinkingDraft,
+} from "@cirqle/telegram";
+
 import { getSafeErrorName } from "./safe-error-name.js";
 import {
   combineTelegramPhotoAlbum,
@@ -52,6 +58,7 @@ type OnTelegramInboundMessage = (
 interface CreateInvoiceTelegramBotOptions {
   token: string;
   onInboundMessage: OnTelegramInboundMessage;
+  modelName: string;
   logger?: TelegramIngressLogger;
 }
 
@@ -65,9 +72,22 @@ class TelegramInboundProcessingError extends Error {
   }
 }
 
+// Every agent-authored reply goes out as rich HTML, so an invoice value that
+// happens to contain "&" or "<" is escaped by the shared renderer instead of
+// failing the send and turning a created draft into an operator escalation.
+async function replyWithRichText(
+  context: Context,
+  markdown: string,
+): Promise<void> {
+  for (const html of splitTelegramRichHtml(renderTelegramRichHtml(markdown))) {
+    await context.replyWithRichMessage({ html });
+  }
+}
+
 export function createInvoiceTelegramBot({
   token,
   onInboundMessage,
+  modelName,
   logger = consoleTelegramIngressLogger,
 }: CreateInvoiceTelegramBotOptions): Bot {
   const bot = new Bot(token);
@@ -123,7 +143,7 @@ export function createInvoiceTelegramBot({
     }
 
     try {
-      await pending.replyContext.reply(reply);
+      await replyWithRichText(pending.replyContext, reply);
     } catch (error) {
       logTelegramBotError(logger, error);
     }
@@ -170,16 +190,27 @@ export function createInvoiceTelegramBot({
         return;
       }
 
+      const thinkingDraft = new TelegramThinkingDraft(
+        modelName,
+        async (richMessage) =>
+          await context.replyWithRichMessageDraft(richMessage, {
+            draft_id: inboundMessage.messageId,
+          }),
+      );
+
       let reply: string | undefined;
       try {
+        await thinkingDraft.start();
         reply = await onInboundMessage(inboundMessage);
       } catch (error) {
+        await thinkingDraft.stop();
         await context.reply(FAILED_MESSAGE);
         throw new TelegramInboundProcessingError(inboundMessage, error);
       }
+      await thinkingDraft.stop();
 
       if (reply) {
-        await context.reply(reply);
+        await replyWithRichText(context, reply);
       }
     },
   );
