@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { isAbsolute } from "node:path";
 
 import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
@@ -80,6 +81,7 @@ const environmentSchema = z
     CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
     CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
     CRM_AGENT_APPROVED_CLIENTS: z.string().trim().min(1),
+    CRM_AGENT_BEARER_CLIENTS: z.string().trim().min(1).optional(),
     CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
     CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
     CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
@@ -100,12 +102,26 @@ const environmentSchema = z
  * sales and support agents use; `crm.converse` opens the conversational HubSpot
  * surface, which is a much larger grant and is meant for people.
  */
+const MINIMUM_BEARER_TOKEN_CHARACTERS = 32;
+
 export const CRM_SCOPES = ["crm.update", "crm.converse"] as const;
 export type CrmScope = (typeof CRM_SCOPES)[number];
 
 export type ApprovedClient = {
   clientId: string;
   clientSecret: string;
+  scopes: readonly CrmScope[];
+};
+
+/**
+ * A caller that presents a long-lived token straight from its configuration
+ * instead of exchanging credentials for a short one. MCP clients driven by a
+ * person cannot run the client-credentials exchange, so this is how a person
+ * reaches the agent. Only the digest is kept, never the token.
+ */
+export type BearerClient = {
+  clientId: string;
+  tokenHash: string;
   scopes: readonly CrmScope[];
 };
 
@@ -137,6 +153,7 @@ export type CrmAgentConfiguration = {
   host: string;
   port: number;
   approvedClients: readonly ApprovedClient[];
+  bearerClients: readonly BearerClient[];
   healthFilePath?: string;
   limits: {
     maxModelTurns: number;
@@ -209,6 +226,35 @@ function parseClientScopes(value: string | undefined): readonly CrmScope[] {
   return scopes;
 }
 
+function parseBearerClients(
+  value: string | undefined,
+  environment: NodeJS.ProcessEnv,
+): readonly BearerClient[] {
+  if (value === undefined) return [];
+  const clients = value.split(",").map(item => {
+    const [clientId, tokenEnvironmentName, scopeList, ...rest] = item.split(":");
+    if (rest.length > 0 || !clientId?.trim() || !tokenEnvironmentName?.trim()) {
+      throw new CrmAgentConfigurationError();
+    }
+    const token = readSecret(environment, tokenEnvironmentName.trim());
+    if (token.length < MINIMUM_BEARER_TOKEN_CHARACTERS) {
+      throw new CrmAgentConfigurationError();
+    }
+    return {
+      clientId: clientId.trim(),
+      tokenHash: createHash("sha256").update(token).digest("hex"),
+      scopes: parseClientScopes(scopeList),
+    };
+  });
+  if (
+    new Set(clients.map(client => client.tokenHash)).size !== clients.length ||
+    new Set(clients.map(client => client.clientId)).size !== clients.length
+  ) {
+    throw new CrmAgentConfigurationError();
+  }
+  return clients;
+}
+
 function parseApprovedClients(
   value: string,
   environment: NodeJS.ProcessEnv,
@@ -275,6 +321,10 @@ export function readCrmAgentConfiguration(
       port: parsed.CRM_AGENT_PORT,
       approvedClients: parseApprovedClients(
         parsed.CRM_AGENT_APPROVED_CLIENTS,
+        environment,
+      ),
+      bearerClients: parseBearerClients(
+        parsed.CRM_AGENT_BEARER_CLIENTS,
         environment,
       ),
       ...(parsed.CRM_AGENT_WORKER_HEALTH_FILE

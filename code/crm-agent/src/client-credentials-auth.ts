@@ -1,11 +1,11 @@
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
 import { InvalidTokenError } from "@modelcontextprotocol/sdk/server/auth/errors.js";
 import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/provider.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { RequestHandler } from "express";
 
-import type { ApprovedClient, CrmScope } from "./config.js";
+import type { ApprovedClient, BearerClient, CrmScope } from "./config.js";
 
 const TOKEN_LIFETIME_SECONDS = 60 * 60;
 
@@ -40,13 +40,30 @@ function expectedResource(value: string | undefined, expected: URL): boolean {
   }
 }
 
+/**
+ * Resolves a presented token to an identity, however the caller obtained it.
+ *
+ *   client_credentials -> short-lived token minted here, for machine callers
+ *   configured bearer  -> long-lived token from deployment configuration, for
+ *                         MCP clients driven by a person, which cannot run the
+ *                         exchange
+ *
+ * Both carry the same scopes and produce the same AuthInfo, so nothing below
+ * this class knows or cares which door a request came through.
+ */
 export class ClientCredentialsAuthorization implements OAuthTokenVerifier {
   private readonly tokens = new Map<string, StoredToken>();
+  private readonly bearerByTokenHash: ReadonlyMap<string, BearerClient>;
 
   constructor(
     private readonly clients: readonly ApprovedClient[],
     private readonly resource: URL,
-  ) {}
+    bearerClients: readonly BearerClient[] = [],
+  ) {
+    this.bearerByTokenHash = new Map(
+      bearerClients.map(client => [client.tokenHash, client]),
+    );
+  }
 
   readonly tokenHandler: RequestHandler = (request, response) => {
     const grantType = bodyString(request.body?.grant_type);
@@ -107,8 +124,26 @@ export class ClientCredentialsAuthorization implements OAuthTokenVerifier {
   async verifyAccessToken(token: string): Promise<AuthInfo> {
     this.removeExpiredTokens();
     const stored = this.tokens.get(token);
-    if (!stored) throw new InvalidTokenError("Invalid access token.");
-    return { token, ...stored };
+    if (stored) return { token, ...stored };
+
+    // Looked up by digest, so the configured token itself is never compared
+    // byte by byte and never has to be held in memory.
+    const bearer = this.bearerByTokenHash.get(
+      createHash("sha256").update(token).digest("hex"),
+    );
+    if (bearer) {
+      return {
+        token,
+        clientId: bearer.clientId,
+        scopes: [...bearer.scopes],
+        resource: this.resource,
+        // The SDK rejects an authorization with no expiry, and a configured
+        // token has none: it is valid until it leaves the configuration. The
+        // window is re-derived on every request and never reaches the client.
+        expiresAt: Math.floor(Date.now() / 1000) + TOKEN_LIFETIME_SECONDS,
+      };
+    }
+    throw new InvalidTokenError("Invalid access token.");
   }
 
   private removeExpiredTokens(): void {
