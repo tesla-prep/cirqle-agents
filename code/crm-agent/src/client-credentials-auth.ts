@@ -72,17 +72,15 @@ export class ClientCredentialsAuthorization implements OAuthTokenVerifier {
       response.status(400).json({ error: "invalid_target" });
       return;
     }
-    // Asking for something this client does not have is an error, not a
-    // silent narrowing: a caller that believes it holds crm.converse must not
-    // discover otherwise only when the tool is missing from tools/list.
+    // RFC 6749 3.3: narrow to what this client holds and report the result in
+    // the response, rather than rejecting the over-ask. A discovery client asks
+    // for everything in scopes_supported, so rejecting would leave a
+    // crm.update-only client unable to mint a token at all once a second scope
+    // is advertised. Only a request that shares nothing with the client fails.
     const granted: readonly CrmScope[] =
       requestedScopes.length === 0
         ? client.scopes
         : client.scopes.filter(scope => requestedScopes.includes(scope));
-    if (granted.length !== requestedScopes.length && requestedScopes.length > 0) {
-      response.status(400).json({ error: "invalid_scope" });
-      return;
-    }
     if (granted.length === 0) {
       response.status(400).json({ error: "invalid_scope" });
       return;
