@@ -38,6 +38,8 @@ jobs:
       GBRAIN_MCP_URL: ${{ vars.GBRAIN_MCP_URL }}
       INVOICE_MCP_URL: ${{ vars.INVOICE_MCP_URL }}
       GBRAIN_MCP_CLIENT_ID: ${{ vars.GBRAIN_MCP_CLIENT_ID }}
+      GBRAIN_MCP_INGRESS_CLIENT_ID: ${{ vars.GBRAIN_MCP_INGRESS_CLIENT_ID }}
+      MCP_INGRESS_PORT: ${{ vars.MCP_INGRESS_PORT }}
       INVOICE_MCP_CLIENT_ID: ${{ vars.INVOICE_MCP_CLIENT_ID }}
       PAYMENT_DRAFT_MCP_URL: ${{ vars.PAYMENT_DRAFT_MCP_URL }}
       PAYMENT_DRAFT_MCP_CLIENT_ID: ${{ vars.PAYMENT_DRAFT_MCP_CLIENT_ID }}
@@ -83,6 +85,7 @@ jobs:
             code/crm-agent/dist \
             deploy/invoice-agent/cirqle-invoice-agent.service \
             deploy/invoice-agent/cirqle-invoice-worker.service \
+            deploy/invoice-agent/cirqle-invoice-mcp.service \
             deploy/crm-agent/cirqle-crm-agent.service \
             deploy/crm-agent/cirqle-crm-worker.service
 
@@ -153,6 +156,8 @@ jobs:
           GBRAIN_INGRESS_CLIENT_SECRET: ${{ secrets.GBRAIN_INGRESS_CLIENT_SECRET }}
           GBRAIN_WORKER_CLIENT_SECRET: ${{ secrets.GBRAIN_WORKER_CLIENT_SECRET }}
           GBRAIN_MCP_CLIENT_SECRET: ${{ secrets.GBRAIN_MCP_CLIENT_SECRET }}
+          GBRAIN_MCP_INGRESS_CLIENT_SECRET: ${{ secrets.GBRAIN_MCP_INGRESS_CLIENT_SECRET }}
+          MCP_INGRESS_ACTOR_TOKENS: ${{ secrets.MCP_INGRESS_ACTOR_TOKENS }}
           INVOICE_MCP_CLIENT_SECRET: ${{ secrets.INVOICE_MCP_CLIENT_SECRET }}
           PAYMENT_DRAFT_MCP_CLIENT_SECRET: ${{ secrets.PAYMENT_DRAFT_MCP_CLIENT_SECRET }}
           TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
@@ -166,10 +171,12 @@ jobs:
           ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           worker_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
           crm_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env"
+          mcp_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mcp.env"
           remote_archive="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           remote_ingress_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           remote_worker_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
           remote_crm_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env"
+          remote_mcp_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mcp.env"
           release_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
@@ -192,6 +199,10 @@ jobs:
           test -n "$CRM_AGENT_PERSON_TOKEN"
           test -n "$CRM_AGENT_TELEGRAM_BOT_TOKEN"
           test -n "$CRM_AGENT_SALES_TOKEN"
+          test -n "$GBRAIN_MCP_INGRESS_CLIENT_ID"
+          test -n "$GBRAIN_MCP_INGRESS_CLIENT_SECRET"
+          test -n "$MCP_INGRESS_ACTOR_TOKENS"
+          test -n "$MCP_INGRESS_PORT"
           {
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
             printf 'TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
@@ -258,7 +269,19 @@ jobs:
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
           } > "$crm_env"
-          chmod 600 "$ingress_env" "$worker_env" "$crm_env"
+          {
+            printf 'GBRAIN_URL=%s\n' "$GBRAIN_URL"
+            printf 'GBRAIN_MCP_INGRESS_CLIENT_ID=%s\n' "$GBRAIN_MCP_INGRESS_CLIENT_ID"
+            printf 'GBRAIN_MCP_INGRESS_CLIENT_SECRET=%s\n' "$GBRAIN_MCP_INGRESS_CLIENT_SECRET"
+            printf 'MCP_INGRESS_HOST=127.0.0.1\n'
+            printf 'MCP_INGRESS_PORT=%s\n' "$MCP_INGRESS_PORT"
+            printf 'MCP_INGRESS_ACTOR_TOKENS=%s\n' "$MCP_INGRESS_ACTOR_TOKENS"
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_INVOICE_TASK_QUEUE=%s\n' "$TEMPORAL_INVOICE_TASK_QUEUE"
+          } > "$mcp_env"
+          chmod 600 "$ingress_env" "$worker_env" "$crm_env" "$mcp_env"
 
           scp "${ssh_options[@]}" -P "$SSH_PORT" \
             "$local_archive" \
@@ -277,7 +300,11 @@ jobs:
             < "$crm_env"
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "bash -s -- '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$remote_crm_env' '$release_id'" \
+            "umask 077; dd of='$remote_mcp_env' status=none; stat -c %a '$remote_mcp_env' | grep -qx 600" \
+            < "$mcp_env"
+
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$remote_crm_env' '$remote_mcp_env' '$release_id'" \
             < deploy/cirqle-agents/deploy.sh
 
       - name: Clean remote staging files
@@ -287,6 +314,7 @@ jobs:
           remote_ingress_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
           remote_worker_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
           remote_crm_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env"
+          remote_mcp_env="/tmp/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mcp.env"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
             -o BatchMode=yes
@@ -297,10 +325,11 @@ jobs:
           )
 
           ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
-            "rm -f '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$remote_crm_env'" || true
+            "rm -f '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$remote_crm_env' '$remote_mcp_env'" || true
 
           rm -f \
             "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env" \
             "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env" \
             "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-crm.env" \
+            "$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-mcp.env" \
             "$RUNNER_TEMP/ssh/deploy_key"

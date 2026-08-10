@@ -2,6 +2,7 @@ import { assertTemporalConnectionConfiguration } from "@cirqle/orchestration";
 
 import {
   readInvoiceIngressConfiguration,
+  readInvoiceMcpIngressConfiguration,
   readInvoiceWorkerConfiguration,
 } from "./config.js";
 
@@ -15,8 +16,12 @@ if (target === "ingress") {
   assertTemporalConnectionConfiguration(
     readInvoiceWorkerConfiguration().temporal,
   );
+} else if (target === "mcp") {
+  assertTemporalConnectionConfiguration(
+    readInvoiceMcpIngressConfiguration().temporal,
+  );
 } else {
-  throw new Error("Expected configuration target: ingress or worker.");
+  throw new Error("Expected configuration target: ingress, worker, or mcp.");
 }
 
 console.log(`invoice_${target}_configuration_valid`);
