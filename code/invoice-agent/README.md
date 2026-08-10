@@ -98,8 +98,8 @@ export GBRAIN_URL='https://gbrain.example/'
 export GBRAIN_INGRESS_CLIENT_ID='cirqle-invoice-ingress'
 export GBRAIN_INGRESS_CLIENT_SECRET='deployment secret'
 
-export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
-export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
+export TEMPORAL_ADDRESS='cirqle-agents.hnbzy.tmprl.cloud:7233'
+export TEMPORAL_NAMESPACE='cirqle-agents.hnbzy'
 export TEMPORAL_API_KEY='deployment secret'
 export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 ```
@@ -117,8 +117,8 @@ export MCP_INGRESS_HOST='127.0.0.1'
 export MCP_INGRESS_PORT='8790'
 export MCP_INGRESS_ACTOR_TOKENS='andrey=<не менее 32 символов>'
 
-export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
-export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
+export TEMPORAL_ADDRESS='cirqle-agents.hnbzy.tmprl.cloud:7233'
+export TEMPORAL_NAMESPACE='cirqle-agents.hnbzy'
 export TEMPORAL_API_KEY='deployment secret'
 export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 ```
@@ -169,8 +169,8 @@ export PAYMENT_DRAFT_MCP_URL='https://gbrain.example/mcp'
 export PAYMENT_DRAFT_MCP_CLIENT_ID='cirqle-invoice-worker-payment-drafts'
 export PAYMENT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
 
-export TEMPORAL_ADDRESS='cirqle-invoice.hnbzy.tmprl.cloud:7233'
-export TEMPORAL_NAMESPACE='cirqle-invoice.hnbzy'
+export TEMPORAL_ADDRESS='cirqle-agents.hnbzy.tmprl.cloud:7233'
+export TEMPORAL_NAMESPACE='cirqle-agents.hnbzy'
 export TEMPORAL_API_KEY='deployment secret'
 export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 
