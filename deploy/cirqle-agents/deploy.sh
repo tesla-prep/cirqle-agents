@@ -5,7 +5,8 @@ ARCHIVE_PATH="${1:?release archive path is required}"
 INGRESS_ENV_PATH="${2:?ingress environment path is required}"
 WORKER_ENV_PATH="${3:?worker environment path is required}"
 CRM_ENV_PATH="${4:?CRM environment path is required}"
-RELEASE_ID="${5:?release id is required}"
+MCP_ENV_PATH="${5:?MCP ingress environment path is required}"
+RELEASE_ID="${6:?release id is required}"
 
 DEPLOY_ROOT=/opt/cirqle-agents
 RELEASES_DIR="$DEPLOY_ROOT/releases"
@@ -14,6 +15,7 @@ CURRENT_LINK="$DEPLOY_ROOT/current"
 CRM_CURRENT_LINK="$DEPLOY_ROOT/crm-current"
 INGRESS_SERVICE=cirqle-invoice-agent.service
 WORKER_SERVICE=cirqle-invoice-worker.service
+MCP_SERVICE=cirqle-invoice-mcp.service
 CRM_SERVICE=cirqle-crm-agent.service
 CRM_WORKER_SERVICE=cirqle-crm-worker.service
 RELEASE_DIR="$RELEASES_DIR/$RELEASE_ID"
@@ -22,16 +24,20 @@ CRM_NEXT_LINK="$DEPLOY_ROOT/.crm-current-$RELEASE_ID"
 INGRESS_ENV="$SHARED_DIR/invoice-ingress.env"
 WORKER_ENV="$SHARED_DIR/invoice-worker.env"
 CRM_ENV="$SHARED_DIR/crm-agent.env"
+MCP_ENV="$SHARED_DIR/invoice-mcp.env"
 CRM_STATE_DIR="$SHARED_DIR/crm-agent"
 INGRESS_ENV_BACKUP="$SHARED_DIR/.invoice-ingress.env-$RELEASE_ID"
 WORKER_ENV_BACKUP="$SHARED_DIR/.invoice-worker.env-$RELEASE_ID"
 CRM_ENV_BACKUP="$SHARED_DIR/.crm-agent.env-$RELEASE_ID"
+MCP_ENV_BACKUP="$SHARED_DIR/.invoice-mcp.env-$RELEASE_ID"
 INGRESS_UNIT_PATH="/etc/systemd/system/$INGRESS_SERVICE"
 WORKER_UNIT_PATH="/etc/systemd/system/$WORKER_SERVICE"
+MCP_UNIT_PATH="/etc/systemd/system/$MCP_SERVICE"
 CRM_UNIT_PATH="/etc/systemd/system/$CRM_SERVICE"
 CRM_WORKER_UNIT_PATH="/etc/systemd/system/$CRM_WORKER_SERVICE"
 INGRESS_UNIT_BACKUP="$SHARED_DIR/.$INGRESS_SERVICE-$RELEASE_ID"
 WORKER_UNIT_BACKUP="$SHARED_DIR/.$WORKER_SERVICE-$RELEASE_ID"
+MCP_UNIT_BACKUP="$SHARED_DIR/.$MCP_SERVICE-$RELEASE_ID"
 CRM_UNIT_BACKUP="$SHARED_DIR/.$CRM_SERVICE-$RELEASE_ID"
 CRM_WORKER_UNIT_BACKUP="$SHARED_DIR/.$CRM_WORKER_SERVICE-$RELEASE_ID"
 
@@ -40,8 +46,10 @@ changes_started=0
 had_ingress_env=0
 had_worker_env=0
 had_crm_env=0
+had_mcp_env=0
 had_ingress_unit=0
 had_worker_unit=0
+had_mcp_unit=0
 had_crm_unit=0
 had_crm_worker_unit=0
 previous_release=
@@ -107,10 +115,11 @@ cleanup() {
   fi
 
   rm -f "$ARCHIVE_PATH" "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH" "$CRM_ENV_PATH" \
-    "$NEXT_LINK" "$CRM_NEXT_LINK"
-  rm -f "$INGRESS_ENV_BACKUP" "$WORKER_ENV_BACKUP" "$CRM_ENV_BACKUP"
-  sudo rm -f "$INGRESS_UNIT_BACKUP" "$WORKER_UNIT_BACKUP" "$CRM_UNIT_BACKUP" \
-    "$CRM_WORKER_UNIT_BACKUP"
+    "$MCP_ENV_PATH" "$NEXT_LINK" "$CRM_NEXT_LINK"
+  rm -f "$INGRESS_ENV_BACKUP" "$WORKER_ENV_BACKUP" "$CRM_ENV_BACKUP" \
+    "$MCP_ENV_BACKUP"
+  sudo rm -f "$INGRESS_UNIT_BACKUP" "$WORKER_UNIT_BACKUP" "$MCP_UNIT_BACKUP" \
+    "$CRM_UNIT_BACKUP" "$CRM_WORKER_UNIT_BACKUP"
 
   if [ "$release_ready" -eq 0 ] && [ -d "$RELEASE_DIR" ]; then
     rm -rf "$RELEASE_DIR"
@@ -137,6 +146,11 @@ rollback() {
   else
     rm -f "$CRM_ENV"
   fi
+  if [ "$had_mcp_env" -eq 1 ]; then
+    mv -f "$MCP_ENV_BACKUP" "$MCP_ENV"
+  else
+    rm -f "$MCP_ENV"
+  fi
 
   if [ "$had_ingress_unit" -eq 1 ]; then
     sudo mv -f "$INGRESS_UNIT_BACKUP" "$INGRESS_UNIT_PATH"
@@ -147,6 +161,12 @@ rollback() {
     sudo mv -f "$WORKER_UNIT_BACKUP" "$WORKER_UNIT_PATH"
   else
     sudo rm -f "$WORKER_UNIT_PATH"
+  fi
+  if [ "$had_mcp_unit" -eq 1 ]; then
+    sudo mv -f "$MCP_UNIT_BACKUP" "$MCP_UNIT_PATH"
+  else
+    sudo systemctl disable "$MCP_SERVICE" >/dev/null 2>&1 || true
+    sudo rm -f "$MCP_UNIT_PATH"
   fi
   if [ "$had_crm_unit" -eq 1 ]; then
     sudo mv -f "$CRM_UNIT_BACKUP" "$CRM_UNIT_PATH"
@@ -168,6 +188,11 @@ rollback() {
     mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
     sudo systemctl restart "$WORKER_SERVICE" || true
     sudo systemctl restart "$INGRESS_SERVICE" || true
+    if [ "$had_mcp_unit" -eq 1 ]; then
+      sudo systemctl restart "$MCP_SERVICE" || true
+    else
+      sudo systemctl stop "$MCP_SERVICE" || true
+    fi
     if [ "$had_crm_worker_unit" -eq 1 ]; then
       sudo systemctl restart "$CRM_WORKER_SERVICE" || true
     else
@@ -182,6 +207,7 @@ rollback() {
     rm -f "$CURRENT_LINK"
     sudo systemctl stop "$INGRESS_SERVICE" || true
     sudo systemctl stop "$WORKER_SERVICE" || true
+    sudo systemctl stop "$MCP_SERVICE" || true
     sudo systemctl stop "$CRM_WORKER_SERVICE" || true
     sudo systemctl stop "$CRM_SERVICE" || true
   fi
@@ -254,6 +280,11 @@ case "$CRM_ENV_PATH" in
   *) fail "invalid CRM environment path" ;;
 esac
 
+case "$MCP_ENV_PATH" in
+  /tmp/cirqle-agents-*-mcp.env) ;;
+  *) fail "invalid MCP ingress environment path" ;;
+esac
+
 for command in node npm tar sudo systemctl; do
   command -v "$command" >/dev/null 2>&1 || fail "missing required command: $command"
 done
@@ -264,8 +295,10 @@ node_major="$(node --version | sed -E 's/^v([0-9]+).*/\1/')"
 [ -f "$INGRESS_ENV_PATH" ] || fail "ingress environment file is missing"
 [ -f "$WORKER_ENV_PATH" ] || fail "worker environment file is missing"
 [ -f "$CRM_ENV_PATH" ] || fail "CRM environment file is missing"
+[ -f "$MCP_ENV_PATH" ] || fail "MCP ingress environment file is missing"
 
-for env_file in "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH" "$CRM_ENV_PATH"; do
+for env_file in "$INGRESS_ENV_PATH" "$WORKER_ENV_PATH" "$CRM_ENV_PATH" \
+  "$MCP_ENV_PATH"; do
   awk '
     !/^[A-Z0-9_]+=[^[:space:]]+$/ { exit 1 }
     {
@@ -292,10 +325,12 @@ echo "[cirqle-agents-deploy] preparing release $RELEASE_ID"
 tar -xzf "$ARCHIVE_PATH" -C "$RELEASE_DIR"
 test -f "$RELEASE_DIR/code/invoice-agent/dist/main.js" || fail "compiled entrypoint is missing"
 test -f "$RELEASE_DIR/code/invoice-agent/dist/worker-main.js" || fail "compiled Worker entrypoint is missing"
+test -f "$RELEASE_DIR/code/invoice-agent/dist/mcp-main.js" || fail "compiled MCP ingress entrypoint is missing"
 test -f "$RELEASE_DIR/code/crm-agent/dist/main.js" || fail "compiled CRM entrypoint is missing"
 test -f "$RELEASE_DIR/code/crm-agent/dist/worker-main.js" || fail "compiled CRM Worker entrypoint is missing"
 test -f "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-agent.service" || fail "ingress systemd unit is missing"
 test -f "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-worker.service" || fail "Worker systemd unit is missing"
+test -f "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-mcp.service" || fail "MCP ingress systemd unit is missing"
 test -f "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-agent.service" || fail "CRM systemd unit is missing"
 test -f "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-worker.service" || fail "CRM Worker systemd unit is missing"
 
@@ -308,6 +343,8 @@ node --env-file="$INGRESS_ENV_PATH" \
   "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" ingress
 node --env-file="$WORKER_ENV_PATH" \
   "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" worker
+node --env-file="$MCP_ENV_PATH" \
+  "$RELEASE_DIR/code/invoice-agent/dist/config-check.js" mcp
 node --env-file="$CRM_ENV_PATH" \
   "$RELEASE_DIR/code/crm-agent/dist/config-check.js" ingress
 node --env-file="$CRM_ENV_PATH" \
@@ -335,6 +372,10 @@ if [ -f "$CRM_ENV" ]; then
   cp -p "$CRM_ENV" "$CRM_ENV_BACKUP"
   had_crm_env=1
 fi
+if [ -f "$MCP_ENV" ]; then
+  cp -p "$MCP_ENV" "$MCP_ENV_BACKUP"
+  had_mcp_env=1
+fi
 
 if sudo test -f "$INGRESS_UNIT_PATH"; then
   sudo cp -p "$INGRESS_UNIT_PATH" "$INGRESS_UNIT_BACKUP"
@@ -343,6 +384,10 @@ fi
 if sudo test -f "$WORKER_UNIT_PATH"; then
   sudo cp -p "$WORKER_UNIT_PATH" "$WORKER_UNIT_BACKUP"
   had_worker_unit=1
+fi
+if sudo test -f "$MCP_UNIT_PATH"; then
+  sudo cp -p "$MCP_UNIT_PATH" "$MCP_UNIT_BACKUP"
+  had_mcp_unit=1
 fi
 if sudo test -f "$CRM_UNIT_PATH"; then
   sudo cp -p "$CRM_UNIT_PATH" "$CRM_UNIT_BACKUP"
@@ -357,12 +402,16 @@ changes_started=1
 install -m 600 "$INGRESS_ENV_PATH" "$INGRESS_ENV"
 install -m 600 "$WORKER_ENV_PATH" "$WORKER_ENV"
 install -m 600 "$CRM_ENV_PATH" "$CRM_ENV"
+install -m 600 "$MCP_ENV_PATH" "$MCP_ENV"
 sudo install -m 644 \
   "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-agent.service" \
   "$INGRESS_UNIT_PATH"
 sudo install -m 644 \
   "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-worker.service" \
   "$WORKER_UNIT_PATH"
+sudo install -m 644 \
+  "$RELEASE_DIR/deploy/invoice-agent/cirqle-invoice-mcp.service" \
+  "$MCP_UNIT_PATH"
 sudo install -m 644 \
   "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-agent.service" \
   "$CRM_UNIT_PATH"
@@ -374,8 +423,9 @@ sudo systemctl daemon-reload
 ln -s "$RELEASE_DIR" "$NEXT_LINK"
 mv -Tf "$NEXT_LINK" "$CURRENT_LINK"
 
-sudo systemctl enable "$WORKER_SERVICE" "$INGRESS_SERVICE" >/dev/null
-sudo systemctl reset-failed "$WORKER_SERVICE" "$INGRESS_SERVICE" 2>/dev/null || true
+sudo systemctl enable "$WORKER_SERVICE" "$INGRESS_SERVICE" "$MCP_SERVICE" >/dev/null
+sudo systemctl reset-failed "$WORKER_SERVICE" "$INGRESS_SERVICE" "$MCP_SERVICE" \
+  2>/dev/null || true
 
 if ! sudo systemctl restart "$WORKER_SERVICE"; then
   exit 1
@@ -388,6 +438,13 @@ if ! sudo systemctl restart "$INGRESS_SERVICE"; then
   exit 1
 fi
 if ! wait_for_service_log "$INGRESS_SERVICE" 'telegram_ingress_started'; then
+  exit 1
+fi
+
+if ! sudo systemctl restart "$MCP_SERVICE"; then
+  exit 1
+fi
+if ! wait_for_service_log "$MCP_SERVICE" 'mcp_ingress_started'; then
   exit 1
 fi
 
