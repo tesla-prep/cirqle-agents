@@ -80,7 +80,6 @@ const environmentSchema = z
     CRM_AGENT_PUBLIC_MCP_URL: publicMcpUrl,
     CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
     CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
-    CRM_AGENT_APPROVED_CLIENTS: z.string().trim().min(1),
     CRM_AGENT_BEARER_CLIENTS: z.string().trim().min(1).optional(),
     CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
     CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
@@ -104,20 +103,11 @@ const environmentSchema = z
  */
 const MINIMUM_BEARER_TOKEN_CHARACTERS = 32;
 
-export const CRM_SCOPES = ["crm.update", "crm.converse"] as const;
+const CRM_SCOPES = ["crm.update", "crm.converse"] as const;
 export type CrmScope = (typeof CRM_SCOPES)[number];
 
-export type ApprovedClient = {
-  clientId: string;
-  clientSecret: string;
-  scopes: readonly CrmScope[];
-};
-
 /**
- * A caller that presents a long-lived token straight from its configuration
- * instead of exchanging credentials for a short one. MCP clients driven by a
- * person cannot run the client-credentials exchange, so this is how a person
- * reaches the agent. Only the digest is kept, never the token.
+ * A caller and the token it presents. Only the digest is kept, never the token.
  */
 export type BearerClient = {
   clientId: string;
@@ -152,7 +142,6 @@ export type CrmAgentConfiguration = {
   publicMcpUrl: URL;
   host: string;
   port: number;
-  approvedClients: readonly ApprovedClient[];
   bearerClients: readonly BearerClient[];
   healthFilePath?: string;
   limits: {
@@ -255,32 +244,6 @@ function parseBearerClients(
   return clients;
 }
 
-function parseApprovedClients(
-  value: string,
-  environment: NodeJS.ProcessEnv,
-): readonly ApprovedClient[] {
-  const clients = value.split(",").map(item => {
-    const [clientId, secretEnvironmentName, scopeList, ...rest] =
-      item.split(":");
-    if (
-      rest.length > 0 ||
-      !clientId?.trim() ||
-      !secretEnvironmentName?.trim()
-    ) {
-      throw new CrmAgentConfigurationError();
-    }
-    return {
-      clientId: clientId.trim(),
-      clientSecret: readSecret(environment, secretEnvironmentName.trim()),
-      scopes: parseClientScopes(scopeList),
-    };
-  });
-  if (new Set(clients.map(client => client.clientId)).size !== clients.length) {
-    throw new CrmAgentConfigurationError();
-  }
-  return clients;
-}
-
 export function readCrmAgentConfiguration(
   environment: NodeJS.ProcessEnv = process.env,
 ): CrmAgentConfiguration {
@@ -319,10 +282,6 @@ export function readCrmAgentConfiguration(
       publicMcpUrl: new URL(parsed.CRM_AGENT_PUBLIC_MCP_URL),
       host: parsed.CRM_AGENT_HOST,
       port: parsed.CRM_AGENT_PORT,
-      approvedClients: parseApprovedClients(
-        parsed.CRM_AGENT_APPROVED_CLIENTS,
-        environment,
-      ),
       bearerClients: parseBearerClients(
         parsed.CRM_AGENT_BEARER_CLIENTS,
         environment,

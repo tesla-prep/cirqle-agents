@@ -1,4 +1,4 @@
-import express, { type Request, type Response } from "express";
+import type { Request, Response } from "express";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -6,22 +6,14 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 
 import type { CrmApplication } from "./application.js";
-import { ClientCredentialsAuthorization } from "./client-credentials-auth.js";
-import { CRM_SCOPES, type CrmAgentConfiguration, type CrmScope } from "./config.js";
+import { BearerTokenAuthorization } from "./bearer-auth.js";
+import type { CrmAgentConfiguration, CrmScope } from "./config.js";
 import { conversationOutcomeSchema, crmQuestionSchema } from "./contracts.js";
 
 const CRM_OUTCOME_TOOL_NAME = "record_conversation_outcome";
 const CRM_QUESTION_TOOL_NAME = "ask_crm";
 const CRM_UPDATE_SCOPE: CrmScope = "crm.update";
 const CRM_CONVERSE_SCOPE: CrmScope = "crm.converse";
-
-function issuer(publicMcpUrl: URL): URL {
-  return new URL("/", publicMcpUrl);
-}
-
-function resourceMetadataUrl(publicMcpUrl: URL): URL {
-  return new URL("/.well-known/oauth-protected-resource/mcp", publicMcpUrl);
-}
 
 function busy() {
   return {
@@ -111,48 +103,17 @@ export function createCrmInboundMcpApp(
     host: configuration.host,
     allowedHosts: [configuration.publicMcpUrl.hostname, configuration.host],
   });
-  app.use(express.urlencoded({ extended: false, limit: "8kb" }));
-  const authorizationServer = issuer(configuration.publicMcpUrl);
-  const tokenUrl = new URL("/oauth/token", authorizationServer);
-  const metadataUrl = resourceMetadataUrl(configuration.publicMcpUrl);
-  const authorization = new ClientCredentialsAuthorization(
-    configuration.approvedClients,
-    configuration.publicMcpUrl,
+  const authorization = new BearerTokenAuthorization(
     configuration.bearerClients,
+    configuration.publicMcpUrl,
   );
-  const resourceMetadata = {
-    resource: configuration.publicMcpUrl.href,
-    authorization_servers: [authorizationServer.href],
-    scopes_supported: [...CRM_SCOPES],
-    bearer_methods_supported: ["header"],
-  };
-  const authorizationMetadata = {
-    issuer: authorizationServer.href,
-    authorization_endpoint: new URL("/oauth/authorize", authorizationServer).href,
-    token_endpoint: tokenUrl.href,
-    response_types_supported: [],
-    grant_types_supported: ["client_credentials"],
-    token_endpoint_auth_methods_supported: ["client_secret_post"],
-    scopes_supported: [...CRM_SCOPES],
-  };
 
-  app.get("/.well-known/oauth-protected-resource/mcp", (_request, response) => {
-    response.status(200).json(resourceMetadata);
-  });
-  app.get("/.well-known/oauth-protected-resource", (_request, response) => {
-    response.status(200).json(resourceMetadata);
-  });
-  app.get("/.well-known/oauth-authorization-server", (_request, response) => {
-    response.status(200).json(authorizationMetadata);
-  });
-  app.post("/oauth/token", authorization.tokenHandler);
   app.post(
     "/mcp",
     // No fixed required scope: which tools exist is decided per token below.
-    requireBearerAuth({
-      verifier: authorization,
-      resourceMetadataUrl: metadataUrl.href,
-    }),
+    // No resource metadata URL either: this server hands out tokens through
+    // deployment configuration, so there is no authorization server to discover.
+    requireBearerAuth({ verifier: authorization }),
     async (request: Request, response: Response) => {
       const clientId = request.auth?.clientId;
       const scopes = request.auth?.scopes ?? [];
