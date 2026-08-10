@@ -5,10 +5,16 @@ CRM Update Agent accepts completed sales or support outcomes from approved agent
 ## Surfaces
 
 - Agent-to-agent: stateless streamable HTTP MCP tool `record_conversation_outcome`, OAuth `client_credentials`, exact resource binding, and scope `crm.update`. Every approved source has a separate client identity.
-- Caller-to-agent: MCP tool `ask_crm` under scope `crm.converse`, reaching the same official HubSpot capability the Telegram surface uses. One call is one durable turn: there is no server-side session, the caller supplies prior turns in `conversation`, and repeating a `requestId` replays the first answer instead of acting twice.
+- Caller-to-agent: MCP tool `ask_crm` under scope `crm.converse`, reaching the same official HubSpot capability the Telegram surface uses. Reachable with a configured bearer token as well as `client_credentials`, because MCP clients driven by a person do not run the exchange. One call is one durable turn: there is no server-side session, the caller supplies prior turns in `conversation`, and repeating a `requestId` replays the first answer instead of acting twice.
 - Telegram: text-only messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained in a Temporal workflow per chat for the configured TTL.
 - Approved-agent HubSpot path: outbound Learning Center MCP uses a dedicated client identity, scope `hubspot.crm.update`, and an exact one-tool allowlist. Startup fails closed when the remote contract drifts.
 - Telegram HubSpot path: outbound `https://mcp.hubspot.com` uses user-delegated OAuth 2.1 with PKCE. Every tool dynamically returned for the authenticated HubSpot user is available; the application applies no tool-name allowlist.
+
+## Authentication
+
+Two doors, one identity. `client_credentials` mints a short-lived token and suits machine callers such as the sales and support agents. `CRM_AGENT_BEARER_CLIENTS` names long-lived tokens for MCP clients driven by a person: Claude Code and its peers require dynamic client registration before they will run an OAuth flow, and this server does not offer it, so a configured token is the only door they can use. Both produce the same `AuthInfo` with the same scopes, and nothing below the verifier knows which was used.
+
+A configured token never expires and is revoked by removing it and restarting, so prefer `client_credentials` wherever the caller can perform the exchange. Only the SHA-256 digest of a configured token is held in memory.
 
 ## Scopes
 

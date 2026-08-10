@@ -118,6 +118,7 @@ export function createCrmInboundMcpApp(
   const authorization = new ClientCredentialsAuthorization(
     configuration.approvedClients,
     configuration.publicMcpUrl,
+    configuration.bearerClients,
   );
   const resourceMetadata = {
     resource: configuration.publicMcpUrl.href,
