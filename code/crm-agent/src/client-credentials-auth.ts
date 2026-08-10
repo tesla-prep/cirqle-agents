@@ -5,7 +5,7 @@ import type { OAuthTokenVerifier } from "@modelcontextprotocol/sdk/server/auth/p
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import type { RequestHandler } from "express";
 
-import type { ApprovedClient } from "./config.js";
+import type { ApprovedClient, CrmScope } from "./config.js";
 
 const TOKEN_LIFETIME_SECONDS = 60 * 60;
 
@@ -46,7 +46,6 @@ export class ClientCredentialsAuthorization implements OAuthTokenVerifier {
   constructor(
     private readonly clients: readonly ApprovedClient[],
     private readonly resource: URL,
-    private readonly requiredScope: string,
   ) {}
 
   readonly tokenHandler: RequestHandler = (request, response) => {
@@ -73,10 +72,18 @@ export class ClientCredentialsAuthorization implements OAuthTokenVerifier {
       response.status(400).json({ error: "invalid_target" });
       return;
     }
-    if (
-      requestedScopes.length !== 1 ||
-      requestedScopes[0] !== this.requiredScope
-    ) {
+    // Asking for something this client does not have is an error, not a
+    // silent narrowing: a caller that believes it holds crm.converse must not
+    // discover otherwise only when the tool is missing from tools/list.
+    const granted: readonly CrmScope[] =
+      requestedScopes.length === 0
+        ? client.scopes
+        : client.scopes.filter(scope => requestedScopes.includes(scope));
+    if (granted.length !== requestedScopes.length && requestedScopes.length > 0) {
+      response.status(400).json({ error: "invalid_scope" });
+      return;
+    }
+    if (granted.length === 0) {
       response.status(400).json({ error: "invalid_scope" });
       return;
     }
@@ -88,14 +95,14 @@ export class ClientCredentialsAuthorization implements OAuthTokenVerifier {
       clientId: client.clientId,
       expiresAt,
       resource: this.resource,
-      scopes: [this.requiredScope],
+      scopes: [...granted],
     });
     response.set("Cache-Control", "no-store");
     response.status(200).json({
       access_token: token,
       token_type: "Bearer",
       expires_in: TOKEN_LIFETIME_SECONDS,
-      scope: this.requiredScope,
+      scope: granted.join(" "),
     });
   };
 

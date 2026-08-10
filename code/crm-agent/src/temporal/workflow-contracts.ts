@@ -6,8 +6,9 @@ export const CRM_APPROVED_OUTCOME_WORKFLOW_NAME =
 export const CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME =
   "crmTelegramConversationWorkflow";
 export const CRM_TELEGRAM_TURN_UPDATE = "processCrmTelegramTurn";
+export const CRM_MCP_CONVERSATION_WORKFLOW_NAME = "crmMcpConversationWorkflow";
 
-export type CrmTelegramTurn = {
+export type CrmConversationTurn = {
   role: "user" | "assistant";
   text: string;
 };
@@ -32,7 +33,20 @@ export interface CrmTelegramTurnInput {
 interface CrmTelegramTurnActivityInput extends CrmTelegramTurnInput {
   outcomeId: string;
   producer: string;
-  conversation: CrmTelegramTurn[];
+  conversation: CrmConversationTurn[];
+}
+
+export interface CrmMcpConversationWorkflowInput {
+  clientId: string;
+  requestId: string;
+  question: string;
+  conversation: CrmConversationTurn[];
+}
+
+interface CrmMcpConversationActivityInput
+  extends CrmMcpConversationWorkflowInput {
+  outcomeId: string;
+  producer: string;
 }
 
 export interface CrmWorkflowActivities {
@@ -41,5 +55,8 @@ export interface CrmWorkflowActivities {
   ): Promise<CrmResult>;
   processTelegramTurn(
     input: CrmTelegramTurnActivityInput,
+  ): Promise<CrmRunResult>;
+  processMcpConversation(
+    input: CrmMcpConversationActivityInput,
   ): Promise<CrmRunResult>;
 }

@@ -24,9 +24,11 @@ import type {
 } from "../runtime.js";
 import {
   CRM_APPROVED_OUTCOME_WORKFLOW_NAME,
+  CRM_MCP_CONVERSATION_WORKFLOW_NAME,
   CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME,
   CRM_TELEGRAM_TURN_UPDATE,
   type CrmApprovedOutcomeWorkflowInput,
+  type CrmMcpConversationWorkflowInput,
   type CrmTelegramTurnInput,
 } from "./workflow-contracts.js";
 
@@ -78,6 +80,17 @@ function approvedWorkflowId(input: CrmApprovedOutcomeWorkflowInput): string {
   return `crm:approved:${identity}`;
 }
 
+function mcpConversationWorkflowId(
+  input: CrmMcpConversationWorkflowInput,
+): string {
+  const identity = createHash("sha256")
+    .update(input.clientId)
+    .update("\0")
+    .update(input.requestId)
+    .digest("hex");
+  return `crm:mcp:${identity}`;
+}
+
 function telegramWorkflowId(chatId: number): string {
   return `crm:telegram:${chatId}`;
 }
@@ -88,6 +101,40 @@ export class CrmTemporalClient {
     private readonly configuration: CrmTemporalConfiguration,
     private readonly runTimeoutMs: number,
   ) {}
+
+  async executeMcpConversation(
+    input: CrmMcpConversationWorkflowInput,
+  ): Promise<CrmRunResult> {
+    const workflowId = mcpConversationWorkflowId(input);
+    let handle: WorkflowHandle;
+    try {
+      handle = await this.withRpcDeadline(async () =>
+        await this.client.workflow.start(CRM_MCP_CONVERSATION_WORKFLOW_NAME, {
+          workflowId,
+          taskQueue: this.configuration.crmTaskQueue,
+          args: [input],
+          workflowIdReusePolicy:
+            WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+          workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
+          memo: { runtime: "crm", source: "mcp" },
+          staticSummary: "Durable CRM conversation turn",
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) {
+        classifyTemporalClientFailure(error);
+      }
+      handle = this.client.workflow.getHandle(workflowId);
+    }
+
+    try {
+      return crmRunResultSchema.parse(
+        await this.withRunDeadline(async () => await handle.result()),
+      );
+    } catch (error) {
+      classifyTemporalClientFailure(error);
+    }
+  }
 
   async executeApprovedOutcome(
     input: CrmApprovedOutcomeWorkflowInput,

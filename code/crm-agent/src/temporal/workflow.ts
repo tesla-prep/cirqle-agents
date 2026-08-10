@@ -11,8 +11,9 @@ import type { CrmRunResult } from "../runtime.js";
 import {
   CRM_TELEGRAM_TURN_UPDATE,
   type CrmApprovedOutcomeWorkflowInput,
+  type CrmConversationTurn,
+  type CrmMcpConversationWorkflowInput,
   type CrmTelegramConversationWorkflowInput,
-  type CrmTelegramTurn,
   type CrmTelegramTurnInput,
   type CrmWorkflowActivities,
 } from "./workflow-contracts.js";
@@ -37,6 +38,14 @@ const { processTelegramTurn } = proxyActivities<
   retry: { maximumAttempts: 1 },
 });
 
+const { processMcpConversation } = proxyActivities<
+  Pick<CrmWorkflowActivities, "processMcpConversation">
+>({
+  startToCloseTimeout: "4 minutes",
+  scheduleToCloseTimeout: "5 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
   [CrmTelegramTurnInput]
@@ -48,11 +57,25 @@ export async function crmApprovedOutcomeWorkflow(
   return await processApprovedOutcome(input);
 }
 
+/**
+ * One question, one run. The MCP caller already holds the conversation and
+ * replays what matters, so there is no long-lived session to keep here.
+ */
+export async function crmMcpConversationWorkflow(
+  input: CrmMcpConversationWorkflowInput,
+): Promise<CrmRunResult> {
+  return await processMcpConversation({
+    ...input,
+    outcomeId: `mcp-${input.clientId}-${input.requestId}`,
+    producer: input.clientId,
+  });
+}
+
 export async function crmTelegramConversationWorkflow(
   input: CrmTelegramConversationWorkflowInput,
 ): Promise<void> {
   let outcomeId: string | undefined;
-  let turns: CrmTelegramTurn[] = [];
+  let turns: CrmConversationTurn[] = [];
   let acceptedTurns = 0;
   let turnBarrier: Promise<void> = Promise.resolve();
 

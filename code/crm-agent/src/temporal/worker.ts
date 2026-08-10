@@ -7,6 +7,7 @@ import { Worker, type NativeConnection } from "@temporalio/worker";
 import type { CrmAgentConfiguration } from "../config.js";
 import {
   createApprovedOutcomeAgent,
+  createMcpConversationAgent,
   createTelegramHubSpotAgent,
 } from "../crm-agent.js";
 import { HubSpotMcpConnection } from "../hubspot-mcp.js";
@@ -45,6 +46,10 @@ export async function startCrmWorker(
         configuration.modelName,
       ),
       telegramAgent: createTelegramHubSpotAgent(
+        officialHubSpot.servers,
+        configuration.modelName,
+      ),
+      mcpConversationAgent: createMcpConversationAgent(
         officialHubSpot.servers,
         configuration.modelName,
       ),

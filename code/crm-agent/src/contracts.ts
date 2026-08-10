@@ -25,6 +25,20 @@ const conversationOutcomeShape = {
     .optional(),
 } as const;
 
+const conversationTurnSchema = z
+  .object({ role: z.enum(["user", "assistant"]), text: boundedText })
+  .strict();
+
+// The caller keeps the conversation and replays what matters, so one question
+// is one durable run. `requestId` is what makes a retry a replay.
+export const crmQuestionSchema = z
+  .object({
+    requestId: z.string().trim().min(1).max(200),
+    question: boundedText,
+    conversation: z.array(conversationTurnSchema).max(20).optional(),
+  })
+  .strict();
+
 export const conversationOutcomeSchema = z
   .object(conversationOutcomeShape)
   .strict()
@@ -70,4 +84,5 @@ export const crmResultSchema = z.discriminatedUnion("status", [
 ]);
 
 export type ConversationOutcome = z.infer<typeof conversationOutcomeSchema>;
+export type CrmQuestion = z.infer<typeof crmQuestionSchema>;
 export type CrmResult = z.infer<typeof crmResultSchema>;

@@ -1,13 +1,22 @@
 # CRM Update Agent
 
-CRM Update Agent accepts completed sales or support outcomes from approved agents over MCP and direct conversations from allowlisted Telegram users. The two surfaces have separate agents and separate HubSpot capabilities.
+CRM Update Agent accepts completed sales or support outcomes from approved agents over MCP, conversational HubSpot requests from approved MCP callers, and direct conversations from allowlisted Telegram users. The surfaces have separate agents and separate HubSpot capabilities.
 
 ## Surfaces
 
 - Agent-to-agent: stateless streamable HTTP MCP tool `record_conversation_outcome`, OAuth `client_credentials`, exact resource binding, and scope `crm.update`. Every approved source has a separate client identity.
+- Caller-to-agent: MCP tool `ask_crm` under scope `crm.converse`, reaching the same official HubSpot capability the Telegram surface uses. One call is one durable turn: there is no server-side session, the caller supplies prior turns in `conversation`, and repeating a `requestId` replays the first answer instead of acting twice.
 - Telegram: text-only messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained in a Temporal workflow per chat for the configured TTL.
 - Approved-agent HubSpot path: outbound Learning Center MCP uses a dedicated client identity, scope `hubspot.crm.update`, and an exact one-tool allowlist. Startup fails closed when the remote contract drifts.
 - Telegram HubSpot path: outbound `https://mcp.hubspot.com` uses user-delegated OAuth 2.1 with PKCE. Every tool dynamically returned for the authenticated HubSpot user is available; the application applies no tool-name allowlist.
+
+## Scopes
+
+A token carries only the scopes its client is configured for, and each request builds an MCP server holding only the tools those scopes grant. A tool the caller cannot use is never listed, so a calling model does not plan around a capability it does not have. Asking for a scope the client does not hold is `invalid_scope` rather than a silent narrowing.
+
+`crm.converse` is a much larger grant than `crm.update`: it reaches every official HubSpot tool the authenticated account exposes, including writes. Issue it to people, not to the sales and support agents, which need `crm.update` only.
+
+Splitting `crm.converse` further, so that one caller reads and another writes, is not implemented. It needs a per-tier allowlist over the official HubSpot tool names, and those names are only known at runtime from the authenticated account. Nothing holds `crm.converse` yet, so adding tiers stays cheap until the first credential is issued.
 
 ## Local checks
 
