@@ -160,6 +160,7 @@ jobs:
           CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET: ${{ secrets.CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET }}
           CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET: ${{ secrets.CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET }}
           CRM_AGENT_APPROVED_CLIENT_SECRET: ${{ secrets.CRM_AGENT_APPROVED_CLIENT_SECRET }}
+          CRM_AGENT_PERSON_TOKEN: ${{ secrets.CRM_AGENT_PERSON_TOKEN }}
         run: |
           local_archive="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
@@ -188,6 +189,7 @@ jobs:
           test -n "$CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET"
           test -n "$CRM_AGENT_HUBSPOT_REMOTE_REDIRECT_URL"
           test -n "$CRM_AGENT_PUBLIC_MCP_URL"
+          test -n "$CRM_AGENT_PERSON_TOKEN"
           test -n "$CRM_AGENT_TELEGRAM_BOT_TOKEN"
           test -n "$CRM_AGENT_APPROVED_CLIENT_SECRET"
           {
@@ -248,8 +250,10 @@ jobs:
             printf 'CRM_AGENT_PUBLIC_MCP_URL=%s\n' "$CRM_AGENT_PUBLIC_MCP_URL"
             printf 'CRM_AGENT_HOST=127.0.0.1\n'
             printf 'CRM_AGENT_PORT=8789\n'
-            printf 'CRM_AGENT_APPROVED_CLIENTS=approved-agent:CRM_AGENT_APPROVED_CLIENT_SECRET\n'
+            printf 'CRM_AGENT_APPROVED_CLIENTS=approved-agent:CRM_AGENT_APPROVED_CLIENT_SECRET:crm.update\n'
             printf 'CRM_AGENT_APPROVED_CLIENT_SECRET=%s\n' "$CRM_AGENT_APPROVED_CLIENT_SECRET"
+            printf 'CRM_AGENT_BEARER_CLIENTS=person:CRM_AGENT_PERSON_TOKEN:crm.converse\n'
+            printf 'CRM_AGENT_PERSON_TOKEN=%s\n' "$CRM_AGENT_PERSON_TOKEN"
             printf 'CRM_AGENT_WORKER_HEALTH_FILE=/run/cirqle-crm-worker/healthy\n'
             printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
