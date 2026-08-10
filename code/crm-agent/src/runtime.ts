@@ -16,7 +16,7 @@ import {
 } from "./hubspot-mcp.js";
 import { parseTelegramModelOutput } from "./telegram-model-output.js";
 
-type RunSource = "approved_agent" | "telegram";
+type RunSource = "approved_agent" | "telegram" | "mcp";
 export type CrmRunState = {
   source: RunSource;
   expectedOutcomeId: string;
@@ -129,7 +129,7 @@ export class CrmAgentRuntime {
     });
     if (state.evidenceError) throw new CrmRunEvidenceError(state.evidenceError);
     if (state.result) return { kind: "terminal", result: state.result };
-    if (options.source === "telegram") {
+    if (options.source === "telegram" || options.source === "mcp") {
       if (typeof run.finalOutput !== "string") {
         throw new CrmRunEvidenceError("invalid_model_output");
       }

@@ -11,6 +11,7 @@ import type { CrmWorkflowActivities } from "./workflow-contracts.js";
 export function createCrmActivities(input: {
   approvedOutcomeAgent: Agent<CrmRunState>;
   telegramAgent: Agent<CrmRunState>;
+  mcpConversationAgent: Agent<CrmRunState>;
   runtime: CrmAgentRuntime;
 }): CrmWorkflowActivities {
   return {
@@ -30,6 +31,22 @@ export function createCrmActivities(input: {
       }
       return result.result;
     },
+    processMcpConversation: async (turn) =>
+      await input.runtime.run(
+        input.mcpConversationAgent,
+        JSON.stringify({
+          source: "mcp",
+          outcomeId: turn.outcomeId,
+          producer: turn.producer,
+          conversation: turn.conversation,
+          currentMessage: turn.question,
+        }),
+        {
+          source: "mcp",
+          expectedOutcomeId: turn.outcomeId,
+          expectedProducer: turn.producer,
+        },
+      ),
     processTelegramTurn: async (turn) => {
       const progressEvents: {
         sequence: number;

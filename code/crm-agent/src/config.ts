@@ -95,7 +95,19 @@ const environmentSchema = z
   })
   .extend(officialHubSpotEnvironmentSchema.shape);
 
-export type ApprovedClient = { clientId: string; clientSecret: string };
+/**
+ * What an approved client may do. `crm.update` is the narrow machine write that
+ * sales and support agents use; `crm.converse` opens the conversational HubSpot
+ * surface, which is a much larger grant and is meant for people.
+ */
+export const CRM_SCOPES = ["crm.update", "crm.converse"] as const;
+export type CrmScope = (typeof CRM_SCOPES)[number];
+
+export type ApprovedClient = {
+  clientId: string;
+  clientSecret: string;
+  scopes: readonly CrmScope[];
+};
 
 export type OfficialHubSpotConfiguration = {
   mcpUrl: string;
@@ -177,12 +189,33 @@ function parseTelegramAllowlist(value: string): ReadonlySet<number> {
   return allowlist;
 }
 
+// Scopes are pipe-separated so the comma keeps separating clients. An entry
+// without them keeps exactly the capability it had before scopes existed.
+function parseClientScopes(value: string | undefined): readonly CrmScope[] {
+  if (value === undefined || value.trim().length === 0) return ["crm.update"];
+  const requested = value
+    .split("|")
+    .map(scope => scope.trim())
+    .filter(scope => scope.length > 0);
+  const scopes = [...new Set(requested)];
+  if (
+    scopes.length === 0 ||
+    !scopes.every((scope): scope is CrmScope =>
+      (CRM_SCOPES as readonly string[]).includes(scope),
+    )
+  ) {
+    throw new CrmAgentConfigurationError();
+  }
+  return scopes;
+}
+
 function parseApprovedClients(
   value: string,
   environment: NodeJS.ProcessEnv,
 ): readonly ApprovedClient[] {
   const clients = value.split(",").map(item => {
-    const [clientId, secretEnvironmentName, ...rest] = item.split(":");
+    const [clientId, secretEnvironmentName, scopeList, ...rest] =
+      item.split(":");
     if (
       rest.length > 0 ||
       !clientId?.trim() ||
@@ -193,6 +226,7 @@ function parseApprovedClients(
     return {
       clientId: clientId.trim(),
       clientSecret: readSecret(environment, secretEnvironmentName.trim()),
+      scopes: parseClientScopes(scopeList),
     };
   });
   if (new Set(clients.map(client => client.clientId)).size !== clients.length) {
