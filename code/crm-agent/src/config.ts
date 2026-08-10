@@ -13,9 +13,16 @@ const serviceUrl = z.url().refine((value) => {
       ["localhost", "127.0.0.1"].includes(url.hostname))
   );
 });
+// A path prefix is allowed so the agent can be served beside others on one
+// hostname. It is only reachable now that there are no authorization-server
+// endpoints left to advertise at a host root.
 const publicMcpUrl = serviceUrl.refine((value) => {
   const url = new URL(value);
-  return url.pathname === "/mcp" && url.search === "" && url.hash === "";
+  return (
+    (url.pathname === "/mcp" || url.pathname.endsWith("/mcp")) &&
+    url.search === "" &&
+    url.hash === ""
+  );
 });
 const officialHubSpotMcpUrl = z.url().refine((value) => {
   const url = new URL(value);
