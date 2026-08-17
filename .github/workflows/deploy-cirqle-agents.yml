@@ -79,6 +79,8 @@ jobs:
             code/orchestration/dist \
             code/telegram/package.json \
             code/telegram/dist \
+            code/mcp-access-registry/package.json \
+            code/mcp-access-registry/dist \
             code/invoice-agent/package.json \
             code/invoice-agent/dist \
             code/crm-agent/package.json \
@@ -166,6 +168,7 @@ jobs:
           CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET: ${{ secrets.CRM_AGENT_HUBSPOT_REMOTE_CLIENT_SECRET }}
           CRM_AGENT_SALES_TOKEN: ${{ secrets.CRM_AGENT_SALES_TOKEN }}
           CRM_AGENT_PERSON_TOKEN: ${{ secrets.CRM_AGENT_PERSON_TOKEN }}
+          MCP_ACCESS_REGISTRY_DATABASE_URL: ${{ secrets.MCP_ACCESS_REGISTRY_DATABASE_URL }}
         run: |
           local_archive="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
@@ -201,6 +204,7 @@ jobs:
           test -n "$CRM_AGENT_SALES_TOKEN"
           test -n "$GBRAIN_MCP_INGRESS_CLIENT_ID"
           test -n "$GBRAIN_MCP_INGRESS_CLIENT_SECRET"
+          test -n "$MCP_ACCESS_REGISTRY_DATABASE_URL"
           test -n "$MCP_INGRESS_ACTOR_TOKENS"
           test -n "$MCP_INGRESS_PORT"
           {
@@ -261,6 +265,7 @@ jobs:
             printf 'CRM_AGENT_PUBLIC_MCP_URL=%s\n' "$CRM_AGENT_PUBLIC_MCP_URL"
             printf 'CRM_AGENT_HOST=127.0.0.1\n'
             printf 'CRM_AGENT_PORT=8789\n'
+            printf 'CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL=%s\n' "$MCP_ACCESS_REGISTRY_DATABASE_URL"
             printf 'CRM_AGENT_BEARER_CLIENTS=sales-agent:CRM_AGENT_SALES_TOKEN:crm.update,person:CRM_AGENT_PERSON_TOKEN:crm.converse\n'
             printf 'CRM_AGENT_SALES_TOKEN=%s\n' "$CRM_AGENT_SALES_TOKEN"
             printf 'CRM_AGENT_PERSON_TOKEN=%s\n' "$CRM_AGENT_PERSON_TOKEN"
@@ -275,6 +280,7 @@ jobs:
             printf 'GBRAIN_MCP_INGRESS_CLIENT_SECRET=%s\n' "$GBRAIN_MCP_INGRESS_CLIENT_SECRET"
             printf 'MCP_INGRESS_HOST=127.0.0.1\n'
             printf 'MCP_INGRESS_PORT=%s\n' "$MCP_INGRESS_PORT"
+            printf 'MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL=%s\n' "$MCP_ACCESS_REGISTRY_DATABASE_URL"
             printf 'MCP_INGRESS_ACTOR_TOKENS=%s\n' "$MCP_INGRESS_ACTOR_TOKENS"
             printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
