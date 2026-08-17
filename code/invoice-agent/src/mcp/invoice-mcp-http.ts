@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { EmployeeMcpAccessRegistry } from "@cirqle/mcp-access-registry";
 
 import type { InvoiceMcpIngressConfiguration } from "../config.js";
 import type { InvoiceMcpApplication } from "./invoice-mcp-application.js";
@@ -10,10 +11,11 @@ import { createInvoiceMcpServer } from "./invoice-mcp-tools.js";
 
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 
-function authenticateMcpActor(
+async function authenticateMcpActor(
   request: IncomingMessage,
   configuration: InvoiceMcpIngressConfiguration,
-): string | undefined {
+  employeeRegistry: EmployeeMcpAccessRegistry,
+): Promise<string | undefined> {
   const header = request.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
     return undefined;
@@ -23,7 +25,9 @@ function authenticateMcpActor(
     return undefined;
   }
   const tokenHash = createHash("sha256").update(token).digest("hex");
-  return configuration.actorIdByTokenHash.get(tokenHash);
+  const configuredActor = configuration.actorIdByTokenHash.get(tokenHash);
+  if (configuredActor) return configuredActor;
+  return await employeeRegistry.findEntityId(tokenHash) ?? undefined;
 }
 
 async function readJsonRequestBody(
@@ -49,8 +53,13 @@ export async function handleInvoiceMcpRequest(options: {
   response: ServerResponse;
   application: InvoiceMcpApplication;
   configuration: InvoiceMcpIngressConfiguration;
+  employeeRegistry: EmployeeMcpAccessRegistry;
 }): Promise<void> {
-  const actorId = authenticateMcpActor(options.request, options.configuration);
+  const actorId = await authenticateMcpActor(
+    options.request,
+    options.configuration,
+    options.employeeRegistry,
+  );
   if (!actorId) {
     options.response
       .writeHead(401, {

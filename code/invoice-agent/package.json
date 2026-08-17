@@ -18,6 +18,7 @@
     "start:mcp": "node dist/mcp-main.js"
   },
   "dependencies": {
+    "@cirqle/mcp-access-registry": "*",
     "@cirqle/orchestration": "*",
     "@cirqle/telegram": "*",
     "@modelcontextprotocol/sdk": "^1.30.0",

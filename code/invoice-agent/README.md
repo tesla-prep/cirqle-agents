@@ -116,6 +116,9 @@ export GBRAIN_MCP_INGRESS_CLIENT_SECRET='deployment secret'
 export MCP_INGRESS_HOST='127.0.0.1'
 export MCP_INGRESS_PORT='8790'
 export MCP_INGRESS_ACTOR_TOKENS='andrey=<не менее 32 символов>'
+# Опциональный реестр employee-токенов из Learning Center. Существующие
+# deployment actors продолжают работать независимо от доступности реестра.
+export MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL='postgresql://learning_center:<password>@127.0.0.1:55433/learning_center'
 
 export TEMPORAL_ADDRESS='cirqle-agents.hnbzy.tmprl.cloud:7233'
 export TEMPORAL_NAMESPACE='cirqle-agents.hnbzy'
@@ -127,6 +130,13 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 становится владельцем run в GBrain; токен хранится в процессе только как
 SHA-256. Процесс слушает `POST /mcp` открытым HTTP на loopback и обязан стоять
 за тем же TLS-терминатором, что и GBrain.
+
+Когда задан `MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL`, ingress также принимает
+единый токен активного сотрудника из `entity_mcp_credentials`, если текущий
+grant в `entity_mcp_access` содержит scope `invoice`. `entity_id` становится
+actor ID; удаление grant закрывает Invoice на следующем запросе. Ошибка
+PostgreSQL закрывает только employee-доступ,
+а статические actors из `MCP_INGRESS_ACTOR_TOKENS` сохраняются.
 
 Подключение клиента:
 
