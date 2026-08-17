@@ -6,17 +6,17 @@ import { Worker, type NativeConnection } from "@temporalio/worker";
 
 import type { CrmAgentConfiguration } from "../config.js";
 import {
-  createApprovedOutcomeAgent,
   createMcpConversationAgent,
   createProposalBuilderAgent,
   createReviewInterpreterAgent,
   createTelegramHubSpotAgent,
 } from "../crm-agent.js";
 import { GBrainMcpConnection } from "../gbrain-mcp.js";
-import { HubSpotMcpConnection } from "../hubspot-mcp.js";
 import { OfficialHubSpotMcpConnection } from "../official-hubspot-mcp.js";
 import { CrmAgentRuntime } from "../runtime.js";
 import { TelegramReviewPublisher } from "../telegram-review.js";
+import { HubSpotRestMutationPort } from "../hubspot-rest.js";
+import { CrmMutationGateway } from "../mutation-gateway.js";
 import { createCrmActivities } from "./activities.js";
 
 export interface CrmWorkerHandle {
@@ -28,7 +28,6 @@ export interface CrmWorkerHandle {
 interface WorkerResources {
   connection?: NativeConnection;
   gbrain: GBrainMcpConnection;
-  hubSpot: HubSpotMcpConnection;
   officialHubSpot: OfficialHubSpotMcpConnection;
   runtime: CrmAgentRuntime;
 }
@@ -37,25 +36,22 @@ export async function startCrmWorker(
   configuration: CrmAgentConfiguration,
 ): Promise<CrmWorkerHandle> {
   const gbrain = new GBrainMcpConnection(configuration);
-  const hubSpot = new HubSpotMcpConnection(configuration);
   const officialHubSpot = new OfficialHubSpotMcpConnection(configuration);
   const runtime = new CrmAgentRuntime(configuration);
   const telegramReviewPublisher = new TelegramReviewPublisher(
     configuration.telegramBotToken,
     configuration.telegramChatId,
   );
+  const mutationGateway = new CrmMutationGateway(
+    new HubSpotRestMutationPort(configuration.officialHubSpot),
+  );
   let connection: NativeConnection | undefined;
 
   try {
     await gbrain.connectAndPreflight();
-    await hubSpot.connectAndPreflight();
     const officialToolCount = await officialHubSpot.connectAndPreflight();
     connection = await connectTemporalWorker(configuration.temporal);
     const activities = createCrmActivities({
-      approvedOutcomeAgent: createApprovedOutcomeAgent(
-        hubSpot.servers,
-        configuration.modelName,
-      ),
       telegramAgent: createTelegramHubSpotAgent(
         officialHubSpot.servers,
         configuration.modelName,
@@ -72,6 +68,7 @@ export async function startCrmWorker(
         configuration.modelName,
       ),
       telegramReviewPublisher,
+      mutationGateway,
       gbrain,
       runtime,
     });
@@ -89,7 +86,6 @@ export async function startCrmWorker(
     const resources: WorkerResources = {
       connection,
       gbrain,
-      hubSpot,
       officialHubSpot,
       runtime,
     };
@@ -114,7 +110,6 @@ export async function startCrmWorker(
     await closeWorkerResources({
       ...(connection ? { connection } : {}),
       gbrain,
-      hubSpot,
       officialHubSpot,
       runtime,
     });
@@ -126,7 +121,6 @@ async function closeWorkerResources(
   resources: WorkerResources,
 ): Promise<void> {
   await resources.gbrain.close();
-  await resources.hubSpot.close();
   await resources.officialHubSpot.close();
   await resources.runtime.close();
   await resources.connection?.close();

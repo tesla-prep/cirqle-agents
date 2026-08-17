@@ -6,7 +6,6 @@ import {
 } from "@openai/agents";
 
 import type { CrmAgentConfiguration } from "./config.js";
-import { CRM_PROPOSAL_BUILDER_AGENT_NAME } from "./crm-agent.js";
 import { HubSpotOAuthProvider } from "./hubspot-oauth.js";
 
 const READ_ONLY_TOOL_PREFIX =
@@ -36,8 +35,7 @@ export class OfficialHubSpotMcpConnection {
       cacheToolsList: true,
       timeout: this.timeoutMs,
       authProvider: new HubSpotOAuthProvider(configuration.officialHubSpot),
-      toolFilter: async ({ agent }, tool) =>
-        agent.name !== CRM_PROPOSAL_BUILDER_AGENT_NAME ||
+      toolFilter: async (_context, tool) =>
         isReadOnlyOfficialHubSpotTool(tool.name),
       useStructuredContent: false,
       errorFunction: null,

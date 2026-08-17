@@ -16,6 +16,7 @@ import {
   reviewInterpreterPrompt,
 } from "../review.js";
 import type { TelegramReviewPublisher } from "../telegram-review.js";
+import type { CrmMutationGateway } from "../mutation-gateway.js";
 import {
   reconcileGBrain,
   type GBrainRevisionReader,
@@ -23,7 +24,6 @@ import {
 import type { CrmWorkflowActivities } from "./workflow-contracts.js";
 
 export function createCrmActivities(input: {
-  approvedOutcomeAgent: Agent<CrmRunState>;
   telegramAgent: Agent<CrmRunState>;
   mcpConversationAgent: Agent<CrmRunState>;
   proposalBuilderAgent: Agent<
@@ -35,26 +35,16 @@ export function createCrmActivities(input: {
     typeof reviewInterpreterOutputSchema
   >;
   telegramReviewPublisher: TelegramReviewPublisher;
+  mutationGateway: CrmMutationGateway;
   gbrain: GBrainRevisionReader;
   runtime: CrmAgentRuntime;
 }): CrmWorkflowActivities {
   return {
-    processApprovedOutcome: async ({ clientId, outcome }) => {
-      const result = await input.runtime.run(
-        input.approvedOutcomeAgent,
-        JSON.stringify({ source: "approved_agent", outcome }),
-        {
-          source: "approved_agent",
-          expectedOutcomeId: outcome.outcomeId,
-          expectedProducer: clientId,
-          expectedOutcome: outcome,
-        },
-      );
-      if (result.kind !== "terminal") {
-        throw new Error("Approved-agent run returned clarification prose.");
-      }
-      return result.result;
-    },
+    processApprovedOutcome: async () => ({
+      schemaVersion: "1",
+      status: "review_required",
+      reason: "authorization_required",
+    }),
     processMcpConversation: async (turn) =>
       await input.runtime.run(
         input.mcpConversationAgent,
@@ -129,5 +119,7 @@ export function createCrmActivities(input: {
         input.reviewInterpreterAgent,
         reviewInterpreterPrompt(reviewInput),
       ),
+    applyCrmMutation: async authorization =>
+      await input.mutationGateway.apply(authorization),
   };
 }

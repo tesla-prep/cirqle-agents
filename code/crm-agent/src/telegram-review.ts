@@ -43,7 +43,8 @@ function renderOperation(proposal: CrmProposal): string[] {
   if (operation.kind === "upsert_task") {
     return [
       "Operation: create or update one task",
-      `Proposed: ${operation.subject}; owner ${operation.ownerId}; ${operation.channel}; due ${operation.dueAt}`,
+      `Current: ${operation.taskId ? `${operation.taskId} ${JSON.stringify(operation.currentValues)}` : "(no existing task)"}`,
+      `Proposed: ${operation.subject}; owner ${operation.ownerId}; ${operation.channel}; due ${operation.dueAt}; status ${operation.status}`,
     ];
   }
   return [

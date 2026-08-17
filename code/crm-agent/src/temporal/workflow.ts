@@ -33,6 +33,10 @@ import {
   type CrmWorkflowActivities,
 } from "./workflow-contracts.js";
 import { calculateApprovalReadiness } from "../readiness.js";
+import type {
+  ApprovedProposalAuthorization,
+  CrmMutationOutcome,
+} from "../mutation-gateway.js";
 
 const { processApprovedOutcome } = proxyActivities<
   Pick<CrmWorkflowActivities, "processApprovedOutcome">
@@ -96,6 +100,14 @@ const { publishProposalBatch } = proxyActivities<
 
 const { interpretReviewMessage } = proxyActivities<
   Pick<CrmWorkflowActivities, "interpretReviewMessage">
+>({
+  startToCloseTimeout: "2 minutes",
+  scheduleToCloseTimeout: "3 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+const { applyCrmMutation } = proxyActivities<
+  Pick<CrmWorkflowActivities, "applyCrmMutation">
 >({
   startToCloseTimeout: "2 minutes",
   scheduleToCloseTimeout: "3 minutes",
@@ -172,6 +184,7 @@ export async function crmReconciliationWorkflow(
   ];
   const reviewDecisions = [...(input.reviewDecisions ?? [])];
   const reviewConversation = [...(input.reviewConversation ?? [])];
+  const mutationOutcomes = [...(input.mutationOutcomes ?? [])];
   let lastBatch: CrmReconciliationWorkflowState["lastBatch"];
   let lastProposalBatch: CrmReconciliationWorkflowState["lastProposalBatch"] =
     input.lastProposalBatch;
@@ -183,6 +196,8 @@ export async function crmReconciliationWorkflow(
     readiness: calculateApprovalReadiness(finalDecisions),
     proposalCount: proposals.length,
     reviewDecisionCount: reviewDecisions.length,
+    mutationOutcomeCount: mutationOutcomes.length,
+    recentMutationOutcomes: mutationOutcomes.slice(-100),
     ...(lastBatch ? { lastBatch } : {}),
     ...(lastProposalBatch ? { lastProposalBatch } : {}),
   }));
@@ -314,6 +329,8 @@ export async function crmReconciliationWorkflow(
         const eligible = selected.filter(
           proposal => proposal.reviewStatus === "pending",
         );
+        const applicationOutcomes: CrmMutationOutcome[] = [];
+        const staleProposalVersions: CrmProposal[] = [];
         for (const proposal of eligible) {
           const record = recordDecision(
             proposal,
@@ -336,9 +353,93 @@ export async function crmReconciliationWorkflow(
             interpretation.comment ?? undefined,
           );
           if (preference) reviewHistory.push(preference);
+          if (approved) {
+            const authorization: ApprovedProposalAuthorization = {
+              kind: "approved_proposal",
+              authorizationId: `scheduled:${proposal.proposalId}`,
+              decisionId: record.decisionId,
+              reviewerId: String(message.senderUserId),
+              decidedAt: now,
+              proposal,
+            };
+            let outcome = mutationOutcomes.find(
+              candidate =>
+                candidate.authorizationId === authorization.authorizationId,
+            );
+            if (!outcome) {
+              try {
+                outcome = await applyCrmMutation(authorization);
+              } catch {
+                outcome = {
+                  authorizationId: authorization.authorizationId,
+                  status: "unknown",
+                  oldValues: {},
+                  completedAt: now,
+                };
+              }
+              mutationOutcomes.push(outcome);
+            }
+            applicationOutcomes.push(outcome);
+            if (
+              outcome.status === "stale" &&
+              proposal.operation.kind === "set_property"
+            ) {
+              const version = proposal.version + 1;
+              staleProposalVersions.push({
+                ...proposal,
+                proposalId: `${proposal.lineageId}_v${version}`,
+                version,
+                createdAt: now,
+                operation: {
+                  ...proposal.operation,
+                  currentValue:
+                    outcome.oldValues[proposal.operation.propertyName] ?? null,
+                },
+              });
+            }
+          }
+        }
+        if (staleProposalVersions.length > 0) {
+          const staleLineages = new Set(
+            staleProposalVersions.map(proposal => proposal.lineageId),
+          );
+          for (let index = finalDecisions.length - 1; index >= 0; index -= 1) {
+            const decision = finalDecisions[index];
+            if (decision && staleLineages.has(decision.lineageId)) {
+              finalDecisions.splice(index, 1);
+            }
+          }
+          const staleBatch = {
+            proposalBatchId: `crm_stale_${message.chatId}_${message.messageId}`,
+            reconciliationBatchId: lastProposalBatch.reconciliationBatchId,
+            checkpoint: lastProposalBatch.checkpoint,
+            cutoff: now,
+            outcome: "proposals" as const,
+            proposals: staleProposalVersions,
+          };
+          const publication = await publishProposalBatch(staleBatch);
+          proposals.push(...staleProposalVersions);
+          proposalMessageMappings.push(...publication.mappings);
+          lastProposalBatch = staleBatch;
         }
         const blockedCount = selected.length - eligible.length;
+        const applied = applicationOutcomes.filter(
+          outcome => outcome.status === "applied",
+        ).length;
+        const stale = applicationOutcomes.filter(
+          outcome => outcome.status === "stale",
+        ).length;
+        const failed = applicationOutcomes.filter(
+          outcome => outcome.status === "failed",
+        ).length;
+        const unknown = applicationOutcomes.filter(
+          outcome => outcome.status === "unknown",
+        ).length;
         reply = `${approved ? "Approved" : "Rejected"} ${eligible.length} proposal(s).${
+          approved
+            ? ` Applied: ${applied}; stale: ${stale}; failed: ${failed}; unknown: ${unknown}.`
+            : ""
+        }${
           blockedCount > 0
             ? ` ${blockedCount} ambiguous or incomplete proposal(s) still require resolution.`
             : ""
@@ -491,6 +592,7 @@ export async function crmReconciliationWorkflow(
         proposalMessageMappings,
         reviewDecisions,
         reviewConversation,
+        mutationOutcomes,
         ...(lastProposalBatch ? { lastProposalBatch } : {}),
       });
     }

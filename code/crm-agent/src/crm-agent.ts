@@ -81,7 +81,9 @@ ticket creation, propose create_record; never create it yourself.
 Include only information relevant to sales, support, enrollment, follow-up, or
 the ongoing student/parent relationship. A communication that should be kept
 but changes no field becomes attach_activity. A callback/follow-up becomes one
-upsert_task only when owner, channel, and due time are all known. A field change
+upsert_task only when owner, channel, and due time are all known. When updating
+an existing task, include its exact task ID and current HubSpot property values;
+otherwise use a null task ID and empty currentValues. A field change
 must include the exact current HubSpot value (null only when the property is
 currently empty) and the proposed value. Never include untouched fields.
 

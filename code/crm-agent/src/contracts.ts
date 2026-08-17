@@ -78,6 +78,7 @@ export const crmResultSchema = z.discriminatedUnion("status", [
         "conflicting_identity",
         "record_not_found",
         "task_ambiguous",
+        "authorization_required",
       ]),
     })
     .strict(),
