@@ -62,6 +62,17 @@ const officialHubSpotEnvironmentSchema = z.object({
   CRM_AGENT_HUBSPOT_REMOTE_TOKEN_FILE: absolutePath,
 });
 
+const gbrainEnvironmentSchema = z.object({
+  CRM_AGENT_GBRAIN_MCP_URL: serviceUrl,
+  CRM_AGENT_GBRAIN_MCP_CLIENT_ID: z.string().trim().min(1).max(200),
+  CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET_ENV: z
+    .string()
+    .trim()
+    .min(1)
+    .default("CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET"),
+  CRM_AGENT_RECONCILIATION_INTERVAL_MS: positiveInteger.default(5 * 60 * 1_000),
+});
+
 const environmentSchema = z
   .object({
     CRM_AGENT_MODEL_BASE_URL: serviceUrl,
@@ -101,7 +112,8 @@ const environmentSchema = z
     TEMPORAL_CRM_TASK_QUEUE: temporalName.default("crm-v1"),
     TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
   })
-  .extend(officialHubSpotEnvironmentSchema.shape);
+  .extend(officialHubSpotEnvironmentSchema.shape)
+  .extend(gbrainEnvironmentSchema.shape);
 
 /**
  * What an approved client may do. `crm.update` is the narrow machine write that
@@ -130,6 +142,12 @@ export type OfficialHubSpotConfiguration = {
   tokenFile: string;
 };
 
+export type GBrainConfiguration = {
+  mcpUrl: string;
+  clientId: string;
+  clientSecret: string;
+};
+
 export interface CrmTemporalConfiguration
   extends TemporalConnectionConfiguration {
   crmTaskQueue: string;
@@ -144,6 +162,7 @@ export type CrmAgentConfiguration = {
   hubSpotMcpClientId: string;
   hubSpotMcpClientSecret: string;
   officialHubSpot: OfficialHubSpotConfiguration;
+  gbrain: GBrainConfiguration;
   telegramBotToken: string;
   allowedTelegramUserIds: ReadonlySet<number>;
   publicMcpUrl: URL;
@@ -158,6 +177,7 @@ export type CrmAgentConfiguration = {
     maxConcurrentRuns: number;
     clarificationTtlMs: number;
     maxTextCharacters: number;
+    reconciliationIntervalMs: number;
   };
 };
 
@@ -279,6 +299,14 @@ export function readCrmAgentConfiguration(
         parsed.CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV,
       ),
       officialHubSpot: readOfficialHubSpotConfiguration(environment),
+      gbrain: {
+        mcpUrl: parsed.CRM_AGENT_GBRAIN_MCP_URL,
+        clientId: parsed.CRM_AGENT_GBRAIN_MCP_CLIENT_ID,
+        clientSecret: readSecret(
+          environment,
+          parsed.CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET_ENV,
+        ),
+      },
       telegramBotToken: readSecret(
         environment,
         parsed.CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV,
@@ -303,6 +331,7 @@ export function readCrmAgentConfiguration(
         maxConcurrentRuns: parsed.CRM_AGENT_MAX_CONCURRENT_RUNS,
         clarificationTtlMs: parsed.CRM_AGENT_CLARIFICATION_TTL_MS,
         maxTextCharacters: parsed.CRM_AGENT_MAX_TEXT_CHARACTERS,
+        reconciliationIntervalMs: parsed.CRM_AGENT_RECONCILIATION_INTERVAL_MS,
       },
     };
   } catch (error) {

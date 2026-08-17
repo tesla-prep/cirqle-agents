@@ -31,13 +31,17 @@ async function run(): Promise<void> {
   const temporalConnection = await connectTemporalClient(
     configuration.temporal,
   );
+  const temporal = new CrmTemporalClient(
+    temporalConnection.client,
+    configuration.temporal,
+    configuration.limits.runTimeoutMs,
+  );
+  await temporal.ensureReconciliationStarted(
+    configuration.limits.reconciliationIntervalMs,
+  );
   const application = new CrmApplication(
     configuration,
-    new CrmTemporalClient(
-      temporalConnection.client,
-      configuration.temporal,
-      configuration.limits.runTimeoutMs,
-    ),
+    temporal,
   );
   const inboundServer = await listen(
     createCrmInboundMcpApp(configuration, application),

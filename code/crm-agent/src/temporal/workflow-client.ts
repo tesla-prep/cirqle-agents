@@ -25,6 +25,7 @@ import type {
 import {
   CRM_APPROVED_OUTCOME_WORKFLOW_NAME,
   CRM_MCP_CONVERSATION_WORKFLOW_NAME,
+  CRM_RECONCILIATION_WORKFLOW_NAME,
   CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME,
   CRM_TELEGRAM_TURN_UPDATE,
   type CrmApprovedOutcomeWorkflowInput,
@@ -101,6 +102,25 @@ export class CrmTemporalClient {
     private readonly configuration: CrmTemporalConfiguration,
     private readonly runTimeoutMs: number,
   ) {}
+
+  async ensureReconciliationStarted(intervalMs: number): Promise<void> {
+    try {
+      await this.withRpcDeadline(async () =>
+        await this.client.workflow.start(CRM_RECONCILIATION_WORKFLOW_NAME, {
+          workflowId: "crm:reconciliation",
+          taskQueue: this.configuration.crmTaskQueue,
+          args: [{ intervalMs }],
+          workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
+          workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
+          memo: { runtime: "crm", source: "gbrain_reconciliation" },
+          staticSummary: "Five-minute GBrain CRM reconciliation",
+        }),
+      );
+    } catch (error) {
+      if (error instanceof WorkflowExecutionAlreadyStartedError) return;
+      classifyTemporalClientFailure(error);
+    }
+  }
 
   async executeMcpConversation(
     input: CrmMcpConversationWorkflowInput,
