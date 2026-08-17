@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
-export type JsonPrimitive = string | number | boolean | null;
-export type JsonValue = JsonPrimitive | JsonValue[] | JsonObject;
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonValue[] | JsonObject;
 export type JsonObject = { [key: string]: JsonValue };
 
 export interface GBrainPageCandidate {
@@ -26,7 +26,7 @@ export interface GBrainRevisionReader {
   ): Promise<GBrainRevisionSnapshot[]>;
 }
 
-export interface GBrainReconciliationDelta extends GBrainRevisionSnapshot {
+interface GBrainReconciliationDelta extends GBrainRevisionSnapshot {
   deltaId: string;
   contentFingerprint: string;
 }

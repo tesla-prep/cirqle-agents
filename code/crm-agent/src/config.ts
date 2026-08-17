@@ -142,7 +142,7 @@ export type OfficialHubSpotConfiguration = {
   tokenFile: string;
 };
 
-export type GBrainConfiguration = {
+type GBrainConfiguration = {
   mcpUrl: string;
   clientId: string;
   clientSecret: string;
