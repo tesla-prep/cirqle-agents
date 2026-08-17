@@ -35,10 +35,10 @@ import {
 import { calculateApprovalReadiness } from "../readiness.js";
 import type {
   ApprovedProposalAuthorization,
+  AuthorizedDirectRequestEnvelope,
   CrmMutationOutcome,
 } from "../mutation-gateway.js";
 import {
-  createDirectAuthorizationEnvelope,
   requireDirectAuthorizationBinding,
   type DirectRequestExecutionResult,
   type DirectRequestInterpretationInput,
@@ -186,11 +186,22 @@ async function executeDirectRequest(
     };
   }
   const authorizedAt = new Date().toISOString();
-  const authorization = createDirectAuthorizationEnvelope(
-    input,
-    resolved,
+  const authorization: AuthorizedDirectRequestEnvelope = {
+    kind: "direct_request",
+    authorizationId: `${input.channel}:${input.requesterId}:${input.requestId}`,
+    source: {
+      channel: input.channel,
+      requesterId: input.requesterId,
+      requestId: input.requestId,
+    },
+    statedOperation: resolved.statedOperation,
+    statedValues: resolved.statedValues,
+    authorizationBasis: resolved.authorizationBasis,
     authorizedAt,
-  );
+    objectType: resolved.objectType,
+    targetRecordId: resolved.targetRecordId,
+    operation: resolved.operation,
+  };
   let outcome: CrmMutationOutcome;
   try {
     outcome = await applyCrmMutation(authorization);
