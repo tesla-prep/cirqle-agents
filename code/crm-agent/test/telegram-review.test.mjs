@@ -8,7 +8,7 @@ import {
 import {
   renderProposalBatchSummary,
   renderProposalReview,
-} from "../dist/telegram-review.js";
+} from "../dist/telegram-review-renderer.js";
 import { CrmApplication } from "../dist/application.js";
 
 const proposal = {
