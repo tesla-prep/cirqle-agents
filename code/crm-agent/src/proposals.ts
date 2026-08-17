@@ -120,7 +120,7 @@ interface ProposalSourceEvidence {
   excerpt: string;
 }
 
-interface CrmProposal {
+export interface CrmProposal {
   proposalId: string;
   lineageId: string;
   version: number;

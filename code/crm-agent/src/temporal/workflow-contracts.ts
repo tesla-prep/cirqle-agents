@@ -100,7 +100,7 @@ interface CrmProposalBuildInput {
   reviewHistory: ReviewPreference[];
 }
 
-export interface CrmReviewInterpretationInput {
+interface CrmReviewInterpretationInput {
   message: TelegramReviewInput;
   referencedProposalIds: string[];
   latestBatchProposalIds: string[];
