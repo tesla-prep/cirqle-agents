@@ -30,6 +30,9 @@ const authorizedDirectRequestEnvelopeSchema = z
         requestId: z.string().trim().min(1).max(500),
       })
       .strict(),
+    statedOperation: z.string().trim().min(1).max(500),
+    statedValues: z.array(z.string().max(10_000)).max(100),
+    authorizationBasis: z.string().trim().min(1).max(2_000),
     authorizedAt: z.iso.datetime({ offset: true }),
     objectType: objectTypeSchema,
     targetRecordId: z.string().trim().min(1).max(200).nullable(),

@@ -6,6 +6,7 @@ import type {
   CrmResult,
 } from "./contracts.js";
 import type { CrmRunProgressSink } from "./runtime.js";
+import type { DirectRequestExecutionResult } from "./direct-request.js";
 import type { CrmTemporalClient } from "./temporal/workflow-client.js";
 
 export type AgentOutcomeResult =
@@ -15,12 +16,14 @@ export type AgentOutcomeResult =
 export type CrmConversationResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "conversation"; message: string; workedMs: number }
+  | { kind: "direct"; result: DirectRequestExecutionResult }
   | { kind: "busy" };
 
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "conversation"; message: string; workedMs: number }
   | { kind: "review"; message: string }
+  | { kind: "direct"; result: DirectRequestExecutionResult }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
   | { kind: "busy" };

@@ -25,6 +25,10 @@ import type {
   CrmMutationAuthorization,
   CrmMutationOutcome,
 } from "../mutation-gateway.js";
+import type {
+  DirectRequestInterpretation,
+  DirectRequestInterpretationInput,
+} from "../direct-request.js";
 import type { CrmRunResult } from "../runtime.js";
 
 export const CRM_APPROVED_OUTCOME_WORKFLOW_NAME =
@@ -142,6 +146,9 @@ export interface CrmWorkflowActivities {
   applyCrmMutation(
     input: CrmMutationAuthorization,
   ): Promise<CrmMutationOutcome>;
+  interpretDirectRequest(
+    input: DirectRequestInterpretationInput,
+  ): Promise<DirectRequestInterpretation>;
 }
 
 export type { ReviewUpdateResult, TelegramReviewInput };

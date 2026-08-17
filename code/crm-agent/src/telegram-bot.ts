@@ -52,6 +52,27 @@ function renderResult(result: TelegramResult): RenderedTelegramResult {
   if (result.kind === "review") {
     return { message: result.message };
   }
+  if (result.kind === "direct") {
+    if (result.result.status === "clarification") {
+      return { message: result.result.message };
+    }
+    if (result.result.status === "applied") {
+      return {
+        message: `CRM request applied. Record: ${result.result.recordId ?? "created"}.`,
+      };
+    }
+    if (result.result.status === "stale") {
+      return {
+        message: "CRM data changed while the request was being resolved. Nothing was overwritten; please review the current value.",
+      };
+    }
+    if (result.result.status === "unknown") {
+      return {
+        message: "HubSpot returned an unknown outcome. The request will not be retried automatically; please verify it before trying again.",
+      };
+    }
+    return { message: "The CRM request failed and was not applied." };
+  }
   if (result.result.status === "review_required") {
     return {
       message: `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`,
