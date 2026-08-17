@@ -19,7 +19,7 @@ const approvedProposalAuthorizationSchema = z
   })
   .strict();
 
-export const authorizedDirectRequestEnvelopeSchema = z
+const authorizedDirectRequestEnvelopeSchema = z
   .object({
     kind: z.literal("direct_request"),
     authorizationId: z.string().trim().min(1).max(500),

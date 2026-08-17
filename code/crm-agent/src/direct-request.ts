@@ -4,6 +4,7 @@ import {
   crmProposalOperationSchema,
   type CrmProposalOperation,
 } from "./proposal-operations.js";
+import type { AuthorizedDirectRequestEnvelope } from "./mutation-gateway.js";
 
 const objectTypeSchema = z.enum(["contact", "company", "deal", "ticket"]);
 const matchCandidateSchema = z
@@ -179,6 +180,29 @@ export function requireDirectAuthorizationBinding(
     throw new Error("Direct request values are not bound to stated values.");
   }
   return interpretation as ResolvedDirectRequest;
+}
+
+export function createDirectAuthorizationEnvelope(
+  input: DirectRequestInterpretationInput,
+  request: ResolvedDirectRequest,
+  authorizedAt: string,
+): AuthorizedDirectRequestEnvelope {
+  return {
+    kind: "direct_request",
+    authorizationId: `${input.channel}:${input.requesterId}:${input.requestId}`,
+    source: {
+      channel: input.channel,
+      requesterId: input.requesterId,
+      requestId: input.requestId,
+    },
+    statedOperation: request.statedOperation,
+    statedValues: request.statedValues,
+    authorizationBasis: request.authorizationBasis,
+    authorizedAt,
+    objectType: request.objectType,
+    targetRecordId: request.targetRecordId,
+    operation: request.operation,
+  };
 }
 
 export function directRequestPrompt(
