@@ -72,7 +72,7 @@ const createRecordOperationSchema = z
   })
   .strict();
 
-export const crmProposalOperationSchema = z.discriminatedUnion("kind", [
+const crmProposalOperationSchema = z.discriminatedUnion("kind", [
   setPropertyOperationSchema,
   attachActivityOperationSchema,
   upsertTaskOperationSchema,
@@ -96,10 +96,10 @@ export const proposalBuilderOutputSchema = z
   })
   .strict();
 
-export type CrmProposalOperation = z.infer<typeof crmProposalOperationSchema>;
+type CrmProposalOperation = z.infer<typeof crmProposalOperationSchema>;
 export type ProposalBuilderOutput = z.infer<typeof proposalBuilderOutputSchema>;
-export type ProposalDraft = z.infer<typeof proposalDraftSchema>;
-export type ProposalMatch = z.infer<typeof proposalMatchSchema>;
+type ProposalDraft = z.infer<typeof proposalDraftSchema>;
+type ProposalMatch = z.infer<typeof proposalMatchSchema>;
 
 export interface ReviewPreference {
   decisionId: string;
@@ -110,7 +110,7 @@ export interface ReviewPreference {
   matchingPattern?: string;
 }
 
-export interface ProposalSourceEvidence {
+interface ProposalSourceEvidence {
   sourceId: string;
   slug: string;
   versionId: string;
@@ -120,7 +120,7 @@ export interface ProposalSourceEvidence {
   excerpt: string;
 }
 
-export interface CrmProposal {
+interface CrmProposal {
   proposalId: string;
   lineageId: string;
   version: number;
@@ -191,7 +191,7 @@ function validateMatch(match: ProposalMatch, operation: CrmProposalOperation): v
   }
 }
 
-export function applicableReviewPreferences(
+function applicableReviewPreferences(
   draft: ProposalDraft,
   reviewHistory: readonly ReviewPreference[],
 ): ReviewPreference[] {

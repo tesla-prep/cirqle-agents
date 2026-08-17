@@ -18,7 +18,6 @@ export const CRM_TELEGRAM_TURN_UPDATE = "processCrmTelegramTurn";
 export const CRM_MCP_CONVERSATION_WORKFLOW_NAME = "crmMcpConversationWorkflow";
 export const CRM_RECONCILIATION_WORKFLOW_NAME = "crmReconciliationWorkflow";
 export const CRM_RECONCILIATION_STATE_QUERY = "crmReconciliationState";
-export const CRM_PROPOSAL_STATE_QUERY = "crmProposalState";
 
 export type CrmConversationTurn = {
   role: "user" | "assistant";
@@ -74,7 +73,7 @@ export interface CrmReconciliationWorkflowState {
   readiness: ApprovalReadiness;
 }
 
-export interface CrmProposalBuildInput {
+interface CrmProposalBuildInput {
   reconciliation: CrmReconciliationBatch;
   reviewHistory: ReviewPreference[];
 }
