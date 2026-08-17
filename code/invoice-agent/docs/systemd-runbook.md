@@ -110,6 +110,15 @@ routes, the callback registration, and the separate Invoice Email Service are
 ready. Enabling or disabling this flag does not rename or remove any legacy MCP
 operation and does not delete submissions, tracked drafts, or callback events.
 
+Set `MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL` to the Learning Center PostgreSQL
+URL to accept employee tokens issued in Entities. The registry grants only the
+existing draft workflow and does not add payment execution. Employee lookup is
+performed on every request and fails closed on a database outage; configured
+actors continue to work. An outage emits the rate-limited
+`employee_mcp_registry_lookup_failed` event without tokens or connection
+details. Deleting an employee's `invoice` grant revokes it without restarting
+this service.
+
 ## Worker unit
 
 ```ini
@@ -179,3 +188,7 @@ side effect is awaiting resolution. To stop all new payment-draft objects,
 revoke the OAuth client configured as
 `PAYMENT_DRAFT_MCP_CLIENT_ID`. Never retry an `outcome_unknown` provider write
 before manual read-back reconciliation.
+
+To roll back only employee access, delete the grants in Learning Center or
+unset `MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL` and restart the MCP ingress.
+This leaves the deployment-configured actors and in-flight workflows unchanged.

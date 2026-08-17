@@ -12,7 +12,7 @@ Deploy and verify the Learning Center HubSpot capability before CRM Update Agent
 /etc/systemd/system/cirqle-crm-worker.service
 ```
 
-The environment file must be owned by the runtime user with mode `0600`. It contains the model token, Telegram token, both outbound MCP client secrets, and one secret for each approved upstream agent. The OAuth token file and its parent directory must be owned by `andrey` with modes `0600` and `0700`. Publish the loopback inbound MCP port through the approved HTTPS reverse proxy; do not expose it directly.
+The environment file must be owned by the runtime user with mode `0600`. It contains the model token, Telegram token, both outbound MCP client secrets, and one secret for each approved upstream agent. Set `CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL` to the Learning Center PostgreSQL URL when employee credentials from Entities are enabled. A database outage fails employee authentication closed but does not disable configured machine tokens; it emits the rate-limited `employee_mcp_registry_lookup_failed` event without tokens or connection details. The OAuth token file and its parent directory must be owned by `andrey` with modes `0600` and `0700`. Publish the loopback inbound MCP port through the approved HTTPS reverse proxy; do not expose it directly.
 
 ## Official HubSpot authorization
 
@@ -42,4 +42,14 @@ The `Deploy Cirqle Agents` workflow packages CRM Update Agent and Invoice Agent 
 
 ## Rollback
 
-Stop `cirqle-crm-agent.service` to stop Telegram and agent-to-agent intake, then stop `cirqle-crm-worker.service` to stop queued CRM execution. Rotate or remove an approved-agent secret to revoke that source; restart clears all in-memory inbound access tokens. Revoke the MCP Auth App or dedicated HubSpot user's access to stop official MCP access, and remove the server token file only after the worker is stopped. Stop the Learning Center capability only after both CRM services are stopped. Do not retry an interactive request with an unknown external outcome until HubSpot is checked manually.
+Delete employee CRM grants in Learning Center to revoke those tokens immediately,
+or unset `CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL` and restart ingress to disable
+all employee tokens while retaining configured machine clients. Stop
+`cirqle-crm-agent.service` to stop Telegram and agent-to-agent intake, then stop
+`cirqle-crm-worker.service` to stop queued CRM execution. Rotate or remove an
+approved-agent secret to revoke that source; restart clears all in-memory
+inbound access tokens. Revoke the MCP Auth App or dedicated HubSpot user's
+access to stop official MCP access, and remove the server token file only after
+the worker is stopped. Stop the Learning Center capability only after both CRM
+services are stopped. Do not retry an interactive request with an unknown
+external outcome until HubSpot is checked manually.

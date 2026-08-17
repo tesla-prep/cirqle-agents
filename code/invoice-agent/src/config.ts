@@ -125,6 +125,7 @@ const mcpIngressEnvironmentSchema = temporalEnvironmentSchema.extend({
   MCP_INGRESS_HOST: z.string().trim().min(1).default("127.0.0.1"),
   MCP_INGRESS_PORT: positiveInteger.max(65_535).default(8790),
   MCP_INGRESS_ACTOR_TOKENS: z.string().trim().min(1),
+  MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL: z.string().trim().min(1).optional(),
   MCP_INGRESS_MAX_ATTACHMENT_BYTES: positiveInteger
     .max(MAX_MCP_ATTACHMENT_BYTES)
     .default(MAX_MCP_ATTACHMENT_BYTES),
@@ -208,6 +209,7 @@ export interface InvoiceMcpIngressConfiguration {
     statusReporterClientIds: ReadonlySet<string>;
     maxAttachmentBytes: number;
   };
+  accessRegistryDatabaseUrl?: string;
   limits: {
     maxTextCharacters: number;
     maxAttachmentBytes: number;
@@ -462,6 +464,9 @@ export function readInvoiceMcpIngressConfiguration(
         statusReporterClientIds,
         maxAttachmentBytes: parsed.JEFF_MAX_ATTACHMENT_BYTES,
       },
+      ...(parsed.MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL
+        ? { accessRegistryDatabaseUrl: parsed.MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL }
+        : {}),
       limits: {
         maxTextCharacters: parsed.MAX_TEXT_CHARACTERS,
         maxAttachmentBytes: parsed.MCP_INGRESS_MAX_ATTACHMENT_BYTES,

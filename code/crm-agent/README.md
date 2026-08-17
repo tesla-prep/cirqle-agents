@@ -14,6 +14,13 @@ CRM Update Agent accepts completed sales or support outcomes from approved agent
 
 `CRM_AGENT_BEARER_CLIENTS` names one token per caller, with the scopes that token carries. Lookup is by SHA-256 digest, so the token itself is never held in memory or compared byte by byte.
 
+`CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL` optionally enables employee tokens
+issued from Learning Center Entities. The shared employee credential is joined
+to the current `entity_mcp_access` grant and receives only `crm.converse`;
+removing that grant revokes CRM access without a restart. Registry failure
+denies employee tokens while the deployment-configured
+machine clients above remain available.
+
 The server used to run its own `client_credentials` authorization server. It was removed because no caller could use it: Claude Code and its peers refuse an OAuth MCP server that does not offer dynamic client registration, and this one cannot offer it safely — registration is unauthenticated by design and there is no consent step behind it, in front of a capability that writes to CRM. The remaining callers are machine agents on the same host, for which a configured token is equivalent to a configured client secret.
 
 A configured token never expires; it is revoked by removing its item and restarting. Serving the agent under a path rather than its own hostname is possible precisely because there are no authorization-server endpoints left to advertise at a host root.

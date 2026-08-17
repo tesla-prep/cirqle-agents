@@ -1,4 +1,5 @@
 import type { Request, Response } from "express";
+import { EmployeeMcpAccessRegistry } from "@cirqle/mcp-access-registry";
 import { requireBearerAuth } from "@modelcontextprotocol/sdk/server/auth/middleware/bearerAuth.js";
 import { createMcpExpressApp } from "@modelcontextprotocol/sdk/server/express.js";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -103,9 +104,17 @@ export function createCrmInboundMcpApp(
     host: configuration.host,
     allowedHosts: [configuration.publicMcpUrl.hostname, configuration.host],
   });
+  const employeeRegistry = new EmployeeMcpAccessRegistry({
+    databaseUrl: configuration.accessRegistryDatabaseUrl,
+    grant: { service: "crm", scope: "crm.converse" },
+    onUnavailable: service => {
+      console.error("employee_mcp_registry_lookup_failed", { service });
+    },
+  });
   const authorization = new BearerTokenAuthorization(
     configuration.bearerClients,
     configuration.publicMcpUrl,
+    employeeRegistry,
   );
 
   app.post(
