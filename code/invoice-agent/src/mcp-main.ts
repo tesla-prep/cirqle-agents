@@ -8,6 +8,10 @@ import {
 } from "./config.js";
 import { InvoiceIngressClient } from "./invoice/ingress-client.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
+import { JeffInvoiceApplication } from "./jeff/application.js";
+import { JeffOAuthAuthenticator } from "./jeff/auth.js";
+import { JeffGBrainClient } from "./jeff/gbrain-client.js";
+import { handleJeffRequest } from "./jeff/http.js";
 import { InvoiceMcpApplication } from "./mcp/invoice-mcp-application.js";
 import { handleInvoiceMcpRequest } from "./mcp/invoice-mcp-http.js";
 import { getSafeErrorName } from "./safe-error-name.js";
@@ -26,10 +30,30 @@ async function run(): Promise<void> {
     invoiceApi,
     new InvoiceTemporalClient(temporalConnection.client, configuration.temporal),
   );
+  const jeffTarget = new JeffGBrainClient(
+    configuration.invoiceApi,
+    configuration.invoiceApi.clientId,
+  );
+  if (configuration.jeff.enabled) await jeffTarget.preflight();
+  const jeffApplication = new JeffInvoiceApplication(
+    jeffTarget,
+    application,
+    configuration.jeff.maxAttachmentBytes,
+  );
+  const jeffAuthenticator = new JeffOAuthAuthenticator(configuration);
 
   const httpServer = createServer((request, response) => {
     void (async () => {
       try {
+        if (await handleJeffRequest({
+          request,
+          response,
+          application: jeffApplication,
+          authenticator: jeffAuthenticator,
+          configuration,
+        })) {
+          return;
+        }
         if (request.url?.split("?")[0] !== MCP_PATH) {
           response
             .writeHead(404, { "content-type": "application/json" })
@@ -85,6 +109,7 @@ async function run(): Promise<void> {
         host: configuration.http.host,
         port: configuration.http.port,
         path: MCP_PATH,
+        jeffApiEnabled: configuration.jeff.enabled,
       });
       resolve();
     });

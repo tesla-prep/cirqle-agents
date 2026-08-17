@@ -122,13 +122,17 @@ export class InvoiceMcpApplication {
 
   async submitInvoice(input: {
     actorId: string;
+    requestId?: string;
     text?: string;
     attachment?: { mediaType: string; bytes: Buffer };
     supplementalText?: string;
     provider?: PaymentDraftProvider;
   }): Promise<InvoiceMcpRunState> {
     try {
-      const identity = this.identity(input.actorId, randomUUID());
+      const identity = this.identity(
+        input.actorId,
+        input.requestId ?? randomUUID(),
+      );
       const source = input.attachment
         ? await this.invoiceApi.createAttachmentSource(
             identity,
@@ -176,13 +180,14 @@ export class InvoiceMcpApplication {
     actorId: string;
     runId: string;
     text: string;
+    requestId?: string;
   }): Promise<InvoiceMcpRunState> {
     try {
       const clarification = await this.invoiceApi.appendClarification({
         runId: input.runId as RunId,
         identity: this.identity(
           input.actorId,
-          commandRequestId(["clarify", input.runId, input.text]),
+          input.requestId ?? commandRequestId(["clarify", input.runId, input.text]),
         ),
         text: boundedInvoiceText(
           input.text,
@@ -200,13 +205,14 @@ export class InvoiceMcpApplication {
     actorId: string;
     runId: string;
     provider: PaymentDraftProvider;
+    requestId?: string;
   }): Promise<InvoiceMcpRunState> {
     try {
       const recorded = await this.invoiceApi.recordCommand({
         runId: input.runId as RunId,
         identity: this.identity(
           input.actorId,
-          commandRequestId(["provider", input.runId, input.provider]),
+          input.requestId ?? commandRequestId(["provider", input.runId, input.provider]),
         ),
         kind: "provider",
         provider: input.provider,
@@ -230,6 +236,7 @@ export class InvoiceMcpApplication {
   async cancelRun(input: {
     actorId: string;
     runId: string;
+    requestId?: string;
   }): Promise<InvoiceMcpRunState> {
     try {
       await this.recoverQueuedRun(input.actorId);
@@ -237,7 +244,7 @@ export class InvoiceMcpApplication {
         runId: input.runId as RunId,
         identity: this.identity(
           input.actorId,
-          commandRequestId(["cancel", input.runId]),
+          input.requestId ?? commandRequestId(["cancel", input.runId]),
         ),
         kind: "cancel",
       });
