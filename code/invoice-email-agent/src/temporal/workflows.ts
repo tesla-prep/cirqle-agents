@@ -1,18 +1,252 @@
-import { condition } from "@temporalio/workflow";
+import {
+  WorkflowExecutionAlreadyStartedError,
+  WorkflowIdReusePolicy,
+} from "@temporalio/common";
+import {
+  ParentClosePolicy,
+  condition,
+  defineSignal,
+  getExternalWorkflowHandle,
+  proxyActivities,
+  setHandler,
+  startChild,
+} from "@temporalio/workflow";
 
-export interface InvoiceEmailWorkflowInput {
-  paymentRequestId: string;
+import { businessDayDelay } from "../business-calendar.js";
+import type {
+  FinanceDecisionSignal,
+  InvoiceStatusSignal,
+  PaymentWorkflowInput,
+  RequesterReplySignal,
+} from "../domain.js";
+import type { IntakeActivities } from "./intake-activities.js";
+import type { PaymentActivities } from "./payment-activities.js";
+import {
+  INVOICE_EMAIL_SIGNALS,
+  INVOICE_EMAIL_WORKFLOW_NAME,
+  paymentWorkflowId,
+  type GmailNotificationWorkflowInput,
+} from "./contracts.js";
+
+const requesterReplySignal = defineSignal<[RequesterReplySignal]>(
+  INVOICE_EMAIL_SIGNALS.requesterReply,
+);
+const financeDecisionSignal = defineSignal<[FinanceDecisionSignal]>(
+  INVOICE_EMAIL_SIGNALS.financeDecision,
+);
+const statusSignal = defineSignal<[InvoiceStatusSignal]>(
+  INVOICE_EMAIL_SIGNALS.status,
+);
+
+const intake = proxyActivities<IntakeActivities>({
+  startToCloseTimeout: "3 minutes",
+  scheduleToCloseTimeout: "15 minutes",
+  retry: { maximumAttempts: 5, initialInterval: "2 seconds", maximumInterval: "1 minute" },
+});
+const payment = proxyActivities<PaymentActivities>({
+  startToCloseTimeout: "3 minutes",
+  scheduleToCloseTimeout: "15 minutes",
+  retry: { maximumAttempts: 5, initialInterval: "2 seconds", maximumInterval: "1 minute" },
+});
+
+export async function gmailNotificationWorkflow(
+  input: GmailNotificationWorkflowInput,
+): Promise<{ processedMessages: number }> {
+  const messageIds = await intake.discoverGmailMessages(input);
+  let processedMessages = 0;
+  for (const messageId of messageIds) {
+    let work: Awaited<ReturnType<IntakeActivities["prepareGmailMessage"]>>;
+    try {
+      work = await intake.prepareGmailMessage(messageId);
+    } catch {
+      // One malformed or repeatedly unavailable message must not poison the
+      // entire bounded inbox recovery. A later provider event will retry it.
+      continue;
+    }
+    if (work.kind === "ignored") continue;
+    processedMessages += 1;
+    if (work.kind === "reply") {
+      for (const paymentRequestId of work.paymentRequestIds) {
+        try {
+          await getExternalWorkflowHandle(paymentWorkflowId(paymentRequestId)).signal(
+            requesterReplySignal,
+            work.reply,
+          );
+        } catch {
+          // GBrain still owns the reply object. A later mailbox notification or
+          // operator recovery can safely signal it again with the same key.
+        }
+      }
+      continue;
+    }
+    for (const request of work.requests) {
+      try {
+        await startChild<typeof invoiceEmailWorkflow>(INVOICE_EMAIL_WORKFLOW_NAME, {
+          workflowId: paymentWorkflowId(request.paymentRequestId),
+          args: [request],
+          parentClosePolicy: ParentClosePolicy.ABANDON,
+          workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+          memo: {
+            paymentRequestId: request.paymentRequestId,
+            runtime: "invoice-email",
+          },
+          staticSummary: "Durable email invoice request",
+        });
+      } catch (error) {
+        // A rescan can discover the same message again. The request workflow's
+        // deterministic ID makes the already-running execution authoritative.
+        if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+      }
+    }
+  }
+  return { processedMessages };
 }
 
-/**
- * Durable lifecycle placeholder registered by the standalone service. Intake,
- * clarification, review, and status behavior are added by the dependent work
- * orders without changing the task-queue boundary.
- */
 export async function invoiceEmailWorkflow(
-  input: InvoiceEmailWorkflowInput,
-): Promise<never> {
-  void input;
-  await condition(() => false);
-  throw new Error("Unreachable invoice email workflow state.");
+  input: PaymentWorkflowInput,
+): Promise<{ state: string; submissionId: string }> {
+  const requesterReplies: RequesterReplySignal[] = [];
+  const financeDecisions: FinanceDecisionSignal[] = [];
+  const statusEvents: InvoiceStatusSignal[] = [];
+  const processedCommands = new Set<string>();
+  const reportedGaps = new Set<string>();
+  let expectedStatusSequence = 1;
+  let reminderPhase = 0;
+  let reminderCycle = 1;
+
+  setHandler(requesterReplySignal, signal => {
+    if (!processedCommands.has(signal.idempotencyKey)) requesterReplies.push(signal);
+  });
+  setHandler(financeDecisionSignal, signal => {
+    if (!processedCommands.has(signal.idempotencyKey)) financeDecisions.push(signal);
+  });
+  setHandler(statusSignal, signal => {
+    if (signal.paymentRequestId === input.paymentRequestId) statusEvents.push(signal);
+  });
+
+  let view = await payment.initializePaymentRequest(input);
+
+  const refreshForStatusEvents = async (): Promise<boolean> => {
+    statusEvents.sort((left, right) => left.sequence - right.sequence);
+    while (statusEvents[0] && statusEvents[0].sequence < expectedStatusSequence) {
+      statusEvents.shift();
+    }
+    const next = statusEvents[0];
+    if (!next) return false;
+    if (next.sequence > expectedStatusSequence) {
+      const key = `${expectedStatusSequence}:${next.sequence}`;
+      if (!reportedGaps.has(key)) {
+        reportedGaps.add(key);
+        await payment.reportSequenceGap(input, expectedStatusSequence, next.sequence);
+      }
+      return false;
+    }
+    statusEvents.shift();
+    expectedStatusSequence += 1;
+    view = await payment.refreshPaymentStatus(input, view.submissionId);
+    return true;
+  };
+
+  while (true) {
+    if (await refreshForStatusEvents()) continue;
+    if (view.state === "payment_sent" || view.state === "cancelled") {
+      return { state: view.state, submissionId: view.submissionId };
+    }
+    if (view.nextAction === "operator" || view.state === "failed") {
+      return { state: view.state, submissionId: view.submissionId };
+    }
+
+    if (view.nextAction === "requester_clarification") {
+      let reply = requesterReplies.shift();
+      while (reply && processedCommands.has(reply.idempotencyKey)) {
+        reply = requesterReplies.shift();
+      }
+      if (reply) {
+        processedCommands.add(reply.idempotencyKey);
+        view = await payment.answerRequester(
+          input,
+          view.submissionId,
+          view.revision,
+          reply,
+        );
+        reminderPhase = 0;
+        reminderCycle += 1;
+        continue;
+      }
+      const waitMs = reminderPhase === 0
+        ? businessDayDelay({
+            nowMs: Date.now(),
+            businessDays: 1,
+            timeZone: input.businessTimeZone,
+            holidays: input.businessHolidays,
+          })
+        : reminderPhase < 3
+          ? businessDayDelay({
+              nowMs: Date.now(),
+              businessDays: 2,
+              timeZone: input.businessTimeZone,
+              holidays: input.businessHolidays,
+            })
+          : input.reportingPollMs;
+      if (reminderPhase < 3) {
+        const kind = reminderPhase === 0
+          ? "first_reminder"
+          : reminderPhase === 1
+            ? "second_reminder"
+            : "stalled_escalation";
+        await payment.recordReminderDue(
+          input,
+          kind,
+          new Date(Date.now() + waitMs).toISOString(),
+          reminderCycle,
+        );
+      }
+      const woke = await condition(
+        () => requesterReplies.length > 0 || statusEvents.length > 0,
+        waitMs,
+      );
+      if (woke) continue;
+      if (reminderPhase === 0) {
+        await payment.enqueueReminder(input, "first", view.missingItems, reminderCycle);
+      } else if (reminderPhase === 1) {
+        await payment.enqueueReminder(input, "second", view.missingItems, reminderCycle);
+      } else if (reminderPhase === 2) {
+        await payment.escalateStalled(input, view.missingItems, reminderCycle);
+      } else if (view.state !== "received") {
+        view = await payment.refreshPaymentStatus(input, view.submissionId);
+      }
+      reminderPhase += 1;
+      continue;
+    }
+
+    if (view.nextAction === "finance_review") {
+      let decision = financeDecisions.shift();
+      while (decision && processedCommands.has(decision.idempotencyKey)) {
+        decision = financeDecisions.shift();
+      }
+      if (decision) {
+        processedCommands.add(decision.idempotencyKey);
+        if (decision.decision === "process" && !decision.provider) continue;
+        view = await payment.applyFinanceDecision(
+          input,
+          view.submissionId,
+          view.revision,
+          decision,
+        );
+        continue;
+      }
+      const woke = await condition(
+        () => financeDecisions.length > 0 || statusEvents.length > 0,
+        input.reportingPollMs,
+      );
+      if (!woke) view = await payment.refreshPaymentStatus(input, view.submissionId);
+      continue;
+    }
+
+    const pollMs = view.nextAction === "track_payment"
+      ? input.reportingPollMs
+      : input.statusPollMs;
+    const woke = await condition(() => statusEvents.length > 0, pollMs);
+    if (!woke) view = await payment.refreshPaymentStatus(input, view.submissionId);
+  }
 }

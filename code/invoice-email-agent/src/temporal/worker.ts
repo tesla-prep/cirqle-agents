@@ -6,8 +6,12 @@ import { Worker } from "@temporalio/worker";
 import type { InvoiceEmailConfiguration } from "../config.js";
 import { GmailAdapter } from "../gmail-adapter.js";
 import { startHealthFile } from "../health-file.js";
+import { stableIdentifier } from "../identifiers.js";
+import { InvoiceEmailClassifier } from "../invoice-classifier.js";
 import { GBrainInvoiceClient, InvoiceAgentClient } from "../service-clients.js";
 import { TelegramAdapter } from "../telegram-adapter.js";
+import { createIntakeActivities } from "./intake-activities.js";
+import { createPaymentActivities } from "./payment-activities.js";
 
 export interface InvoiceEmailWorkerHandle {
   completion: Promise<void>;
@@ -21,12 +25,19 @@ export async function startInvoiceEmailWorker(
   const telegram = new TelegramAdapter(configuration.telegram);
   const gbrain = new GBrainInvoiceClient(configuration.gbrain);
   const invoiceAgent = new InvoiceAgentClient(configuration.invoiceAgent);
+  const classifier = new InvoiceEmailClassifier(configuration.model);
   await Promise.all([
     gmail.preflight(),
     telegram.preflight(),
     gbrain.preflight(),
     invoiceAgent.preflight(),
   ]);
+  await gbrain.registerStatusCallback({
+    processorClientId: configuration.invoiceAgentProcessorClientId,
+    callbackReference: stableIdentifier("callback", configuration.callback.publicUrl),
+    signingKeyReference: configuration.callback.signingKeyReference,
+    enabled: true,
+  });
   const connection = await connectTemporalWorker(configuration.temporal);
   try {
     const worker = await Worker.create({
@@ -34,14 +45,22 @@ export async function startInvoiceEmailWorker(
       namespace: configuration.temporal.namespace,
       taskQueue: configuration.temporal.taskQueue,
       workflowsPath: resolveWorkflowsPath(),
-      activities: {},
+      activities: {
+        ...createIntakeActivities({ configuration, gmail, gbrain, classifier }),
+        ...createPaymentActivities({ configuration, gbrain, invoiceAgent }),
+      },
       maxConcurrentActivityTaskExecutions: configuration.limits.maxConcurrentActivities,
     });
     const healthTimer = startHealthFile(configuration.workerHealthFile);
     let stopping = false;
     const completion = worker.run().finally(async () => {
       if (healthTimer) clearInterval(healthTimer);
-      await Promise.allSettled([gmail.close(), telegram.close(), connection.close()]);
+      await Promise.allSettled([
+        gmail.close(),
+        telegram.close(),
+        classifier.close(),
+        connection.close(),
+      ]);
     });
     return {
       completion,
@@ -54,7 +73,12 @@ export async function startInvoiceEmailWorker(
       },
     };
   } catch (error) {
-    await Promise.allSettled([gmail.close(), telegram.close(), connection.close()]);
+    await Promise.allSettled([
+      gmail.close(),
+      telegram.close(),
+      classifier.close(),
+      connection.close(),
+    ]);
     throw error;
   }
 }

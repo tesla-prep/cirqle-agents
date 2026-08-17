@@ -7,7 +7,7 @@ import type { OAuthServiceConfiguration } from "./config.js";
 
 const MAX_JSON_RESPONSE_BYTES = 512 * 1024;
 
-type ServiceHttpErrorCode =
+export type ServiceHttpErrorCode =
   | "auth"
   | "conflict"
   | "contract"
@@ -16,7 +16,7 @@ type ServiceHttpErrorCode =
   | "timeout"
   | "unavailable";
 
-class ServiceHttpError extends Error {
+export class ServiceHttpError extends Error {
   constructor(readonly code: ServiceHttpErrorCode) {
     super(`Invoice service request failed: ${code}.`);
     this.name = "ServiceHttpError";
@@ -128,24 +128,31 @@ export class OAuthHttpClient {
 
   async rawRequest(path: string, init: RequestInit): Promise<Response> {
     try {
-      const token = await this.accessToken(false);
-      const response = await fetch(new URL(path, this.baseUrl()), {
-        ...init,
-        headers: {
-          ...Object.fromEntries(new Headers(init.headers).entries()),
-          authorization: `Bearer ${token}`,
-        },
-        signal: AbortSignal.timeout(this.configuration.timeoutMs),
-      });
-      if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
-        if ([401, 403].includes(response.status)) throw new ServiceHttpError("auth");
-        if (response.status === 404) throw new ServiceHttpError("not_found");
-        if (response.status === 409) throw new ServiceHttpError("conflict");
-        if ([400, 413, 422].includes(response.status)) throw new ServiceHttpError("invalid_input");
-        throw new ServiceHttpError("unavailable");
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const token = await this.accessToken(attempt === 1);
+        const response = await fetch(new URL(path, this.baseUrl()), {
+          ...init,
+          headers: {
+            ...Object.fromEntries(new Headers(init.headers).entries()),
+            authorization: `Bearer ${token}`,
+          },
+          signal: AbortSignal.timeout(this.configuration.timeoutMs),
+        });
+        if (response.status === 401 && attempt === 0) {
+          await response.body?.cancel().catch(() => undefined);
+          continue;
+        }
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          if ([401, 403].includes(response.status)) throw new ServiceHttpError("auth");
+          if (response.status === 404) throw new ServiceHttpError("not_found");
+          if (response.status === 409) throw new ServiceHttpError("conflict");
+          if ([400, 413, 422].includes(response.status)) throw new ServiceHttpError("invalid_input");
+          throw new ServiceHttpError("unavailable");
+        }
+        return response;
       }
-      return response;
+      throw new ServiceHttpError("auth");
     } catch (error) {
       classifyFailure(error);
     }
@@ -161,7 +168,7 @@ export class OAuthHttpClient {
     if (refresh || !this.authProvider.tokens()?.access_token) {
       try {
         await auth(this.authProvider, {
-          serverUrl: this.configuration.baseUrl,
+          serverUrl: this.configuration.authorizationServerUrl,
           scope: this.configuration.scope,
           fetchFn: async (input, init) => await fetch(input, {
             ...init,

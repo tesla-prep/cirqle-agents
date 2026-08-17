@@ -8,6 +8,7 @@ import {
   listenInvoiceEmailHttpServer,
 } from "./http-server.js";
 import { InvoiceEmailRuntime } from "./runtime.js";
+import { createInvoiceEmailRoutes } from "./routes.js";
 import { getSafeErrorName } from "./safe-error-name.js";
 
 async function run(): Promise<void> {
@@ -17,6 +18,7 @@ async function run(): Promise<void> {
   const server = createInvoiceEmailHttpServer({
     configuration,
     readiness: runtime.readiness,
+    route: createInvoiceEmailRoutes(runtime),
   });
   await listenInvoiceEmailHttpServer(server, configuration);
   console.info("invoice_email_ingress_started", {

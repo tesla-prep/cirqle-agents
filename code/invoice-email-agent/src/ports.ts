@@ -9,6 +9,8 @@ export interface EmailMessage {
   messageId: string;
   threadId: string;
   historyId: string;
+  internetMessageId: string;
+  inReplyToInternetMessageId?: string;
   sender: string;
   replyTo?: string;
   subject: string;
@@ -19,7 +21,13 @@ export interface EmailMessage {
 
 export interface EmailReply {
   threadId: string;
-  inReplyToMessageId: string;
+  inReplyToInternetMessageId: string;
+  recipient: string;
+  subject: string;
+  plainText: string;
+}
+
+export interface EmailNewMessage {
   recipient: string;
   subject: string;
   plainText: string;
@@ -27,9 +35,15 @@ export interface EmailReply {
 
 export interface EmailProvider {
   preflight(): Promise<void>;
+  ensureWatch(): Promise<{ historyId: string; expiration: string }>;
+  listRecentMessageIds(): Promise<readonly string[]>;
   loadMessage(messageId: string): Promise<EmailMessage>;
   loadAttachment(messageId: string, attachmentId: string): Promise<Buffer>;
   sendReply(reply: EmailReply): Promise<{ providerMessageId: string }>;
+  sendMessage(message: EmailNewMessage): Promise<{
+    providerMessageId: string;
+    threadId: string;
+  }>;
   close(): Promise<void>;
 }
 

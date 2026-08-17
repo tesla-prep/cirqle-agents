@@ -36,6 +36,7 @@ const environmentSchema = z.object({
   GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL: googleServiceAccountEmail,
 
   JEFF_TELEGRAM_BOT_TOKEN_ENV: environmentName.default("JEFF_TELEGRAM_BOT_TOKEN"),
+  JEFF_TELEGRAM_WEBHOOK_SECRET_ENV: environmentName.default("JEFF_TELEGRAM_WEBHOOK_SECRET"),
   JEFF_TELEGRAM_EMPLOYEE_CHAT_ID: telegramId,
   JEFF_TELEGRAM_FINANCE_CHAT_ID: telegramId,
   JEFF_TELEGRAM_EMPLOYEE_USER_IDS: z.string().trim().min(1),
@@ -46,11 +47,17 @@ const environmentSchema = z.object({
   GBRAIN_INVOICE_EMAIL_CLIENT_SECRET_ENV: environmentName.default("GBRAIN_INVOICE_EMAIL_CLIENT_SECRET"),
 
   INVOICE_AGENT_URL: serviceUrl,
-  INVOICE_AGENT_CLIENT_ID: opaqueId,
+  INVOICE_AGENT_CLIENT_ID: gbrainClientId,
   INVOICE_AGENT_CLIENT_SECRET_ENV: environmentName.default("INVOICE_AGENT_CLIENT_SECRET"),
+  INVOICE_AGENT_PROCESSOR_CLIENT_ID: gbrainClientId,
+
+  JEFF_MODEL_BASE_URL: serviceUrl,
+  JEFF_MODEL_NAME: z.string().trim().min(1).max(200).default("codex"),
+  JEFF_MODEL_AUTH_TOKEN_ENV: environmentName.default("JEFF_MODEL_AUTH_TOKEN"),
 
   JEFF_CALLBACK_PUBLIC_URL: serviceUrl,
   JEFF_CALLBACK_SIGNING_KEY_ENV: environmentName.default("JEFF_CALLBACK_SIGNING_KEY"),
+  JEFF_CALLBACK_SIGNING_KEY_REFERENCE: opaqueId,
 
   TEMPORAL_ADDRESS: temporalAddress,
   TEMPORAL_NAMESPACE: temporalName,
@@ -73,6 +80,10 @@ const environmentSchema = z.object({
   JEFF_MAX_INVOICES_PER_MESSAGE: positiveInteger.max(25).default(10),
   JEFF_HTTP_TIMEOUT_MS: positiveInteger.max(120_000).default(30_000),
   JEFF_MAX_CONCURRENT_ACTIVITIES: positiveInteger.max(100).default(4),
+  JEFF_STATUS_POLL_MS: positiveInteger.max(60 * 60 * 1_000).default(30_000),
+  JEFF_REPORTING_POLL_MS: positiveInteger.max(24 * 60 * 60 * 1_000).default(6 * 60 * 60 * 1_000),
+  JEFF_DAILY_DIGEST_HOUR: z.coerce.number().int().min(0).max(23).default(9),
+  JEFF_WEEKLY_SUMMARY_WEEKDAY: z.coerce.number().int().min(1).max(7).default(1),
   JEFF_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
   JEFF_SCHEDULER_HEALTH_FILE: z.string().trim().min(1).optional(),
 });
@@ -84,6 +95,7 @@ interface InvoiceEmailTemporalConfiguration extends TemporalConnectionConfigurat
 
 export interface OAuthServiceConfiguration {
   baseUrl: string;
+  authorizationServerUrl: string;
   clientId: string;
   clientSecret: string;
   scope: "invoice";
@@ -100,15 +112,24 @@ export interface GmailConfiguration {
   pubsubAudience: string;
   pubsubServiceAccountEmail: string;
   timeoutMs: number;
+  maxMessageBytes: number;
+  maxAttachmentBytes: number;
 }
 
 export interface TelegramConfiguration {
   botToken: string;
+  webhookSecret: string;
   employeeChatId: number;
   financeChatId: number;
   employeeUserIds: ReadonlySet<number>;
   financeApproverUserIds: ReadonlySet<number>;
   timeoutMs: number;
+}
+
+export interface JeffModelConfiguration {
+  baseUrl: string;
+  modelName: string;
+  authToken: string;
 }
 
 export interface InvoiceEmailConfiguration {
@@ -119,7 +140,9 @@ export interface InvoiceEmailConfiguration {
   temporal: InvoiceEmailTemporalConfiguration;
   gbrain: OAuthServiceConfiguration;
   invoiceAgent: OAuthServiceConfiguration;
-  callback: { publicUrl: string; signingKey: string };
+  invoiceAgentProcessorClientId: string;
+  model: JeffModelConfiguration;
+  callback: { publicUrl: string; signingKey: string; signingKeyReference: string };
   business: { timeZone: string; holidays: ReadonlySet<string> };
   features: {
     ingress: boolean;
@@ -133,7 +156,10 @@ export interface InvoiceEmailConfiguration {
     maxAttachmentsPerMessage: number;
     maxInvoicesPerMessage: number;
     maxConcurrentActivities: number;
+    statusPollMs: number;
+    reportingPollMs: number;
   };
+  schedules: { dailyDigestHour: number; weeklySummaryWeekday: number };
   workerHealthFile?: string;
   schedulerHealthFile?: string;
 }
@@ -187,19 +213,33 @@ export function readInvoiceEmailConfiguration(
     const gmailClientSecret = readSecret(environment, parsed.GMAIL_CLIENT_SECRET_ENV);
     const gmailRefreshToken = readSecret(environment, parsed.GMAIL_REFRESH_TOKEN_ENV);
     const telegramToken = telegramBotToken.parse(readSecret(environment, parsed.JEFF_TELEGRAM_BOT_TOKEN_ENV));
+    const telegramWebhookSecret = readSecret(environment, parsed.JEFF_TELEGRAM_WEBHOOK_SECRET_ENV);
+    if (telegramWebhookSecret.length < 32 || telegramWebhookSecret.length > 256) {
+      throw new InvoiceEmailConfigurationError();
+    }
     const gbrainSecret = readSecret(environment, parsed.GBRAIN_INVOICE_EMAIL_CLIENT_SECRET_ENV);
     const invoiceAgentSecret = readSecret(environment, parsed.INVOICE_AGENT_CLIENT_SECRET_ENV);
+    const modelAuthToken = readSecret(environment, parsed.JEFF_MODEL_AUTH_TOKEN_ENV);
     const callbackSigningKey = readSecret(environment, parsed.JEFF_CALLBACK_SIGNING_KEY_ENV);
     if (callbackSigningKey.length < 32) throw new InvoiceEmailConfigurationError();
     assertDistinctSecrets([
       gmailClientSecret,
       gmailRefreshToken,
       telegramToken,
+      telegramWebhookSecret,
       gbrainSecret,
       invoiceAgentSecret,
+      modelAuthToken,
       callbackSigningKey,
     ]);
     if (parsed.JEFF_TELEGRAM_EMPLOYEE_CHAT_ID === parsed.JEFF_TELEGRAM_FINANCE_CHAT_ID) {
+      throw new InvoiceEmailConfigurationError();
+    }
+    if (new Set([
+      parsed.GBRAIN_INVOICE_EMAIL_CLIENT_ID,
+      parsed.INVOICE_AGENT_CLIENT_ID,
+      parsed.INVOICE_AGENT_PROCESSOR_CLIENT_ID,
+    ]).size !== 3) {
       throw new InvoiceEmailConfigurationError();
     }
     assertTimeZone(parsed.JEFF_BUSINESS_TIME_ZONE);
@@ -209,6 +249,7 @@ export function readInvoiceEmailConfiguration(
         parsed.GMAIL_PUBSUB_AUDIENCE,
         parsed.GBRAIN_URL,
         parsed.INVOICE_AGENT_URL,
+        parsed.JEFF_MODEL_BASE_URL,
         parsed.JEFF_CALLBACK_PUBLIC_URL,
       ]) assertProductionUrl(url);
     }
@@ -230,9 +271,12 @@ export function readInvoiceEmailConfiguration(
         pubsubAudience: parsed.GMAIL_PUBSUB_AUDIENCE,
         pubsubServiceAccountEmail: parsed.GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL.toLowerCase(),
         timeoutMs,
+        maxMessageBytes: parsed.JEFF_GMAIL_MAX_MESSAGE_BYTES,
+        maxAttachmentBytes: parsed.JEFF_MAX_ATTACHMENT_BYTES,
       },
       telegram: {
         botToken: telegramToken,
+        webhookSecret: telegramWebhookSecret,
         employeeChatId: parsed.JEFF_TELEGRAM_EMPLOYEE_CHAT_ID,
         financeChatId: parsed.JEFF_TELEGRAM_FINANCE_CHAT_ID,
         employeeUserIds: parseTelegramIds(parsed.JEFF_TELEGRAM_EMPLOYEE_USER_IDS),
@@ -249,6 +293,7 @@ export function readInvoiceEmailConfiguration(
       },
       gbrain: {
         baseUrl: parsed.GBRAIN_URL,
+        authorizationServerUrl: parsed.GBRAIN_URL,
         clientId: parsed.GBRAIN_INVOICE_EMAIL_CLIENT_ID,
         clientSecret: gbrainSecret,
         scope: "invoice",
@@ -256,14 +301,22 @@ export function readInvoiceEmailConfiguration(
       },
       invoiceAgent: {
         baseUrl: parsed.INVOICE_AGENT_URL,
+        authorizationServerUrl: parsed.GBRAIN_URL,
         clientId: parsed.INVOICE_AGENT_CLIENT_ID,
         clientSecret: invoiceAgentSecret,
         scope: "invoice",
         timeoutMs,
       },
+      invoiceAgentProcessorClientId: parsed.INVOICE_AGENT_PROCESSOR_CLIENT_ID,
+      model: {
+        baseUrl: parsed.JEFF_MODEL_BASE_URL,
+        modelName: parsed.JEFF_MODEL_NAME,
+        authToken: modelAuthToken,
+      },
       callback: {
         publicUrl: parsed.JEFF_CALLBACK_PUBLIC_URL,
         signingKey: callbackSigningKey,
+        signingKeyReference: parsed.JEFF_CALLBACK_SIGNING_KEY_REFERENCE,
       },
       business: {
         timeZone: parsed.JEFF_BUSINESS_TIME_ZONE,
@@ -281,6 +334,12 @@ export function readInvoiceEmailConfiguration(
         maxAttachmentsPerMessage: parsed.JEFF_MAX_ATTACHMENTS_PER_MESSAGE,
         maxInvoicesPerMessage: parsed.JEFF_MAX_INVOICES_PER_MESSAGE,
         maxConcurrentActivities: parsed.JEFF_MAX_CONCURRENT_ACTIVITIES,
+        statusPollMs: parsed.JEFF_STATUS_POLL_MS,
+        reportingPollMs: parsed.JEFF_REPORTING_POLL_MS,
+      },
+      schedules: {
+        dailyDigestHour: parsed.JEFF_DAILY_DIGEST_HOUR,
+        weeklySummaryWeekday: parsed.JEFF_WEEKLY_SUMMARY_WEEKDAY,
       },
       ...(parsed.JEFF_WORKER_HEALTH_FILE ? { workerHealthFile: parsed.JEFF_WORKER_HEALTH_FILE } : {}),
       ...(parsed.JEFF_SCHEDULER_HEALTH_FILE ? { schedulerHealthFile: parsed.JEFF_SCHEDULER_HEALTH_FILE } : {}),
