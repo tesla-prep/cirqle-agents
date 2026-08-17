@@ -3,6 +3,11 @@ import type {
   CrmReconciliationBatch,
   CrmReconciliationInput,
 } from "../reconciliation.js";
+import type { CrmProposalBatch, ReviewPreference } from "../proposals.js";
+import type {
+  ApprovalReadiness,
+  FinalProposalDecision,
+} from "../readiness.js";
 import type { CrmRunResult } from "../runtime.js";
 
 export const CRM_APPROVED_OUTCOME_WORKFLOW_NAME =
@@ -13,6 +18,7 @@ export const CRM_TELEGRAM_TURN_UPDATE = "processCrmTelegramTurn";
 export const CRM_MCP_CONVERSATION_WORKFLOW_NAME = "crmMcpConversationWorkflow";
 export const CRM_RECONCILIATION_WORKFLOW_NAME = "crmReconciliationWorkflow";
 export const CRM_RECONCILIATION_STATE_QUERY = "crmReconciliationState";
+export const CRM_PROPOSAL_STATE_QUERY = "crmProposalState";
 
 export type CrmConversationTurn = {
   role: "user" | "assistant";
@@ -55,6 +61,8 @@ export interface CrmReconciliationWorkflowInput {
   sourceFingerprints?: Record<string, string>;
   completedScans?: number;
   failedScans?: number;
+  reviewHistory?: ReviewPreference[];
+  finalDecisions?: FinalProposalDecision[];
 }
 
 export interface CrmReconciliationWorkflowState {
@@ -62,6 +70,13 @@ export interface CrmReconciliationWorkflowState {
   completedScans: number;
   failedScans: number;
   lastBatch?: CrmReconciliationBatch;
+  lastProposalBatch?: CrmProposalBatch;
+  readiness: ApprovalReadiness;
+}
+
+export interface CrmProposalBuildInput {
+  reconciliation: CrmReconciliationBatch;
+  reviewHistory: ReviewPreference[];
 }
 
 interface CrmMcpConversationActivityInput
@@ -83,4 +98,5 @@ export interface CrmWorkflowActivities {
   reconcileGBrain(
     input: CrmReconciliationInput,
   ): Promise<CrmReconciliationBatch>;
+  buildProposalBatch(input: CrmProposalBuildInput): Promise<CrmProposalBatch>;
 }

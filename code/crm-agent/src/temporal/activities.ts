@@ -7,6 +7,11 @@ import type {
   CrmRunState,
 } from "../runtime.js";
 import {
+  materializeProposalBatch,
+  proposalBuilderOutputSchema,
+  proposalBuilderPrompt,
+} from "../proposals.js";
+import {
   reconcileGBrain,
   type GBrainRevisionReader,
 } from "../reconciliation.js";
@@ -16,6 +21,10 @@ export function createCrmActivities(input: {
   approvedOutcomeAgent: Agent<CrmRunState>;
   telegramAgent: Agent<CrmRunState>;
   mcpConversationAgent: Agent<CrmRunState>;
+  proposalBuilderAgent: Agent<
+    CrmRunState,
+    typeof proposalBuilderOutputSchema
+  >;
   gbrain: GBrainRevisionReader;
   runtime: CrmAgentRuntime;
 }): CrmWorkflowActivities {
@@ -85,5 +94,23 @@ export function createCrmActivities(input: {
     },
     reconcileGBrain: async reconciliation =>
       await reconcileGBrain(reconciliation, input.gbrain),
+    buildProposalBatch: async ({ reconciliation, reviewHistory }) => {
+      const draftsByDeltaId = Object.fromEntries(
+        await Promise.all(
+          reconciliation.deltas.map(async delta => [
+            delta.deltaId,
+            await input.runtime.runProposalBuilder(
+              input.proposalBuilderAgent,
+              proposalBuilderPrompt(delta, reviewHistory),
+            ),
+          ]),
+        ),
+      );
+      return materializeProposalBatch({
+        reconciliation,
+        draftsByDeltaId,
+        reviewHistory,
+      });
+    },
   };
 }
