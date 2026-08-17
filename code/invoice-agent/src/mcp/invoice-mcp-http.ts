@@ -36,9 +36,11 @@ async function authenticateMcpActor(
     const result = await client.query<{ entity_id: string }>(
       `SELECT access.entity_id
          FROM entity_mcp_access access
+         JOIN entity_mcp_credentials credential
+           ON credential.entity_id = access.entity_id
          JOIN entities entity ON entity.entity_id = access.entity_id
         WHERE access.service = 'invoice'
-          AND access.token_digest = $1
+          AND credential.token_digest = $1
           AND 'invoice' = ANY(access.scopes)
           AND entity.status = 'active'
           AND entity.entity_type = 'person'

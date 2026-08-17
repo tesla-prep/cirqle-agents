@@ -132,9 +132,10 @@ SHA-256. Процесс слушает `POST /mcp` открытым HTTP на lo
 за тем же TLS-терминатором, что и GBrain.
 
 Когда задан `MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL`, ingress также принимает
-отдельные токены активных сотрудников со scope `invoice` из
-`entity_mcp_access`. `entity_id` становится actor ID; удаление grant отзывает
-токен на следующем запросе. Ошибка PostgreSQL закрывает только employee-доступ,
+единый токен активного сотрудника из `entity_mcp_credentials`, если текущий
+grant в `entity_mcp_access` содержит scope `invoice`. `entity_id` становится
+actor ID; удаление grant закрывает Invoice на следующем запросе. Ошибка
+PostgreSQL закрывает только employee-доступ,
 а статические actors из `MCP_INGRESS_ACTOR_TOKENS` сохраняются.
 
 Подключение клиента:
