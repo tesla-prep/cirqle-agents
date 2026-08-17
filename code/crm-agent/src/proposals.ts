@@ -25,7 +25,7 @@ const matchCandidateSchema = z
   })
   .strict();
 
-export const proposalMatchSchema = z
+const proposalMatchSchema = z
   .object({
     status: z.enum(["matched", "ambiguous", "incomplete", "create"]),
     objectType: recordType,
@@ -84,7 +84,7 @@ const createRecordOperationSchema = z
   })
   .strict();
 
-const crmProposalOperationSchema = z.discriminatedUnion("kind", [
+export const crmProposalOperationSchema = z.discriminatedUnion("kind", [
   setPropertyOperationSchema,
   attachActivityOperationSchema,
   upsertTaskOperationSchema,
@@ -108,7 +108,7 @@ export const proposalBuilderOutputSchema = z
   })
   .strict();
 
-type CrmProposalOperation = z.infer<typeof crmProposalOperationSchema>;
+export type CrmProposalOperation = z.infer<typeof crmProposalOperationSchema>;
 export type ProposalBuilderOutput = z.infer<typeof proposalBuilderOutputSchema>;
 type ProposalDraft = z.infer<typeof proposalDraftSchema>;
 type ProposalMatch = z.infer<typeof proposalMatchSchema>;
@@ -160,9 +160,6 @@ export const crmProposalSchema = z
   })
   .strict();
 
-export type ProposalSourceEvidence = z.infer<
-  typeof proposalSourceEvidenceSchema
->;
 export type CrmProposal = z.infer<typeof crmProposalSchema>;
 
 export interface CrmProposalBatch {

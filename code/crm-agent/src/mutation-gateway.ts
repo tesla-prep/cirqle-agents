@@ -8,7 +8,7 @@ import {
 
 const objectTypeSchema = z.enum(["contact", "company", "deal", "ticket"]);
 
-export const approvedProposalAuthorizationSchema = z
+const approvedProposalAuthorizationSchema = z
   .object({
     kind: z.literal("approved_proposal"),
     authorizationId: z.string().trim().min(1).max(500),
@@ -19,7 +19,7 @@ export const approvedProposalAuthorizationSchema = z
   })
   .strict();
 
-export const authorizedDirectRequestEnvelopeSchema = z
+const authorizedDirectRequestEnvelopeSchema = z
   .object({
     kind: z.literal("direct_request"),
     authorizationId: z.string().trim().min(1).max(500),
@@ -49,16 +49,13 @@ export const authorizedDirectRequestEnvelopeSchema = z
     }
   });
 
-export const crmMutationAuthorizationSchema = z.discriminatedUnion("kind", [
+const crmMutationAuthorizationSchema = z.discriminatedUnion("kind", [
   approvedProposalAuthorizationSchema,
   authorizedDirectRequestEnvelopeSchema,
 ]);
 
 export type ApprovedProposalAuthorization = z.infer<
   typeof approvedProposalAuthorizationSchema
->;
-export type AuthorizedDirectRequestEnvelope = z.infer<
-  typeof authorizedDirectRequestEnvelopeSchema
 >;
 export type CrmMutationAuthorization = z.infer<
   typeof crmMutationAuthorizationSchema
