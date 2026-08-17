@@ -19,7 +19,7 @@ const approvedProposalAuthorizationSchema = z
   })
   .strict();
 
-const authorizedDirectRequestEnvelopeSchema = z
+export const authorizedDirectRequestEnvelopeSchema = z
   .object({
     kind: z.literal("direct_request"),
     authorizationId: z.string().trim().min(1).max(500),
@@ -59,6 +59,9 @@ const crmMutationAuthorizationSchema = z.discriminatedUnion("kind", [
 
 export type ApprovedProposalAuthorization = z.infer<
   typeof approvedProposalAuthorizationSchema
+>;
+export type AuthorizedDirectRequestEnvelope = z.infer<
+  typeof authorizedDirectRequestEnvelopeSchema
 >;
 export type CrmMutationAuthorization = z.infer<
   typeof crmMutationAuthorizationSchema
