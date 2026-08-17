@@ -12,7 +12,7 @@ Deploy and verify the Learning Center HubSpot capability before CRM Update Agent
 /etc/systemd/system/cirqle-crm-worker.service
 ```
 
-The environment file must be owned by the runtime user with mode `0600`. It contains the model token, Telegram token, both outbound MCP client secrets, and one secret for each approved upstream agent. Set `CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL` to the Learning Center PostgreSQL URL when employee credentials from Entities are enabled. A database outage fails employee authentication closed but does not disable configured machine tokens. The OAuth token file and its parent directory must be owned by `andrey` with modes `0600` and `0700`. Publish the loopback inbound MCP port through the approved HTTPS reverse proxy; do not expose it directly.
+The environment file must be owned by the runtime user with mode `0600`. It contains the model token, Telegram token, both outbound MCP client secrets, and one secret for each approved upstream agent. Set `CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL` to the Learning Center PostgreSQL URL when employee credentials from Entities are enabled. A database outage fails employee authentication closed but does not disable configured machine tokens; it emits the rate-limited `employee_mcp_registry_lookup_failed` event without tokens or connection details. The OAuth token file and its parent directory must be owned by `andrey` with modes `0600` and `0700`. Publish the loopback inbound MCP port through the approved HTTPS reverse proxy; do not expose it directly.
 
 ## Official HubSpot authorization
 

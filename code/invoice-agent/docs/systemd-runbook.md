@@ -97,8 +97,10 @@ Set `MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL` to the Learning Center PostgreSQL
 URL to accept employee tokens issued in Entities. The registry grants only the
 existing draft workflow and does not add payment execution. Employee lookup is
 performed on every request and fails closed on a database outage; configured
-actors continue to work. Deleting an employee's `invoice` grant revokes it
-without restarting this service.
+actors continue to work. An outage emits the rate-limited
+`employee_mcp_registry_lookup_failed` event without tokens or connection
+details. Deleting an employee's `invoice` grant revokes it without restarting
+this service.
 
 ## Worker unit
 

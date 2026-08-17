@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 
+import { EmployeeMcpAccessRegistry } from "@cirqle/mcp-access-registry";
 import { connectTemporalClient } from "@cirqle/orchestration";
 
 import {
@@ -26,6 +27,13 @@ async function run(): Promise<void> {
     invoiceApi,
     new InvoiceTemporalClient(temporalConnection.client, configuration.temporal),
   );
+  const employeeRegistry = new EmployeeMcpAccessRegistry({
+    databaseUrl: configuration.accessRegistryDatabaseUrl,
+    grant: { service: "invoice", scope: "invoice" },
+    onUnavailable: service => {
+      console.error("employee_mcp_registry_lookup_failed", { service });
+    },
+  });
 
   const httpServer = createServer((request, response) => {
     void (async () => {
@@ -41,6 +49,7 @@ async function run(): Promise<void> {
           response,
           application,
           configuration,
+          employeeRegistry,
         });
       } catch (error) {
         console.error("mcp_request_failed", {
