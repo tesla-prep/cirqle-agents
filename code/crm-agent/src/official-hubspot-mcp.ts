@@ -8,12 +8,7 @@ import {
 import type { CrmAgentConfiguration } from "./config.js";
 import { CRM_PROPOSAL_BUILDER_AGENT_NAME } from "./crm-agent.js";
 import { HubSpotOAuthProvider } from "./hubspot-oauth.js";
-
-const READ_ONLY_TOOL_PREFIX = /^(get|list|search|find|fetch|read|retrieve|lookup|query|describe|count|inspect)[_-]/i;
-
-export function isReadOnlyOfficialHubSpotTool(name: string): boolean {
-  return READ_ONLY_TOOL_PREFIX.test(name);
-}
+import { isReadOnlyOfficialHubSpotTool } from "./hubspot-tool-filter.js";
 
 class OfficialHubSpotMcpError extends Error {
   constructor(readonly code: "connect" | "no_tools") {

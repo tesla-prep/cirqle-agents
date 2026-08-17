@@ -5,7 +5,7 @@ import {
   materializeProposalBatch,
 } from "../dist/proposals.js";
 import { calculateApprovalReadiness } from "../dist/readiness.js";
-import { isReadOnlyOfficialHubSpotTool } from "../dist/official-hubspot-mcp.js";
+import { isReadOnlyOfficialHubSpotTool } from "../dist/hubspot-tool-filter.js";
 
 const reconciliation = {
   batchId: "scan-1",
