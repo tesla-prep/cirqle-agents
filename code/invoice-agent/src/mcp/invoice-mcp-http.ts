@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { Client } from "pg";
 
 import type { InvoiceMcpIngressConfiguration } from "../config.js";
 import type { InvoiceMcpApplication } from "./invoice-mcp-application.js";
@@ -10,10 +11,10 @@ import { createInvoiceMcpServer } from "./invoice-mcp-tools.js";
 
 const MAX_REQUEST_BODY_BYTES = 2 * 1024 * 1024;
 
-function authenticateMcpActor(
+async function authenticateMcpActor(
   request: IncomingMessage,
   configuration: InvoiceMcpIngressConfiguration,
-): string | undefined {
+): Promise<string | undefined> {
   const header = request.headers.authorization;
   if (!header?.startsWith("Bearer ")) {
     return undefined;
@@ -23,7 +24,33 @@ function authenticateMcpActor(
     return undefined;
   }
   const tokenHash = createHash("sha256").update(token).digest("hex");
-  return configuration.actorIdByTokenHash.get(tokenHash);
+  const configuredActor = configuration.actorIdByTokenHash.get(tokenHash);
+  if (configuredActor) return configuredActor;
+  if (!configuration.accessRegistryDatabaseUrl) return undefined;
+
+  const client = new Client({
+    connectionString: configuration.accessRegistryDatabaseUrl,
+  });
+  try {
+    await client.connect();
+    const result = await client.query<{ entity_id: string }>(
+      `SELECT access.entity_id
+         FROM entity_mcp_access access
+         JOIN entities entity ON entity.entity_id = access.entity_id
+        WHERE access.service = 'invoice'
+          AND access.token_digest = $1
+          AND 'invoice' = ANY(access.scopes)
+          AND entity.status = 'active'
+          AND entity.entity_type = 'person'
+          AND entity.attributes_json ->> 'role' = 'employee'`,
+      [tokenHash],
+    );
+    return result.rows[0]?.entity_id;
+  } catch {
+    return undefined;
+  } finally {
+    await client.end().catch(() => undefined);
+  }
 }
 
 async function readJsonRequestBody(
@@ -50,7 +77,7 @@ export async function handleInvoiceMcpRequest(options: {
   application: InvoiceMcpApplication;
   configuration: InvoiceMcpIngressConfiguration;
 }): Promise<void> {
-  const actorId = authenticateMcpActor(options.request, options.configuration);
+  const actorId = await authenticateMcpActor(options.request, options.configuration);
   if (!actorId) {
     options.response
       .writeHead(401, {

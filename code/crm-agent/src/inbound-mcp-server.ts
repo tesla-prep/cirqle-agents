@@ -106,6 +106,7 @@ export function createCrmInboundMcpApp(
   const authorization = new BearerTokenAuthorization(
     configuration.bearerClients,
     configuration.publicMcpUrl,
+    configuration.accessRegistryDatabaseUrl,
   );
 
   app.post(

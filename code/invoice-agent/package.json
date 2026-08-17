@@ -28,11 +28,13 @@
     "@temporalio/workflow": "1.22.0",
     "grammy": "^1.45.1",
     "pdf-lib": "^1.17.1",
+    "pg": "^8.20.0",
     "zod": "^4.4.3"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/node": "^24.10.1",
+    "@types/pg": "^8.20.0",
     "eslint": "^10.8.0",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.66.0"

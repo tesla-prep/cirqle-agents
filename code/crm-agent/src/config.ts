@@ -88,6 +88,7 @@ const environmentSchema = z
     CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
     CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
     CRM_AGENT_BEARER_CLIENTS: z.string().trim().min(1).optional(),
+    CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL: z.string().trim().min(1).optional(),
     CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
     CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
     CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
@@ -150,6 +151,7 @@ export type CrmAgentConfiguration = {
   host: string;
   port: number;
   bearerClients: readonly BearerClient[];
+  accessRegistryDatabaseUrl?: string;
   healthFilePath?: string;
   limits: {
     maxModelTurns: number;
@@ -293,6 +295,9 @@ export function readCrmAgentConfiguration(
         parsed.CRM_AGENT_BEARER_CLIENTS,
         environment,
       ),
+      ...(parsed.CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL
+        ? { accessRegistryDatabaseUrl: parsed.CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL }
+        : {}),
       ...(parsed.CRM_AGENT_WORKER_HEALTH_FILE
         ? { healthFilePath: parsed.CRM_AGENT_WORKER_HEALTH_FILE }
         : {}),
