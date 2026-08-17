@@ -1,0 +1,154 @@
+import { z } from "zod";
+
+import type { CrmProposal } from "./proposals.js";
+
+const correctionSchema = z
+  .object({
+    proposalId: z.string().trim().min(1),
+    proposedValue: z.string().max(10_000).nullable(),
+    targetRecordId: z.string().trim().min(1).max(200).nullable(),
+  })
+  .strict();
+
+export const reviewInterpreterOutputSchema = z
+  .object({
+    intent: z.enum([
+      "approve",
+      "reject",
+      "correct",
+      "comment",
+      "batch_approve",
+      "batch_reject",
+      "clarify",
+      "not_review",
+    ]),
+    proposalIds: z.array(z.string().trim().min(1)).max(100),
+    comment: z.string().max(10_000).nullable(),
+    corrections: z.array(correctionSchema).max(20),
+    clarificationQuestion: z.string().trim().min(1).max(2_000).nullable(),
+  })
+  .strict();
+
+export type ReviewInterpreterOutput = z.infer<
+  typeof reviewInterpreterOutputSchema
+>;
+
+export interface TelegramReviewInput {
+  chatId: number;
+  messageId: number;
+  senderUserId: number;
+  text: string;
+  replyToMessageId?: number;
+}
+
+export interface ProposalMessageMapping {
+  telegramMessageId: number;
+  proposalIds: string[];
+}
+
+export interface ReviewConversationTurn {
+  role: "user" | "assistant";
+  text: string;
+}
+
+export interface ReviewDecisionRecord {
+  decisionId: string;
+  proposalId: string;
+  lineageId: string;
+  proposalVersion: number;
+  reviewerUserId: number;
+  telegramChatId: number;
+  telegramMessageId: number;
+  replyToMessageId?: number;
+  decision: "approved" | "rejected" | "corrected" | "commented";
+  comment?: string;
+  decidedAt: string;
+}
+
+export interface ReviewUpdateResult {
+  handled: boolean;
+  message?: string;
+}
+
+const PROPOSAL_ID_PATTERN = /(?:crm_proposal_[a-f0-9]{64}|crm_lineage_[a-f0-9]{64}_v\d+)/gi;
+
+export function referencedProposalIds(input: {
+  text: string;
+  replyToMessageId?: number;
+  mappings: readonly ProposalMessageMapping[];
+  proposals: readonly CrmProposal[];
+}): string[] {
+  const existing = new Set(input.proposals.map(proposal => proposal.proposalId));
+  const ids = new Set(
+    [...input.text.matchAll(PROPOSAL_ID_PATTERN)]
+      .map(match => match[0].toLowerCase())
+      .filter(id => existing.has(id)),
+  );
+  if (input.replyToMessageId !== undefined) {
+    for (const mapping of input.mappings) {
+      if (mapping.telegramMessageId !== input.replyToMessageId) continue;
+      for (const proposalId of mapping.proposalIds) {
+        if (existing.has(proposalId)) ids.add(proposalId);
+      }
+    }
+  }
+  return [...ids].sort();
+}
+
+export function createCorrectedProposal(
+  proposal: CrmProposal,
+  correction: z.infer<typeof correctionSchema>,
+  createdAt: string,
+): CrmProposal {
+  let operation = proposal.operation;
+  if (correction.proposedValue !== null) {
+    if (operation.kind !== "set_property") {
+      throw new Error("This proposal type does not support a value correction.");
+    }
+    operation = { ...operation, proposedValue: correction.proposedValue };
+  }
+  let match = proposal.match;
+  if (correction.targetRecordId !== null) {
+    match = {
+      ...match,
+      status: "matched",
+      candidates: [
+        {
+          recordId: correction.targetRecordId,
+          matchedBy: "approved_association",
+          matchedValue: "reviewer-selected target",
+        },
+      ],
+      missingInformation: [],
+    };
+  }
+  if (
+    correction.proposedValue === null &&
+    correction.targetRecordId === null
+  ) {
+    throw new Error("A correction must change a value or choose a target.");
+  }
+  const version = proposal.version + 1;
+  return {
+    ...proposal,
+    proposalId: `${proposal.lineageId}_v${version}`,
+    version,
+    createdAt,
+    operation,
+    match,
+    reviewStatus:
+      match.status === "matched" || match.status === "create"
+        ? "pending"
+        : "blocked",
+  };
+}
+
+export function reviewInterpreterPrompt(input: {
+  message: TelegramReviewInput;
+  referencedProposalIds: readonly string[];
+  latestBatchProposalIds: readonly string[];
+  proposals: readonly CrmProposal[];
+  conversation: readonly ReviewConversationTurn[];
+}): string {
+  return JSON.stringify(input);
+}

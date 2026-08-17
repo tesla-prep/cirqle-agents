@@ -9,12 +9,14 @@ import {
   createApprovedOutcomeAgent,
   createMcpConversationAgent,
   createProposalBuilderAgent,
+  createReviewInterpreterAgent,
   createTelegramHubSpotAgent,
 } from "../crm-agent.js";
 import { GBrainMcpConnection } from "../gbrain-mcp.js";
 import { HubSpotMcpConnection } from "../hubspot-mcp.js";
 import { OfficialHubSpotMcpConnection } from "../official-hubspot-mcp.js";
 import { CrmAgentRuntime } from "../runtime.js";
+import { TelegramReviewPublisher } from "../telegram-review.js";
 import { createCrmActivities } from "./activities.js";
 
 export interface CrmWorkerHandle {
@@ -38,6 +40,10 @@ export async function startCrmWorker(
   const hubSpot = new HubSpotMcpConnection(configuration);
   const officialHubSpot = new OfficialHubSpotMcpConnection(configuration);
   const runtime = new CrmAgentRuntime(configuration);
+  const telegramReviewPublisher = new TelegramReviewPublisher(
+    configuration.telegramBotToken,
+    configuration.telegramChatId,
+  );
   let connection: NativeConnection | undefined;
 
   try {
@@ -62,6 +68,10 @@ export async function startCrmWorker(
         officialHubSpot.servers,
         configuration.modelName,
       ),
+      reviewInterpreterAgent: createReviewInterpreterAgent(
+        configuration.modelName,
+      ),
+      telegramReviewPublisher,
       gbrain,
       runtime,
     });

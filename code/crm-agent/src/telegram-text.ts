@@ -5,6 +5,7 @@ export type TelegramText = {
   messageId: number;
   senderUserId?: number;
   text: string;
+  replyToMessageId?: number;
 };
 
 export function normalizeTelegramText(update: Update): TelegramText | undefined {
@@ -15,5 +16,8 @@ export function normalizeTelegramText(update: Update): TelegramText | undefined 
     messageId: message.message_id,
     ...(message.from ? { senderUserId: message.from.id } : {}),
     text: message.text,
+    ...(message.reply_to_message
+      ? { replyToMessageId: message.reply_to_message.message_id }
+      : {}),
   };
 }

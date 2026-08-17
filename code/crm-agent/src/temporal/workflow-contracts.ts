@@ -3,11 +3,24 @@ import type {
   CrmReconciliationBatch,
   CrmReconciliationInput,
 } from "../reconciliation.js";
-import type { CrmProposalBatch, ReviewPreference } from "../proposals.js";
+import type {
+  CrmProposal,
+  CrmProposalBatch,
+  ReviewPreference,
+} from "../proposals.js";
 import type {
   ApprovalReadiness,
   FinalProposalDecision,
 } from "../readiness.js";
+import type {
+  ProposalMessageMapping,
+  ReviewConversationTurn,
+  ReviewDecisionRecord,
+  ReviewInterpreterOutput,
+  ReviewUpdateResult,
+  TelegramReviewInput,
+} from "../review.js";
+import type { PublishedProposalBatch } from "../telegram-review.js";
 import type { CrmRunResult } from "../runtime.js";
 
 export const CRM_APPROVED_OUTCOME_WORKFLOW_NAME =
@@ -18,6 +31,7 @@ export const CRM_TELEGRAM_TURN_UPDATE = "processCrmTelegramTurn";
 export const CRM_MCP_CONVERSATION_WORKFLOW_NAME = "crmMcpConversationWorkflow";
 export const CRM_RECONCILIATION_WORKFLOW_NAME = "crmReconciliationWorkflow";
 export const CRM_RECONCILIATION_STATE_QUERY = "crmReconciliationState";
+export const CRM_REVIEW_MESSAGE_UPDATE = "processCrmReviewMessage";
 
 export type CrmConversationTurn = {
   role: "user" | "assistant";
@@ -56,12 +70,18 @@ export interface CrmMcpConversationWorkflowInput {
 
 export interface CrmReconciliationWorkflowInput {
   intervalMs: number;
+  telegramChatId: number;
   checkpoint?: string;
   sourceFingerprints?: Record<string, string>;
   completedScans?: number;
   failedScans?: number;
   reviewHistory?: ReviewPreference[];
   finalDecisions?: FinalProposalDecision[];
+  proposals?: CrmProposal[];
+  proposalMessageMappings?: ProposalMessageMapping[];
+  reviewDecisions?: ReviewDecisionRecord[];
+  reviewConversation?: ReviewConversationTurn[];
+  lastProposalBatch?: CrmProposalBatch;
 }
 
 export interface CrmReconciliationWorkflowState {
@@ -71,11 +91,21 @@ export interface CrmReconciliationWorkflowState {
   lastBatch?: CrmReconciliationBatch;
   lastProposalBatch?: CrmProposalBatch;
   readiness: ApprovalReadiness;
+  proposalCount: number;
+  reviewDecisionCount: number;
 }
 
 interface CrmProposalBuildInput {
   reconciliation: CrmReconciliationBatch;
   reviewHistory: ReviewPreference[];
+}
+
+export interface CrmReviewInterpretationInput {
+  message: TelegramReviewInput;
+  referencedProposalIds: string[];
+  latestBatchProposalIds: string[];
+  proposals: CrmProposal[];
+  conversation: ReviewConversationTurn[];
 }
 
 interface CrmMcpConversationActivityInput
@@ -98,4 +128,10 @@ export interface CrmWorkflowActivities {
     input: CrmReconciliationInput,
   ): Promise<CrmReconciliationBatch>;
   buildProposalBatch(input: CrmProposalBuildInput): Promise<CrmProposalBatch>;
+  publishProposalBatch(input: CrmProposalBatch): Promise<PublishedProposalBatch>;
+  interpretReviewMessage(
+    input: CrmReviewInterpretationInput,
+  ): Promise<ReviewInterpreterOutput>;
 }
+
+export type { ReviewUpdateResult, TelegramReviewInput };
