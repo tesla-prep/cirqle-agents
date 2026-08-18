@@ -23,6 +23,7 @@ import {
 import {
   TELEGRAM_REVIEW_CALLBACK_DATA,
   telegramReviewActionForCallback,
+  telegramReviewActionForCommand,
 } from "./review.js";
 
 const TECHNICAL_ERROR =
@@ -34,6 +35,12 @@ function isMessageAddressedToBot(context: Context): boolean {
   const message = context.message;
   if (!message || message.chat.type === "private") return true;
   if (message.reply_to_message?.from?.id === context.me.id) return true;
+  if (
+    message.text &&
+    telegramReviewActionForCommand(message.text, context.me.username)
+  ) {
+    return true;
+  }
 
   const username = context.me.username;
   const text = message.text ?? message.caption;
@@ -295,8 +302,14 @@ export function createCrmTelegramBot(
     );
     try {
       await thinkingDraft.start();
+      const reviewAction = application.isTelegramReviewChat(message.chatId)
+        ? telegramReviewActionForCommand(message.text, context.me.username)
+        : undefined;
       const result = await application.handleTelegramText(
-        message,
+        {
+          ...message,
+          ...(reviewAction === undefined ? {} : { reviewAction }),
+        },
         progress => thinkingDraft.update(progress),
       );
       if (result.kind === "review") {

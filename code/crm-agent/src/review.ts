@@ -17,8 +17,6 @@ export const reviewInterpreterOutputSchema = z
       "reject",
       "correct",
       "explain",
-      "batch_approve",
-      "batch_reject",
       "clarify",
       "not_review",
     ]),
@@ -39,7 +37,10 @@ export const TELEGRAM_REVIEW_CALLBACK_DATA = {
   reject: "crm-review:reject",
 } as const;
 
-export type TelegramReviewAction = keyof typeof TELEGRAM_REVIEW_CALLBACK_DATA;
+export type TelegramReviewAction =
+  | keyof typeof TELEGRAM_REVIEW_CALLBACK_DATA
+  | "batch_approve"
+  | "batch_reject";
 
 export function telegramReviewActionForCallback(
   callbackData: string,
@@ -47,6 +48,26 @@ export function telegramReviewActionForCallback(
   if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.approve) return "approve";
   if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.reject) return "reject";
   return undefined;
+}
+
+const TELEGRAM_BATCH_REVIEW_COMMAND =
+  /^\/(approve_all|reject_all)(?:@([a-z0-9_]+))?$/i;
+
+export function telegramReviewActionForCommand(
+  text: string,
+  botUsername: string | undefined,
+): TelegramReviewAction | undefined {
+  const match = TELEGRAM_BATCH_REVIEW_COMMAND.exec(text.trim());
+  const command = match?.[1]?.toLowerCase();
+  const targetUsername = match?.[2]?.toLowerCase();
+  if (!command) return undefined;
+  if (
+    targetUsername !== undefined &&
+    targetUsername !== botUsername?.toLowerCase()
+  ) {
+    return undefined;
+  }
+  return command === "approve_all" ? "batch_approve" : "batch_reject";
 }
 
 export interface TelegramReviewInput {

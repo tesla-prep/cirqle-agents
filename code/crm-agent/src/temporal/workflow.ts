@@ -135,6 +135,7 @@ const reconciliationStateQuery =
   );
 const MAX_SCANS_PER_WORKFLOW_RUN = 100;
 const CRM_REVIEW_FLOW_V2_PATCH = "crm-review-flow-v2";
+const CRM_REVIEW_ROUTING_V3_PATCH = "crm-review-routing-v3";
 
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
@@ -320,6 +321,7 @@ export async function crmReconciliationWorkflow(
     reviewMessageUpdate,
     async message => {
       const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
+      const reviewRoutingV3 = patched(CRM_REVIEW_ROUTING_V3_PATCH);
       const existingDecisions = reviewDecisions.filter(
         decision =>
           decision.telegramChatId === message.chatId &&
@@ -366,11 +368,21 @@ export async function crmReconciliationWorkflow(
           proposalIdsForChat.has(proposal.proposalId),
         ),
       });
-      if (message.action !== undefined && referenced.length === 0) {
+      if (
+        (message.action === "approve" || message.action === "reject") &&
+        referenced.length === 0
+      ) {
         return {
           handled: true,
           message: "This proposal is no longer available for review.",
         };
+      }
+      if (
+        reviewRoutingV3 &&
+        message.action === undefined &&
+        referenced.length === 0
+      ) {
+        return { handled: false };
       }
       const finallyDecided = new Set(
         finalDecisions.map(decision => decision.proposalId),
@@ -749,7 +761,9 @@ export async function crmReconciliationWorkflow(
           message.senderUserId <= 0 ||
           (message.action !== undefined &&
             message.action !== "approve" &&
-            message.action !== "reject") ||
+            message.action !== "reject" &&
+            message.action !== "batch_approve" &&
+            message.action !== "batch_reject") ||
           message.text.trim().length === 0
         ) {
           throw ApplicationFailure.nonRetryable(
