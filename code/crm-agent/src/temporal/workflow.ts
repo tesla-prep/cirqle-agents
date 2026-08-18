@@ -313,23 +313,38 @@ export async function crmReconciliationWorkflow(
         mappings: proposalMessageMappings,
         proposals,
       });
+      if (message.action !== undefined && referenced.length === 0) {
+        return {
+          handled: true,
+          message: "This proposal is no longer available for review.",
+        };
+      }
       const finallyDecided = new Set(
         finalDecisions.map(decision => decision.proposalId),
       );
       const latestBatchProposalIds = lastProposalBatch.proposals
         .filter(proposal => !finallyDecided.has(proposal.proposalId))
         .map(proposal => proposal.proposalId);
-      const interpretation = await interpretReviewMessage({
-        message,
-        referencedProposalIds: referenced,
-        latestBatchProposalIds,
-        proposals: proposals.filter(proposal =>
-          new Set([...referenced, ...latestBatchProposalIds]).has(
-            proposal.proposalId,
-          ),
-        ),
-        conversation: reviewConversation.slice(-20),
-      });
+      const interpretation = message.action === undefined
+        ? await interpretReviewMessage({
+            message,
+            referencedProposalIds: referenced,
+            latestBatchProposalIds,
+            proposals: proposals.filter(proposal =>
+              new Set([...referenced, ...latestBatchProposalIds]).has(
+                proposal.proposalId,
+              ),
+            ),
+            conversation: reviewConversation.slice(-20),
+          })
+        : {
+            intent: message.action,
+            proposalIds: referenced,
+            comment: null,
+            corrections: [],
+            explanation: null,
+            clarificationQuestion: null,
+          };
       if (interpretation.intent === "not_review") return { handled: false };
       if (interpretation.intent === "clarify") {
         const reply =
@@ -658,6 +673,9 @@ export async function crmReconciliationWorkflow(
           message.messageId <= 0 ||
           !Number.isSafeInteger(message.senderUserId) ||
           message.senderUserId <= 0 ||
+          (message.action !== undefined &&
+            message.action !== "approve" &&
+            message.action !== "reject") ||
           message.text.trim().length === 0
         ) {
           throw ApplicationFailure.nonRetryable(

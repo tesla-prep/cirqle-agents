@@ -7,6 +7,7 @@ import type {
 } from "./contracts.js";
 import type { CrmRunProgressSink } from "./runtime.js";
 import type { DirectRequestExecutionResult } from "./direct-request.js";
+import type { TelegramReviewAction } from "./review.js";
 import type { CrmTemporalClient } from "./temporal/workflow-client.js";
 
 export type AgentOutcomeResult =
@@ -93,6 +94,7 @@ export class CrmApplication {
       senderUserId?: number;
       text: string;
       replyToMessageId?: number;
+      reviewAction?: TelegramReviewAction;
     },
     progress?: CrmRunProgressSink,
   ): Promise<TelegramResult> {
@@ -119,11 +121,15 @@ export class CrmApplication {
       ...(input.replyToMessageId === undefined
         ? {}
         : { replyToMessageId: input.replyToMessageId }),
+      ...(input.reviewAction === undefined
+        ? {}
+        : { action: input.reviewAction }),
     });
-    if (review.handled) {
+    if (review.handled || input.reviewAction !== undefined) {
       return {
         kind: "review",
-        message: review.message ?? "The review message was recorded.",
+        message:
+          review.message ?? "This proposal is no longer available for review.",
       };
     }
     const admitted = await this.admission.run(

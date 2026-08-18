@@ -16,6 +16,10 @@ import {
   TelegramThinkingDraft,
 } from "@cirqle/telegram";
 import { normalizeTelegramText } from "./telegram-text.js";
+import {
+  TELEGRAM_REVIEW_CALLBACK_DATA,
+  telegramReviewActionForCallback,
+} from "./review.js";
 
 const TECHNICAL_ERROR =
   "The request could not be processed. Please send it again.";
@@ -98,6 +102,59 @@ export function createCrmTelegramBot(
         : "You do not have access to the CRM Update Agent.",
     );
   });
+  bot.callbackQuery(
+    [
+      TELEGRAM_REVIEW_CALLBACK_DATA.approve,
+      TELEGRAM_REVIEW_CALLBACK_DATA.reject,
+    ],
+    async context => {
+      const action = telegramReviewActionForCallback(
+        context.callbackQuery.data,
+      );
+      const message = context.callbackQuery.message;
+      if (!action || !message) {
+        await context.answerCallbackQuery({
+          text: "This proposal is no longer available.",
+          show_alert: true,
+        });
+        return;
+      }
+      await context.answerCallbackQuery({ text: "Processing…" });
+      try {
+        const result = await application.handleTelegramText({
+          chatId: message.chat.id,
+          messageId: context.update.update_id,
+          senderUserId: context.from.id,
+          text:
+            action === "approve"
+              ? "Approve this proposal."
+              : "Reject this proposal.",
+          replyToMessageId: message.message_id,
+          reviewAction: action,
+        });
+        if (result.kind === "review") {
+          try {
+            await context.editMessageReplyMarkup();
+          } catch (error) {
+            console.error("crm_telegram_review_keyboard_remove_failed", {
+              errorName: error instanceof Error ? error.name : "UnknownError",
+            });
+          }
+        }
+        const renderedResult = renderResult(result);
+        for (const reply of splitTelegramRichHtml(
+          renderTelegramRichHtml(renderedResult.message),
+        )) {
+          await context.replyWithRichMessage({ html: reply });
+        }
+      } catch (error) {
+        console.error("crm_telegram_review_callback_failed", {
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        });
+        await context.reply(TECHNICAL_ERROR);
+      }
+    },
+  );
   bot.on("message:text", async context => {
     const message = normalizeTelegramText(context.update);
     if (!message) {

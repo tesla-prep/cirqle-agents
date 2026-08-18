@@ -71,7 +71,7 @@ async function run(): Promise<void> {
 
   try {
     await bot.start({
-      allowed_updates: ["message"],
+      allowed_updates: ["message", "callback_query"],
       onStart: () =>
         console.info("crm_agent_started", {
           taskQueue: configuration.temporal.crmTaskQueue,
