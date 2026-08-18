@@ -91,6 +91,14 @@ export interface ReviewUpdateResult {
 
 const PROPOSAL_ID_PATTERN = /(?:crm_proposal_[a-f0-9]{64}|crm_lineage_[a-f0-9]{64}_v\d+)/gi;
 const SHORT_PROPOSAL_ID_PATTERN = /\bCRM-([a-f0-9]{12})(?:-v(\d+))?\b/gi;
+const EXPLICIT_BATCH_REVIEW_PATTERNS = [
+  /^\s*(?:@\w+\s+)?(?:(?:please|let['’]?s)\s+)?(?:approve|accept|confirm|reject|decline|cancel)\s+(?:all(?:\s+(?:pending\s+)?proposals?)?|the\s+(?:whole|entire)\s+batch)(?:\s+please)?[.!]?\s*$/iu,
+  /^\s*(?:@\w+\s+)?(?:пожалуйста[,\s]+)?(?:давай(?:те)?\s+)?(?:одобр|прин|прим|подтверд|отклон|отмен|реджект)\p{L}*\s+(?:все|всё|все\s+(?:предложения|пропоузалы)|всю\s+(?:пачку|партию))(?:\s+пожалуйста)?[.!]?\s*$/iu,
+] as const;
+
+export function isExplicitBatchReviewMessage(text: string): boolean {
+  return EXPLICIT_BATCH_REVIEW_PATTERNS.some(pattern => pattern.test(text));
+}
 
 function proposalHash(proposalId: string): string | undefined {
   return /^(?:crm_proposal_|crm_lineage_)([a-f0-9]{64})/i.exec(proposalId)?.[1];

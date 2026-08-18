@@ -15,6 +15,7 @@ import type { CrmRunResult } from "../runtime.js";
 import type { CrmProposal, ReviewPreference } from "../proposals.js";
 import {
   createCorrectedProposal,
+  isExplicitBatchReviewMessage,
   referencedProposalIds,
   type ReviewDecisionRecord,
   type ReviewUpdateResult,
@@ -135,6 +136,7 @@ const reconciliationStateQuery =
   );
 const MAX_SCANS_PER_WORKFLOW_RUN = 100;
 const CRM_REVIEW_FLOW_V2_PATCH = "crm-review-flow-v2";
+const CRM_REVIEW_ROUTING_V3_PATCH = "crm-review-routing-v3";
 
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
@@ -320,6 +322,7 @@ export async function crmReconciliationWorkflow(
     reviewMessageUpdate,
     async message => {
       const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
+      const reviewRoutingV3 = patched(CRM_REVIEW_ROUTING_V3_PATCH);
       const existingDecisions = reviewDecisions.filter(
         decision =>
           decision.telegramChatId === message.chatId &&
@@ -371,6 +374,14 @@ export async function crmReconciliationWorkflow(
           handled: true,
           message: "This proposal is no longer available for review.",
         };
+      }
+      if (
+        reviewRoutingV3 &&
+        message.action === undefined &&
+        referenced.length === 0 &&
+        !isExplicitBatchReviewMessage(message.text)
+      ) {
+        return { handled: false };
       }
       const finallyDecided = new Set(
         finalDecisions.map(decision => decision.proposalId),
