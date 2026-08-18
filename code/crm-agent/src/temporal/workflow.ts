@@ -276,6 +276,33 @@ export async function crmReconciliationWorkflow(
   let lastProposalBatch: CrmReconciliationWorkflowState["lastProposalBatch"] =
     input.lastProposalBatch;
 
+  const telegramMessageIdsForProposals = (
+    proposalIds: readonly string[],
+    chatId: number,
+  ): number[] => {
+    const requested = new Set(proposalIds);
+    const latestMessageByProposal = new Map<string, number>();
+    for (const mapping of proposalMessageMappings) {
+      if ((mapping.telegramChatId ?? input.telegramChatId) !== chatId) continue;
+      for (const proposalId of mapping.proposalIds) {
+        if (requested.has(proposalId)) {
+          latestMessageByProposal.set(
+            proposalId,
+            mapping.telegramMessageId,
+          );
+        }
+      }
+    }
+    return [
+      ...new Set(
+        proposalIds.flatMap(proposalId => {
+          const messageId = latestMessageByProposal.get(proposalId);
+          return messageId === undefined ? [] : [messageId];
+        }),
+      ),
+    ];
+  };
+
   setHandler(reconciliationStateQuery, () => ({
     checkpoint,
     completedScans,
@@ -293,25 +320,51 @@ export async function crmReconciliationWorkflow(
     reviewMessageUpdate,
     async message => {
       const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
-      if (
-        reviewDecisions.some(
-          decision =>
-            decision.telegramChatId === message.chatId &&
-            decision.telegramMessageId === message.messageId,
-        )
-      ) {
-        return { handled: true, message: "This review message was already recorded." };
+      const existingDecisions = reviewDecisions.filter(
+        decision =>
+          decision.telegramChatId === message.chatId &&
+          decision.telegramMessageId === message.messageId,
+      );
+      if (existingDecisions.length > 0) {
+        const finalizedProposalIds = existingDecisions
+          .filter(
+            decision =>
+              decision.decision === "approved" ||
+              decision.decision === "rejected",
+          )
+          .map(decision => decision.proposalId);
+        return {
+          handled: true,
+          message: "This review message was already recorded.",
+          ...(finalizedProposalIds.length === 0
+            ? {}
+            : {
+                finalizedTelegramMessageIds: telegramMessageIdsForProposals(
+                  finalizedProposalIds,
+                  message.chatId,
+                ),
+              }),
+        };
       }
       if (proposals.length === 0 || !lastProposalBatch) {
         return { handled: false };
       }
+      const mappingsForChat = proposalMessageMappings.filter(
+        mapping =>
+          (mapping.telegramChatId ?? input.telegramChatId) === message.chatId,
+      );
+      const proposalIdsForChat = new Set(
+        mappingsForChat.flatMap(mapping => mapping.proposalIds),
+      );
       const referenced = referencedProposalIds({
         text: message.text,
         ...(message.replyToMessageId === undefined
           ? {}
           : { replyToMessageId: message.replyToMessageId }),
-        mappings: proposalMessageMappings,
-        proposals,
+        mappings: mappingsForChat,
+        proposals: proposals.filter(proposal =>
+          proposalIdsForChat.has(proposal.proposalId),
+        ),
       });
       if (message.action !== undefined && referenced.length === 0) {
         return {
@@ -323,7 +376,11 @@ export async function crmReconciliationWorkflow(
         finalDecisions.map(decision => decision.proposalId),
       );
       const latestBatchProposalIds = lastProposalBatch.proposals
-        .filter(proposal => !finallyDecided.has(proposal.proposalId))
+        .filter(
+          proposal =>
+            proposalIdsForChat.has(proposal.proposalId) &&
+            !finallyDecided.has(proposal.proposalId),
+        )
         .map(proposal => proposal.proposalId);
       const interpretation = message.action === undefined
         ? await interpretReviewMessage({
@@ -375,6 +432,10 @@ export async function crmReconciliationWorkflow(
         return {
           handled: true,
           message: "This proposal already has a final decision.",
+          finalizedTelegramMessageIds: telegramMessageIdsForProposals(
+            referenced,
+            message.chatId,
+          ),
         };
       }
       const directProposalIds = explanationIntent && referenced.length > 0
@@ -419,6 +480,7 @@ export async function crmReconciliationWorkflow(
 
       const now = new Date().toISOString();
       const auditRecords: ReviewDecisionRecord[] = [];
+      let finalizedProposalIds: string[] = [];
       const recordDecision = (
         proposal: CrmProposal,
         decision: ReviewDecisionRecord["decision"],
@@ -450,6 +512,7 @@ export async function crmReconciliationWorkflow(
         const eligible = approved || !reviewFlowV2
           ? selected.filter(proposal => proposal.reviewStatus === "pending")
           : selected;
+        finalizedProposalIds = eligible.map(proposal => proposal.proposalId);
         const applicationOutcomes: CrmMutationOutcome[] = [];
         const staleProposalVersions: CrmProposal[] = [];
         for (const proposal of eligible) {
@@ -663,12 +726,23 @@ export async function crmReconciliationWorkflow(
       if (reviewConversation.length > 20) {
         reviewConversation.splice(0, reviewConversation.length - 20);
       }
-      return { handled: true, message: reply };
+      const finalizedTelegramMessageIds = telegramMessageIdsForProposals(
+        finalizedProposalIds,
+        message.chatId,
+      );
+      return {
+        handled: true,
+        message: reply,
+        ...(finalizedTelegramMessageIds.length === 0
+          ? {}
+          : { finalizedTelegramMessageIds }),
+      };
     },
     {
       validator: message => {
         if (
-          message.chatId !== input.telegramChatId ||
+          !Number.isSafeInteger(message.chatId) ||
+          message.chatId === 0 ||
           !Number.isSafeInteger(message.messageId) ||
           message.messageId <= 0 ||
           !Number.isSafeInteger(message.senderUserId) ||

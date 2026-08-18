@@ -9,6 +9,7 @@ import type { CrmRunProgressSink } from "./runtime.js";
 import type { DirectRequestExecutionResult } from "./direct-request.js";
 import type { TelegramReviewAction } from "./review.js";
 import type { CrmTemporalClient } from "./temporal/workflow-client.js";
+import type { TelegramText } from "./telegram-text.js";
 
 export type AgentOutcomeResult =
   | { kind: "terminal"; result: CrmResult }
@@ -23,7 +24,11 @@ export type CrmConversationResult =
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "conversation"; message: string; workedMs: number }
-  | { kind: "review"; message: string }
+  | {
+      kind: "review";
+      message: string;
+      finalizedTelegramMessageIds: number[];
+    }
   | { kind: "direct"; result: DirectRequestExecutionResult }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
@@ -41,14 +46,21 @@ export class CrmApplication {
     );
   }
 
-  isTelegramUserAuthorized(senderUserId: number | undefined): boolean {
+  isTelegramMessageAuthorized(input: Pick<
+    TelegramText,
+    "chatId" | "chatType" | "senderUserId"
+  >): boolean {
+    if (input.senderUserId === undefined) return false;
+    if (input.chatType === "private") {
+      return this.configuration.allowedTelegramUserIds.has(input.senderUserId);
+    }
     return (
-      senderUserId !== undefined &&
-      this.configuration.allowedTelegramUserIds.has(senderUserId)
+      (input.chatType === "group" || input.chatType === "supergroup") &&
+      input.chatId === this.configuration.telegramChatId
     );
   }
 
-  isTelegramChatAuthorized(chatId: number): boolean {
+  isTelegramReviewChat(chatId: number): boolean {
     return chatId === this.configuration.telegramChatId;
   }
 
@@ -90,6 +102,7 @@ export class CrmApplication {
   async handleTelegramText(
     input: {
       chatId: number;
+      chatType: TelegramText["chatType"];
       messageId: number;
       senderUserId?: number;
       text: string;
@@ -101,8 +114,7 @@ export class CrmApplication {
     const senderUserId = input.senderUserId;
     if (
       senderUserId === undefined ||
-      !this.isTelegramChatAuthorized(input.chatId) ||
-      !this.isTelegramUserAuthorized(senderUserId)
+      !this.isTelegramMessageAuthorized(input)
     ) {
       return { kind: "unauthorized" };
     }
@@ -113,24 +125,28 @@ export class CrmApplication {
     ) {
       return { kind: "invalid_text" };
     }
-    const review = await this.temporal.executeTelegramReviewMessage({
-      chatId: input.chatId,
-      messageId: input.messageId,
-      senderUserId,
-      text,
-      ...(input.replyToMessageId === undefined
-        ? {}
-        : { replyToMessageId: input.replyToMessageId }),
-      ...(input.reviewAction === undefined
-        ? {}
-        : { action: input.reviewAction }),
-    });
-    if (review.handled || input.reviewAction !== undefined) {
-      return {
-        kind: "review",
-        message:
-          review.message ?? "This proposal is no longer available for review.",
-      };
+    if (this.isTelegramReviewChat(input.chatId)) {
+      const review = await this.temporal.executeTelegramReviewMessage({
+        chatId: input.chatId,
+        messageId: input.messageId,
+        senderUserId,
+        text,
+        ...(input.replyToMessageId === undefined
+          ? {}
+          : { replyToMessageId: input.replyToMessageId }),
+        ...(input.reviewAction === undefined
+          ? {}
+          : { action: input.reviewAction }),
+      });
+      if (review.handled || input.reviewAction !== undefined) {
+        return {
+          kind: "review",
+          message:
+            review.message ?? "This proposal is no longer available for review.",
+          finalizedTelegramMessageIds:
+            review.finalizedTelegramMessageIds ?? [],
+        };
+      }
     }
     const admitted = await this.admission.run(
       `telegram:${input.chatId}`,
