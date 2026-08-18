@@ -8,20 +8,20 @@ import type { CrmProposal, CrmProposalBatch } from "./proposals.js";
 import type { ProposalMessageMapping } from "./review.js";
 
 const OBJECT_NAMES = {
-  contact: { nominative: "контакт", accusative: "контакт" },
-  company: { nominative: "компания", accusative: "компанию" },
-  deal: { nominative: "сделка", accusative: "сделку" },
-  ticket: { nominative: "тикет", accusative: "тикет" },
+  contact: "contact",
+  company: "company",
+  deal: "deal",
+  ticket: "ticket",
 } as const;
 
 const FIELD_NAMES: Readonly<Record<string, string>> = {
-  firstname: "Имя",
-  lastname: "Фамилия",
+  firstname: "First name",
+  lastname: "Last name",
   email: "Email",
-  phone: "Телефон",
-  company: "Компания",
-  lifecyclestage: "Этап",
-  hs_lead_status: "Статус лида",
+  phone: "Phone",
+  company: "Company",
+  lifecyclestage: "Lifecycle stage",
+  hs_lead_status: "Lead status",
 };
 
 function bounded(value: string, limit: number): string {
@@ -40,7 +40,7 @@ function plain(value: string): string {
 function formatDateTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return plain(value);
-  return new Intl.DateTimeFormat("ru-RU", {
+  return new Intl.DateTimeFormat("en-GB", {
     day: "numeric",
     month: "short",
     hour: "2-digit",
@@ -48,17 +48,11 @@ function formatDateTime(value: string): string {
     hour12: false,
     timeZone: "Europe/Moscow",
   })
-    .format(date)
-    .replace(" г.", "");
+    .format(date);
 }
 
 function proposalCount(value: number): string {
-  const lastTwo = value % 100;
-  const last = value % 10;
-  if (lastTwo >= 11 && lastTwo <= 14) return `${value} предложений`;
-  if (last === 1) return `${value} предложение`;
-  if (last >= 2 && last <= 4) return `${value} предложения`;
-  return `${value} предложений`;
+  return `${value} ${value === 1 ? "proposal" : "proposals"}`;
 }
 
 function shortProposalId(proposalId: string): string {
@@ -84,38 +78,38 @@ function renderProperties(
 }
 
 function renderTitle(proposal: CrmProposal): string {
-  const objectName = OBJECT_NAMES[proposal.match.objectType].accusative;
+  const objectName = OBJECT_NAMES[proposal.match.objectType];
   if (proposal.match.status === "ambiguous") {
-    return `⚠️ **Выбрать ${objectName} в HubSpot**`;
+    return `⚠️ **Choose the HubSpot ${objectName}**`;
   }
   if (proposal.match.status === "incomplete") {
-    return "⚠️ **Нужны данные для CRM**";
+    return "⚠️ **More information needed**";
   }
   if (proposal.operation.kind === "create_record") {
-    return `➕ **Создать ${objectName} в HubSpot**`;
+    return `➕ **Create ${objectName} in HubSpot**`;
   }
   if (proposal.operation.kind === "set_property") {
-    return `✏️ **Изменить ${objectName} в HubSpot**`;
+    return `✏️ **Update ${objectName} in HubSpot**`;
   }
   if (proposal.operation.kind === "attach_activity") {
-    return `📝 **Добавить активность в HubSpot**`;
+    return "📝 **Add activity in HubSpot**";
   }
   return proposal.operation.taskId
-    ? "⏰ **Изменить задачу в HubSpot**"
-    : "⏰ **Создать задачу в HubSpot**";
+    ? "⏰ **Update task in HubSpot**"
+    : "⏰ **Create task in HubSpot**";
 }
 
 function renderMatch(proposal: CrmProposal): string[] {
   if (proposal.match.status === "matched") {
     return [
-      `**Запись:** ${plain(OBJECT_NAMES[proposal.match.objectType].nominative)} ${plain(
+      `**Record:** ${plain(OBJECT_NAMES[proposal.match.objectType])} ${plain(
         proposal.match.candidates[0]?.recordId ?? "—",
       )}`,
     ];
   }
   if (proposal.match.status === "ambiguous") {
     return [
-      `**Варианты:** ${plain(
+      `**Matches:** ${plain(
         proposal.match.candidates
           .map(candidate => candidate.recordId)
           .join(", "),
@@ -124,7 +118,7 @@ function renderMatch(proposal: CrmProposal): string[] {
   }
   if (proposal.match.status === "incomplete") {
     return [
-      `**Не хватает:** ${plain(proposal.match.missingInformation.join(", "))}`,
+      `**Missing:** ${plain(proposal.match.missingInformation.join(", "))}`,
     ];
   }
   return [];
@@ -134,30 +128,30 @@ function renderOperation(proposal: CrmProposal): string[] {
   const operation = proposal.operation;
   if (operation.kind === "set_property") {
     return [
-      `**Поле:** ${plain(propertyName(operation.propertyName))}`,
-      `**Было:** ${plain(bounded(operation.currentValue ?? "—", 500))}`,
-      `**Станет:** ${plain(bounded(operation.proposedValue, 500))}`,
+      `**Field:** ${plain(propertyName(operation.propertyName))}`,
+      `**Current:** ${plain(bounded(operation.currentValue ?? "—", 500))}`,
+      `**Proposed:** ${plain(bounded(operation.proposedValue, 500))}`,
     ];
   }
   if (operation.kind === "attach_activity") {
     return [
-      `**Тип:** ${plain(operation.activityType)}`,
-      `**Текст:** ${plain(bounded(operation.body, 700))}`,
+      `**Type:** ${plain(operation.activityType)}`,
+      `**Text:** ${plain(bounded(operation.body, 700))}`,
       ...(operation.occurredAt
-        ? [`**Когда:** ${formatDateTime(operation.occurredAt)} МСК`]
+        ? [`**When:** ${formatDateTime(operation.occurredAt)} MSK`]
         : []),
     ];
   }
   if (operation.kind === "upsert_task") {
     return [
-      `**Задача:** ${plain(bounded(operation.subject, 500))}`,
-      `**Ответственный:** ${plain(operation.ownerId)}`,
-      `**Канал:** ${plain(operation.channel)}`,
-      `**Срок:** ${formatDateTime(operation.dueAt)} МСК`,
-      `**Статус:** ${plain(operation.status)}`,
+      `**Task:** ${plain(bounded(operation.subject, 500))}`,
+      `**Owner:** ${plain(operation.ownerId)}`,
+      `**Channel:** ${plain(operation.channel)}`,
+      `**Due:** ${formatDateTime(operation.dueAt)} MSK`,
+      `**Status:** ${plain(operation.status)}`,
       ...(operation.taskId
         ? [
-            `**Сейчас:** ${plain(operation.taskId)}`,
+            `**Current task:** ${plain(operation.taskId)}`,
             ...renderProperties(operation.currentValues),
           ]
         : []),
@@ -168,9 +162,9 @@ function renderOperation(proposal: CrmProposal): string[] {
 
 function renderProposalBatchSummary(batch: CrmProposalBatch): string {
   return [
-    "🔎 **CRM-скан**",
-    `Результат: ${proposalCount(batch.proposals.length)}`,
-    `Период: ${formatDateTime(batch.checkpoint)} — ${formatDateTime(batch.cutoff)} МСК`,
+    "🔎 **CRM scan**",
+    `Result: ${proposalCount(batch.proposals.length)}`,
+    `Window: ${formatDateTime(batch.checkpoint)} — ${formatDateTime(batch.cutoff)} MSK`,
   ].join("\n");
 }
 
@@ -181,12 +175,12 @@ function renderProposalReview(proposal: CrmProposal): string {
     ...renderMatch(proposal),
     ...renderOperation(proposal),
     "",
-    `**Основание:** ${plain(bounded(proposal.sourceEvidence.excerpt, 420))}`,
-    `**Источник:** GBrain · ${plain(proposal.sourceEvidence.sourceId)}`,
+    `**Why:** ${plain(bounded(proposal.reason, 320))}`,
+    `**Source:** GBrain · ${plain(proposal.sourceEvidence.sourceId)}`,
   ];
   if (proposal.reviewConflicts.length > 0) {
     lines.push(
-      `⚠️ **Конфликт прошлых решений:** ${plain(
+      `⚠️ **Conflicting review guidance:** ${plain(
         bounded(
           proposal.reviewConflicts
             .flatMap(conflict => conflict.instructions)
@@ -196,13 +190,7 @@ function renderProposalReview(proposal: CrmProposal): string {
       )}`,
     );
   }
-  lines.push(
-    "",
-    `ID: \`${shortProposalId(proposal.proposalId)}\``,
-    proposal.reviewStatus === "pending"
-      ? "Ответьте: **Одобрить**, **Отклонить** или **Исправить: …**"
-      : "Ответьте недостающими данными или исправлением.",
-  );
+  lines.push("", `ID: \`${shortProposalId(proposal.proposalId)}\``);
   return lines.join("\n");
 }
 
