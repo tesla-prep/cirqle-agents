@@ -9,8 +9,9 @@ export type TelegramText = {
   replyToMessageId?: number;
 };
 
-export function normalizeTelegramText(update: Update): TelegramText | undefined {
-  const message = update.message;
+function normalizeTelegramMessage(
+  message: Update["message"] | Update["guest_message"],
+): TelegramText | undefined {
   if (!message || message.text === undefined) return undefined;
   return {
     chatId: message.chat.id,
@@ -22,4 +23,14 @@ export function normalizeTelegramText(update: Update): TelegramText | undefined 
       ? { replyToMessageId: message.reply_to_message.message_id }
       : {}),
   };
+}
+
+export function normalizeTelegramText(update: Update): TelegramText | undefined {
+  return normalizeTelegramMessage(update.message);
+}
+
+export function normalizeTelegramGuestText(
+  update: Update,
+): TelegramText | undefined {
+  return normalizeTelegramMessage(update.guest_message);
 }
