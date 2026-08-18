@@ -71,6 +71,11 @@ export interface ReviewUpdateResult {
 }
 
 const PROPOSAL_ID_PATTERN = /(?:crm_proposal_[a-f0-9]{64}|crm_lineage_[a-f0-9]{64}_v\d+)/gi;
+const SHORT_PROPOSAL_ID_PATTERN = /\bCRM-([a-f0-9]{12})(?:-v(\d+))?\b/gi;
+
+function proposalHash(proposalId: string): string | undefined {
+  return /^(?:crm_proposal_|crm_lineage_)([a-f0-9]{64})/i.exec(proposalId)?.[1];
+}
 
 export function referencedProposalIds(input: {
   text: string;
@@ -84,6 +89,17 @@ export function referencedProposalIds(input: {
       .map(match => match[0].toLowerCase())
       .filter(id => existing.has(id)),
   );
+  for (const match of input.text.matchAll(SHORT_PROPOSAL_ID_PATTERN)) {
+    const prefix = match[1]?.toLowerCase();
+    if (!prefix) continue;
+    const version = match[2] ? Number(match[2]) : undefined;
+    const matches = input.proposals.filter(
+      proposal =>
+        proposalHash(proposal.proposalId)?.startsWith(prefix) &&
+        (version === undefined || proposal.version === version),
+    );
+    if (matches.length === 1 && matches[0]) ids.add(matches[0].proposalId);
+  }
   if (input.replyToMessageId !== undefined) {
     for (const mapping of input.mappings) {
       if (mapping.telegramMessageId !== input.replyToMessageId) continue;

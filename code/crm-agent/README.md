@@ -25,6 +25,8 @@ The server used to run its own `client_credentials` authorization server. It was
 
 A configured token never expires; it is revoked by removing its item and restarting. Serving the agent under a path rather than its own hostname is possible precisely because there are no authorization-server endpoints left to advertise at a host root.
 
+The reconciliation worker uses its own read-only GBrain OAuth client rather than the invoice agent's client. Its source grant is limited to the legacy default source, CRM, shared company material, and the Sales communication group (sales and event chats, parent calls, performance marketing, and the two public sales mailboxes). The production deployment reads this identity from `CRM_AGENT_GBRAIN_MCP_CLIENT_ID` and `CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET`.
+
 ## Scopes
 
 A token carries only the scopes its client is configured for, and each request builds an MCP server holding only the tools those scopes grant. A tool the caller cannot use is never listed, so a calling model does not plan around a capability it does not have. Asking for a scope the client does not hold is `invalid_scope` rather than a silent narrowing.
