@@ -151,6 +151,26 @@ export function referencedProposalIds(input: {
   return [...ids].sort();
 }
 
+export function currentUnresolvedProposalIds(input: {
+  proposals: readonly CrmProposal[];
+  proposalIdsForChat: ReadonlySet<string>;
+  finallyDecidedProposalIds: ReadonlySet<string>;
+}): string[] {
+  const currentByLineage = new Map<string, CrmProposal>();
+  for (const proposal of input.proposals) {
+    const current = currentByLineage.get(proposal.lineageId);
+    if (!current || proposal.version > current.version) {
+      currentByLineage.set(proposal.lineageId, proposal);
+    }
+  }
+  return [...currentByLineage.values()]
+    .filter(proposal =>
+      input.proposalIdsForChat.has(proposal.proposalId) &&
+      !input.finallyDecidedProposalIds.has(proposal.proposalId)
+    )
+    .map(proposal => proposal.proposalId);
+}
+
 export function createCorrectedProposal(
   proposal: CrmProposal,
   correction: z.infer<typeof correctionSchema>,
