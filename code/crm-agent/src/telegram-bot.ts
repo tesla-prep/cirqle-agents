@@ -30,6 +30,26 @@ const TECHNICAL_ERROR =
 const START_MESSAGE =
   "I am the CRM Update Agent. I can talk a request through, help you refine it, and create or update a record or task in HubSpot. Describe what you need.";
 
+function isMessageAddressedToBot(context: Context): boolean {
+  const message = context.message;
+  if (!message || message.chat.type === "private") return true;
+  if (message.reply_to_message?.from?.id === context.me.id) return true;
+
+  const username = context.me.username;
+  const text = message.text ?? message.caption;
+  const entities = message.text === undefined
+    ? message.caption_entities
+    : message.entities;
+  if (!username || !text || !entities) return false;
+
+  const mention = `@${username}`.toLowerCase();
+  return entities.some(entity =>
+    entity.type === "mention"
+    && text.slice(entity.offset, entity.offset + entity.length).toLowerCase()
+      === mention
+  );
+}
+
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
   if (!result.task) return "";
   return result.task.status === "created"
@@ -139,6 +159,7 @@ export function createCrmTelegramBot(
 ): Bot {
   const bot = new Bot(token);
   bot.command("start", async context => {
+    if (!isMessageAddressedToBot(context)) return;
     await context.reply(
       application.isTelegramMessageAuthorized({
         chatId: context.chat.id,
@@ -251,6 +272,7 @@ export function createCrmTelegramBot(
     );
   });
   bot.on("message:text", async context => {
+    if (!isMessageAddressedToBot(context)) return;
     const message = normalizeTelegramText(context.update);
     if (!message) {
       await context.reply("Only text messages are supported.");
@@ -307,6 +329,7 @@ export function createCrmTelegramBot(
     }
   });
   bot.on("message", async context => {
+    if (!isMessageAddressedToBot(context)) return;
     await context.reply("Only text messages are supported.");
   });
   return bot;
