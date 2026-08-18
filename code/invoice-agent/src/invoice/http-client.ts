@@ -155,6 +155,53 @@ export class InvoiceHttpClient {
     }
   }
 
+  protected async rawRequest(
+    path: string,
+    init: RequestInit,
+  ): Promise<Response> {
+    try {
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const token = await this.accessToken(attempt === 1);
+        const response = await fetch(new URL(path, this.baseUrl()), {
+          ...init,
+          headers: {
+            ...Object.fromEntries(new Headers(init.headers).entries()),
+            Authorization: `Bearer ${token}`,
+          },
+          signal: AbortSignal.timeout(this.configuration.timeoutMs),
+        });
+        if (response.status === 401 && attempt === 0) {
+          await response.body?.cancel().catch(() => undefined);
+          continue;
+        }
+        if (response.status === 401 || response.status === 403) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InvoiceHttpError("auth");
+        }
+        if (response.status === 409) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InvoiceHttpError("conflict");
+        }
+        if (response.status === 404) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InvoiceHttpError("not_found");
+        }
+        if ([400, 413, 422].includes(response.status)) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InvoiceHttpError("invalid_input");
+        }
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new InvoiceHttpError("unavailable");
+        }
+        return response;
+      }
+      throw new InvoiceHttpError("auth");
+    } catch (error) {
+      classifyNetworkFailure(error);
+    }
+  }
+
   private baseUrl(): URL {
     return new URL(
       this.configuration.baseUrl.endsWith("/")

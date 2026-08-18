@@ -1,0 +1,34 @@
+[Unit]
+Description=CIRQLE Invoice Email Agent HTTP ingress
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=andrey
+Group=andrey
+WorkingDirectory=/opt/cirqle-agents/current
+EnvironmentFile=/opt/cirqle-agents/shared/invoice-email-agent.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node code/invoice-email-agent/dist/main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

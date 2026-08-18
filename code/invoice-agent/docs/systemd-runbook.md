@@ -93,6 +93,23 @@ the same TLS terminator as GBrain and never be exposed directly. Each entry in
 ability to create payment drafts; rotate an entry by editing the file and
 restarting the unit, which invalidates the old token immediately.
 
+The legacy `/mcp` route continues to use those static tokens during migration.
+The versioned `/v1/jeff/*` routes on the same unit use GBrain-issued OAuth
+client-credentials tokens instead. Configure the MCP environment file with:
+
+```text
+JEFF_API_ENABLED=false
+JEFF_OAUTH_CLIENT_IDS=gbrain_cl_<Jeff caller ID>
+INVOICE_STATUS_REPORTER_OAUTH_CLIENT_IDS=gbrain_cl_<read-only reporter ID>
+JEFF_MAX_ATTACHMENT_BYTES=10485760
+```
+
+The Jeff caller, status reporter, and `GBRAIN_MCP_INGRESS_CLIENT_ID` must be
+different OAuth identities. Keep `JEFF_API_ENABLED=false` until GBrain target
+routes, the callback registration, and the separate Invoice Email Service are
+ready. Enabling or disabling this flag does not rename or remove any legacy MCP
+operation and does not delete submissions, tracked drafts, or callback events.
+
 Set `MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL` to the Learning Center PostgreSQL
 URL to accept employee tokens issued in Entities. The registry grants only the
 existing draft workflow and does not add payment execution. Employee lookup is

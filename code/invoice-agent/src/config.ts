@@ -22,6 +22,10 @@ const serviceUrl = z.url().refine((value) => {
       (url.hostname === "localhost" || url.hostname === "127.0.0.1"))
   );
 });
+const featureFlag = z
+  .enum(["true", "false"])
+  .default("false")
+  .transform((value) => value === "true");
 
 const temporalEnvironmentSchema = z.object({
   TEMPORAL_ADDRESS: temporalAddress,
@@ -129,6 +133,12 @@ const mcpIngressEnvironmentSchema = temporalEnvironmentSchema.extend({
   MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
   GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
   INVOICE_IDLE_TIMEOUT_MS: positiveInteger.default(30 * 24 * 60 * 60 * 1_000),
+  JEFF_API_ENABLED: featureFlag,
+  JEFF_OAUTH_CLIENT_IDS: z.string().trim().default(""),
+  INVOICE_STATUS_REPORTER_OAUTH_CLIENT_IDS: z.string().trim().default(""),
+  JEFF_MAX_ATTACHMENT_BYTES: positiveInteger
+    .max(MAX_INVOICE_MEDIA_BYTES)
+    .default(MAX_INVOICE_MEDIA_BYTES),
 });
 
 const telegramUserIdSchema = z.coerce.number().int().positive();
@@ -193,6 +203,12 @@ export interface InvoiceMcpIngressConfiguration {
   http: { host: string; port: number };
   /** Keyed by SHA-256 of the bearer token so no raw token is held in memory. */
   actorIdByTokenHash: ReadonlyMap<string, string>;
+  jeff: {
+    enabled: boolean;
+    clientIds: ReadonlySet<string>;
+    statusReporterClientIds: ReadonlySet<string>;
+    maxAttachmentBytes: number;
+  };
   accessRegistryDatabaseUrl?: string;
   limits: {
     maxTextCharacters: number;
@@ -266,6 +282,11 @@ function parseMcpActorTokens(value: string): ReadonlyMap<string, string> {
   }
 
   return actorIdByTokenHash;
+}
+
+function parseGbrainClientIds(value: string): ReadonlySet<string> {
+  if (value.length === 0) return new Set();
+  return new Set(value.split(",").map((item) => gbrainClientId.parse(item.trim())));
 }
 
 function temporalConfiguration(parsed: {
@@ -399,6 +420,30 @@ export function readInvoiceMcpIngressConfiguration(
   try {
     const parsed = mcpIngressEnvironmentSchema.parse(environment);
 
+    const jeffClientIds = parseGbrainClientIds(parsed.JEFF_OAUTH_CLIENT_IDS);
+    const statusReporterClientIds = parseGbrainClientIds(
+      parsed.INVOICE_STATUS_REPORTER_OAUTH_CLIENT_IDS,
+    );
+    if (parsed.JEFF_API_ENABLED && jeffClientIds.size === 0) {
+      throw new InvoiceAgentConfigurationError(
+        "JEFF_OAUTH_CLIENT_IDS is required when the Jeff API is enabled.",
+      );
+    }
+    if (parsed.JEFF_API_ENABLED && statusReporterClientIds.size === 0) {
+      throw new InvoiceAgentConfigurationError(
+        "INVOICE_STATUS_REPORTER_OAUTH_CLIENT_IDS is required when the Jeff API is enabled.",
+      );
+    }
+    if (
+      [...jeffClientIds].some(clientId => statusReporterClientIds.has(clientId))
+      || jeffClientIds.has(parsed.GBRAIN_MCP_INGRESS_CLIENT_ID)
+      || statusReporterClientIds.has(parsed.GBRAIN_MCP_INGRESS_CLIENT_ID)
+    ) {
+      throw new InvoiceAgentConfigurationError(
+        "Jeff, status reporter, and Invoice Agent processor OAuth identities must be distinct.",
+      );
+    }
+
     return {
       temporal: temporalConfiguration(parsed),
       invoiceApi: {
@@ -413,6 +458,12 @@ export function readInvoiceMcpIngressConfiguration(
       },
       http: { host: parsed.MCP_INGRESS_HOST, port: parsed.MCP_INGRESS_PORT },
       actorIdByTokenHash: parseMcpActorTokens(parsed.MCP_INGRESS_ACTOR_TOKENS),
+      jeff: {
+        enabled: parsed.JEFF_API_ENABLED,
+        clientIds: jeffClientIds,
+        statusReporterClientIds,
+        maxAttachmentBytes: parsed.JEFF_MAX_ATTACHMENT_BYTES,
+      },
       ...(parsed.MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL
         ? { accessRegistryDatabaseUrl: parsed.MCP_INGRESS_ACCESS_REGISTRY_DATABASE_URL }
         : {}),

@@ -1,0 +1,36 @@
+[Unit]
+Description=CIRQLE Invoice Email Agent Temporal Worker
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=andrey
+Group=andrey
+WorkingDirectory=/opt/cirqle-agents/current
+EnvironmentFile=/opt/cirqle-agents/shared/invoice-email-agent.env
+Environment=NODE_ENV=production
+RuntimeDirectory=cirqle-invoice-email-worker
+RuntimeDirectoryMode=0700
+ExecStart=/usr/bin/node code/invoice-email-agent/dist/worker-main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=90
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

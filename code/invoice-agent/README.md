@@ -110,7 +110,7 @@ Ingress GBrain OAuth client запрашивает scope `invoice`.
 
 ```sh
 export GBRAIN_URL='https://gbrain.example/'
-export GBRAIN_MCP_INGRESS_CLIENT_ID='cirqle-invoice-mcp-ingress'
+export GBRAIN_MCP_INGRESS_CLIENT_ID='gbrain_cl_<64 hex>'
 export GBRAIN_MCP_INGRESS_CLIENT_SECRET='deployment secret'
 
 export MCP_INGRESS_HOST='127.0.0.1'
@@ -144,6 +144,52 @@ PostgreSQL закрывает только employee-доступ,
 claude mcp add --transport http cirqle-invoice https://invoice.example/mcp \
   --header "Authorization: Bearer <token>"
 ```
+
+## Jeff service API
+
+Тот же MCP ingress процесс обслуживает versioned HTTP surface для отдельного
+Invoice Email Agent. Пять прежних MCP операций (`submit_invoice`,
+`get_invoice_status`, `answer_invoice_clarification`,
+`choose_invoice_payment_provider`, `cancel_invoice`) не переименованы и
+продолжают работать.
+
+Добавьте в `invoice-mcp.env`:
+
+```sh
+export JEFF_API_ENABLED=false
+export JEFF_OAUTH_CLIENT_IDS='gbrain_cl_<64 hex>'
+export INVOICE_STATUS_REPORTER_OAUTH_CLIENT_IDS='gbrain_cl_<other 64 hex>'
+export JEFF_MAX_ATTACHMENT_BYTES=10485760
+```
+
+При включённом API оба allowlist обязательны. Jeff caller, status reporter и
+`GBRAIN_MCP_INGRESS_CLIENT_ID` должны быть разными GBrain OAuth identities со
+scope `invoice`. Invoice Agent проверяет bearer token через GBrain
+`/v1/invoice/identity`; raw token и provider credentials не сохраняются.
+
+Доступные операции:
+
+- `GET /v1/jeff/preflight`;
+- `POST /v1/jeff/submissions/{id}:submit`;
+- `POST /v1/jeff/submissions/{id}:answer`;
+- `POST /v1/jeff/submissions/{id}:choose-provider`;
+- `POST /v1/jeff/submissions/{id}:cancel`;
+- `GET /v1/jeff/submissions/{id}:status`;
+- `POST /v1/jeff/submissions/{id}:provider-status` — только отдельный
+  allowlisted read-only status reporter.
+
+Каждая mutation содержит schema version, immutable expected revision и
+idempotency key. Один OAuth caller может вести несколько submissions: внутри
+legacy workflow каждому submission назначается отдельный стабильный actor ID.
+GBrain возвращает уже открытый submission при совпадении duplicate fingerprint,
+поэтому второй draft path не создаётся.
+
+Создание draft публикует `draft_created`, сохраняет tracked draft и оставляет
+submission открытым. Status reporter может записать `drafted`, `payment_sent`
+или `missing` только для уже сохранённых provider/draft identifiers. `missing`
+даёт `operator_required`; `payment_sent` — единственный успешный terminal
+результат. Ordered events сначала записываются в GBrain outbox, затем Jeff
+получает подписанный callback; `:status` остаётся bounded fallback.
 
 У одного actor одновременно открыт максимум один run — то же правило, что и
 один run на чат в Telegram. `get_invoice_status` без `runId` возвращает текущий
