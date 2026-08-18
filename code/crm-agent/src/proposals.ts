@@ -55,10 +55,22 @@ const attachActivityOperationSchema = z
 const upsertTaskOperationSchema = z
   .object({
     kind: z.literal("upsert_task"),
+    taskId: z.string().trim().min(1).max(200).nullable(),
+    currentValues: z.record(
+      z.string().trim().min(1).max(200),
+      z.string().nullable(),
+    ),
     ownerId: z.string().trim().min(1).max(200),
     channel: z.string().trim().min(1).max(200),
     dueAt: z.iso.datetime({ offset: true }),
     subject: boundedText,
+    status: z.enum([
+      "NOT_STARTED",
+      "IN_PROGRESS",
+      "COMPLETED",
+      "WAITING",
+      "DEFERRED",
+    ]),
   })
   .strict();
 
@@ -72,7 +84,7 @@ const createRecordOperationSchema = z
   })
   .strict();
 
-const crmProposalOperationSchema = z.discriminatedUnion("kind", [
+export const crmProposalOperationSchema = z.discriminatedUnion("kind", [
   setPropertyOperationSchema,
   attachActivityOperationSchema,
   upsertTaskOperationSchema,
@@ -96,7 +108,7 @@ export const proposalBuilderOutputSchema = z
   })
   .strict();
 
-type CrmProposalOperation = z.infer<typeof crmProposalOperationSchema>;
+export type CrmProposalOperation = z.infer<typeof crmProposalOperationSchema>;
 export type ProposalBuilderOutput = z.infer<typeof proposalBuilderOutputSchema>;
 type ProposalDraft = z.infer<typeof proposalDraftSchema>;
 type ProposalMatch = z.infer<typeof proposalMatchSchema>;
@@ -110,35 +122,45 @@ export interface ReviewPreference {
   matchingPattern?: string;
 }
 
-interface ProposalSourceEvidence {
-  sourceId: string;
-  slug: string;
-  versionId: string;
-  revisedAt: string;
-  deltaId: string;
-  contentFingerprint: string;
-  excerpt: string;
-}
+const proposalSourceEvidenceSchema = z
+  .object({
+    sourceId: z.string().min(1),
+    slug: z.string().min(1),
+    versionId: z.string().min(1),
+    revisedAt: z.iso.datetime({ offset: true }),
+    deltaId: z.string().min(1),
+    contentFingerprint: z.string().min(1),
+    excerpt: boundedText,
+  })
+  .strict();
 
-export interface CrmProposal {
-  proposalId: string;
-  lineageId: string;
-  version: number;
-  scheduled: true;
-  createdAt: string;
-  match: ProposalMatch;
-  operation: CrmProposalOperation;
-  reason: string;
-  sourceType: string;
-  matchingPattern: string;
-  sourceEvidence: ProposalSourceEvidence;
-  reviewStatus: "pending" | "blocked";
-  appliedReviewDecisionIds: string[];
-  reviewConflicts: Array<{
-    decisionIds: string[];
-    instructions: string[];
-  }>;
-}
+export const crmProposalSchema = z
+  .object({
+    proposalId: z.string().min(1),
+    lineageId: z.string().min(1),
+    version: z.number().int().positive(),
+    scheduled: z.literal(true),
+    createdAt: z.iso.datetime({ offset: true }),
+    match: proposalMatchSchema,
+    operation: crmProposalOperationSchema,
+    reason: boundedText,
+    sourceType: z.string().min(1).max(200),
+    matchingPattern: z.string().min(1).max(200),
+    sourceEvidence: proposalSourceEvidenceSchema,
+    reviewStatus: z.enum(["pending", "blocked"]),
+    appliedReviewDecisionIds: z.array(z.string().min(1)),
+    reviewConflicts: z.array(
+      z
+        .object({
+          decisionIds: z.array(z.string().min(1)),
+          instructions: z.array(z.string().min(1)),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+export type CrmProposal = z.infer<typeof crmProposalSchema>;
 
 export interface CrmProposalBatch {
   proposalBatchId: string;

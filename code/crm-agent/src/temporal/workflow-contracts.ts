@@ -21,6 +21,10 @@ import type {
   TelegramReviewInput,
 } from "../review.js";
 import type { PublishedProposalBatch } from "../telegram-review.js";
+import type {
+  CrmMutationAuthorization,
+  CrmMutationOutcome,
+} from "../mutation-gateway.js";
 import type { CrmRunResult } from "../runtime.js";
 
 export const CRM_APPROVED_OUTCOME_WORKFLOW_NAME =
@@ -82,6 +86,7 @@ export interface CrmReconciliationWorkflowInput {
   reviewDecisions?: ReviewDecisionRecord[];
   reviewConversation?: ReviewConversationTurn[];
   lastProposalBatch?: CrmProposalBatch;
+  mutationOutcomes?: CrmMutationOutcome[];
 }
 
 export interface CrmReconciliationWorkflowState {
@@ -93,6 +98,8 @@ export interface CrmReconciliationWorkflowState {
   readiness: ApprovalReadiness;
   proposalCount: number;
   reviewDecisionCount: number;
+  mutationOutcomeCount: number;
+  recentMutationOutcomes: CrmMutationOutcome[];
 }
 
 interface CrmProposalBuildInput {
@@ -132,6 +139,9 @@ export interface CrmWorkflowActivities {
   interpretReviewMessage(
     input: CrmReviewInterpretationInput,
   ): Promise<ReviewInterpreterOutput>;
+  applyCrmMutation(
+    input: CrmMutationAuthorization,
+  ): Promise<CrmMutationOutcome>;
 }
 
 export type { ReviewUpdateResult, TelegramReviewInput };

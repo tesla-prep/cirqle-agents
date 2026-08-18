@@ -1,25 +1,10 @@
 import { Agent, type MCPServer } from "@openai/agents";
 
-import { MODEL_HUBSPOT_OUTCOME_TOOL_NAME } from "./hubspot-mcp.js";
 import { proposalBuilderOutputSchema } from "./proposals.js";
 import { reviewInterpreterOutputSchema } from "./review.js";
 import type { CrmRunState } from "./runtime.js";
 
-export const CRM_PROPOSAL_BUILDER_AGENT_NAME = "CIRQLE CRM Proposal Builder";
-
-const APPROVED_OUTCOME_INSTRUCTIONS = `
-You are CIRQLE CRM Update Agent. You receive a structured source outcome from
-an approved agent. You have exactly one consequential tool:
-mcp_hubspot__record_hubspot_conversation_outcome.
-
-Call the tool exactly once with the supplied schemaVersion, outcomeId, producer,
-customer identity, properties, and optional followUp. Preserve supplied values
-exactly. Missing or ambiguous information is handled by the tool as
-review_required; never replace that result with prose.
-
-Never claim that a CRM action completed unless the tool completed it. Explain the
-current capability boundary when asked for unsupported work.
-`.trim();
+const CRM_PROPOSAL_BUILDER_AGENT_NAME = "CIRQLE CRM Proposal Builder";
 
 const TELEGRAM_INSTRUCTIONS = `
 You are CIRQLE HubSpot Agent. Help the user reach their intended result in the
@@ -81,7 +66,9 @@ ticket creation, propose create_record; never create it yourself.
 Include only information relevant to sales, support, enrollment, follow-up, or
 the ongoing student/parent relationship. A communication that should be kept
 but changes no field becomes attach_activity. A callback/follow-up becomes one
-upsert_task only when owner, channel, and due time are all known. A field change
+upsert_task only when owner, channel, and due time are all known. When updating
+an existing task, include its exact task ID and current HubSpot property values;
+otherwise use a null task ID and empty currentValues. A field change
 must include the exact current HubSpot value (null only when the property is
 currently empty) and the proposed value. Never include untouched fields.
 
@@ -128,21 +115,6 @@ function agentConfiguration(
       errorFunction: null,
     },
   };
-}
-
-export function createApprovedOutcomeAgent(
-  mcpServers: MCPServer[],
-  modelName: string,
-): Agent<CrmRunState> {
-  return new Agent({
-    ...agentConfiguration(
-      "CIRQLE CRM Update Agent",
-      APPROVED_OUTCOME_INSTRUCTIONS,
-      mcpServers,
-      modelName,
-    ),
-    toolUseBehavior: { stopAtToolNames: [MODEL_HUBSPOT_OUTCOME_TOOL_NAME] },
-  });
 }
 
 export function createMcpConversationAgent(
