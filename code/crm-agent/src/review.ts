@@ -34,12 +34,28 @@ export type ReviewInterpreterOutput = z.infer<
   typeof reviewInterpreterOutputSchema
 >;
 
+export const TELEGRAM_REVIEW_CALLBACK_DATA = {
+  approve: "crm-review:approve",
+  reject: "crm-review:reject",
+} as const;
+
+export type TelegramReviewAction = keyof typeof TELEGRAM_REVIEW_CALLBACK_DATA;
+
+export function telegramReviewActionForCallback(
+  callbackData: string,
+): TelegramReviewAction | undefined {
+  if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.approve) return "approve";
+  if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.reject) return "reject";
+  return undefined;
+}
+
 export interface TelegramReviewInput {
   chatId: number;
   messageId: number;
   senderUserId: number;
   text: string;
   replyToMessageId?: number;
+  action?: TelegramReviewAction;
 }
 
 export interface ProposalMessageMapping {
