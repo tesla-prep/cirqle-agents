@@ -15,6 +15,7 @@ import type { CrmRunResult } from "../runtime.js";
 import type { CrmProposal, ReviewPreference } from "../proposals.js";
 import {
   createCorrectedProposal,
+  currentUnresolvedProposalIds,
   referencedProposalIds,
   type ReviewDecisionRecord,
   type ReviewUpdateResult,
@@ -136,6 +137,7 @@ const reconciliationStateQuery =
 const MAX_SCANS_PER_WORKFLOW_RUN = 100;
 const CRM_REVIEW_FLOW_V2_PATCH = "crm-review-flow-v2";
 const CRM_REVIEW_ROUTING_V3_PATCH = "crm-review-routing-v3";
+const CRM_REVIEW_ALL_BATCHES_V4_PATCH = "crm-review-all-batches-v4";
 
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
@@ -322,6 +324,7 @@ export async function crmReconciliationWorkflow(
     async message => {
       const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
       const reviewRoutingV3 = patched(CRM_REVIEW_ROUTING_V3_PATCH);
+      const reviewAllBatchesV4 = patched(CRM_REVIEW_ALL_BATCHES_V4_PATCH);
       const existingDecisions = reviewDecisions.filter(
         decision =>
           decision.telegramChatId === message.chatId &&
@@ -387,6 +390,11 @@ export async function crmReconciliationWorkflow(
       const finallyDecided = new Set(
         finalDecisions.map(decision => decision.proposalId),
       );
+      const allCurrentUnresolvedProposalIds = currentUnresolvedProposalIds({
+        proposals,
+        proposalIdsForChat,
+        finallyDecidedProposalIds: finallyDecided,
+      });
       const latestBatchProposalIds = lastProposalBatch.proposals
         .filter(
           proposal =>
@@ -456,7 +464,11 @@ export async function crmReconciliationWorkflow(
           ? actionableReferenced
           : latestBatchProposalIds;
       const allowedIds = new Set(
-        batchIntent ? latestBatchProposalIds : directProposalIds,
+        batchIntent
+          ? reviewAllBatchesV4
+            ? allCurrentUnresolvedProposalIds
+            : latestBatchProposalIds
+          : directProposalIds,
       );
       let selectedIds = reviewFlowV2 && batchIntent
         ? [...allowedIds]

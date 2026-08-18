@@ -22,7 +22,9 @@ application ignores ordinary group discussion before starting a workflow and
 only processes replies to its own messages, explicit mentions, proposal inline
 actions, and the exact batch commands `/approve_all` and `/reject_all`. Similar
 natural-language phrases are ordinary conversation and never trigger a batch
-decision. Guest Chat Mode may remain enabled for guest invocations.
+decision. The commands process all current unresolved proposals mapped to the
+review chat across all scan batches; only the latest version in each proposal
+lineage is current. Guest Chat Mode may remain enabled for guest invocations.
 
 `CRM_AGENT_BEARER_CLIENTS` names one token per caller, with the scopes that token carries. Lookup is by SHA-256 digest, so the token itself is never held in memory or compared byte by byte.
 
