@@ -60,6 +60,44 @@ fail() {
   exit 1
 }
 
+terminate_legacy_crm_conversations() {
+  (
+    cd "$RELEASE_DIR"
+    node --env-file="$CRM_ENV_PATH" --input-type=module <<'NODE'
+import { connectTemporalClient } from "@cirqle/orchestration";
+
+const connection = await connectTemporalClient({
+  address: process.env.TEMPORAL_ADDRESS,
+  namespace: process.env.TEMPORAL_NAMESPACE,
+  apiKey: process.env.TEMPORAL_API_KEY,
+  rpcTimeoutMs: 10_000,
+});
+const workflowTypes = [
+  "crmTelegramConversationWorkflow",
+  "crmMcpConversationWorkflow",
+];
+let terminated = 0;
+
+try {
+  for (const workflowType of workflowTypes) {
+    for await (const workflow of connection.client.workflow.list({
+      query: `WorkflowType = "${workflowType}" AND ExecutionStatus = "Running"`,
+    })) {
+      await connection.client.workflow
+        .getHandle(workflow.workflowId, workflow.runId)
+        .terminate("Retiring the legacy CRM direct-request workflow history");
+      terminated += 1;
+    }
+  }
+} finally {
+  await connection.close();
+}
+
+console.log(`[cirqle-agents-deploy] terminated ${terminated} legacy CRM conversational workflow(s)`);
+NODE
+  )
+}
+
 wait_for_service_log() {
   service="$1"
   marker="$2"
@@ -450,6 +488,15 @@ fi
 
 release_ready=1
 echo "[cirqle-agents-deploy] Invoice release $RELEASE_ID is active"
+
+if [ -n "$previous_crm_release" ] \
+  && [ -f "$previous_crm_release/code/crm-agent/dist/direct-request.js" ]; then
+  sudo systemctl stop "$CRM_SERVICE"
+  if ! terminate_legacy_crm_conversations; then
+    sudo systemctl restart "$CRM_SERVICE" || true
+    fail "legacy CRM conversational workflows could not be terminated"
+  fi
+fi
 
 ln -s "$RELEASE_DIR" "$CRM_NEXT_LINK"
 mv -Tf "$CRM_NEXT_LINK" "$CRM_CURRENT_LINK"

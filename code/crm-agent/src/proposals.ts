@@ -12,10 +12,7 @@ import {
   type CrmProposalOperation,
 } from "./proposal-operations.js";
 
-export {
-  crmProposalOperationSchema,
-  type CrmProposalOperation,
-} from "./proposal-operations.js";
+export type { CrmProposalOperation } from "./proposal-operations.js";
 
 const boundedText = z.string().trim().min(1).max(10_000);
 const recordType = z.enum(["contact", "company", "deal", "ticket"]);

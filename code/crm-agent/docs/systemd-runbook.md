@@ -33,6 +33,8 @@ The CRM worker persists every refreshed token response atomically at that path. 
 
 The `Deploy Cirqle Agents` workflow packages CRM Update Agent and Invoice Agent into one release archive. Invoice uses `/opt/cirqle-agents/current`; CRM uses `/opt/cirqle-agents/crm-current`. A failed Invoice startup restores the entire previous release. A failed CRM startup restores only the previous CRM link and environment, preserving the healthy Invoice release and its refreshed model token.
 
+The release that removes the legacy direct-request interpreter is not replay-compatible with conversational workflows started by an older CRM worker. When the previous release contains that interpreter, the deployment script stops CRM ingress and terminates every running `crmTelegramConversationWorkflow` and `crmMcpConversationWorkflow` before switching the CRM release. It never terminates `crmReconciliationWorkflow`; proposal reconciliation remains compatible and continues from its existing checkpoint. Later releases skip this one-time migration automatically.
+
 1. Build and start the Learning Center HubSpot capability with the CRM-agent client disabled from external traffic.
 2. Verify OAuth metadata, token issuance, one-tool MCP discovery, and a non-mutating `review_required` call.
 3. Complete official HubSpot authorization and install the token file before deploying CRM Update Agent.

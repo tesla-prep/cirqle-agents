@@ -7,7 +7,6 @@ import { Worker, type NativeConnection } from "@temporalio/worker";
 import type { CrmAgentConfiguration } from "../config.js";
 import {
   createMcpConversationAgent,
-  createDirectRequestInterpreterAgent,
   createProposalBuilderAgent,
   createReviewInterpreterAgent,
   createTelegramHubSpotAgent,
@@ -66,10 +65,6 @@ export async function startCrmWorker(
         configuration.modelName,
       ),
       reviewInterpreterAgent: createReviewInterpreterAgent(
-        configuration.modelName,
-      ),
-      directRequestInterpreterAgent: createDirectRequestInterpreterAgent(
-        officialHubSpot.servers,
         configuration.modelName,
       ),
       telegramReviewPublisher,

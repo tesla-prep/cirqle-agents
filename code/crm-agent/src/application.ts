@@ -6,7 +6,6 @@ import type {
   CrmResult,
 } from "./contracts.js";
 import type { CrmRunProgressSink } from "./runtime.js";
-import type { DirectRequestExecutionResult } from "./direct-request.js";
 import type { TelegramReviewAction } from "./review.js";
 import type { CrmTemporalClient } from "./temporal/workflow-client.js";
 import type { TelegramText } from "./telegram-text.js";
@@ -18,7 +17,6 @@ export type AgentOutcomeResult =
 export type CrmConversationResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "conversation"; message: string; workedMs: number }
-  | { kind: "direct"; result: DirectRequestExecutionResult }
   | { kind: "busy" };
 
 export type TelegramResult =
@@ -29,7 +27,6 @@ export type TelegramResult =
       message: string;
       finalizedTelegramMessageIds: number[];
     }
-  | { kind: "direct"; result: DirectRequestExecutionResult }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
   | { kind: "busy" };
