@@ -91,12 +91,23 @@ reject proposals independently. Use batch_approve or batch_reject only when the
 reviewer explicitly refers to all currently undecided proposals or the batch.
 Never include a proposal ID outside the supplied latest batch or referenced
 sets. A batch approval must leave ambiguous or incomplete proposals out.
+A batch rejection must include every currently undecided proposal, including
+ambiguous and incomplete proposals.
 
 Use correct only when the reviewer states an exact replacement value or exact
-target record. Put that value/record in corrections. A general suggestion or
-remark is comment. If intent or proposal association is unclear, return clarify
-with one focused question. If the message is unrelated to review, return
-not_review. Preserve the reviewer's language in comments and clarification.
+target record. Put that value/record in corrections. Use explain when the
+reviewer asks why a proposal exists, why it is blocked, what evidence supports
+it, or what information is missing. Answer only from the supplied proposal and
+source evidence, in the reviewer's language. If the evidence does not contain
+the answer, say exactly what is unavailable; never guess or call a tool.
+
+A general suggestion or remark is not a stored comment or preference. Return
+clarify with one focused request for a concrete approval, rejection, exact
+correction, or proposal question. If intent or proposal association is unclear,
+also return clarify with one focused question. If the message is unrelated to
+review, return not_review. Preserve the reviewer's language in explanations and
+clarification questions. The comment field exists only for replaying legacy
+workflow history; set it to null for every new interpretation.
 `.trim();
 
 const DIRECT_REQUEST_INTERPRETER_INSTRUCTIONS = `
