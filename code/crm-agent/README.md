@@ -6,7 +6,7 @@ CRM Update Agent accepts completed sales or support outcomes from approved agent
 
 - Agent-to-agent: stateless streamable HTTP MCP tool `record_conversation_outcome` under scope `crm.update`. Every approved source has a separate client identity and its own token.
 - Caller-to-agent: MCP tool `ask_crm` under scope `crm.converse`, reaching the same official HubSpot capability the Telegram surface uses. Reachable with the same configured token mechanism. One call is one durable turn: there is no server-side session, the caller supplies prior turns in `conversation`, and repeating a `requestId` replays the first answer instead of acting twice.
-- Telegram: text-only messages from any human in `CRM_AGENT_TELEGRAM_CHAT_ID`, plus private messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The configured group is the only proposal review chat. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained in a Temporal workflow per chat for the configured TTL.
+- Telegram: text-only replies to the bot and explicit bot mentions from any human in `CRM_AGENT_TELEGRAM_CHAT_ID`, plus private messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The configured group is the only proposal review chat. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained in a Temporal workflow per chat for the configured TTL.
 - Approved-agent HubSpot path: outbound Learning Center MCP uses a dedicated client identity, scope `hubspot.crm.update`, and an exact one-tool allowlist. Startup fails closed when the remote contract drifts.
 - Telegram HubSpot path: outbound `https://mcp.hubspot.com` uses user-delegated OAuth 2.1 with PKCE. Every tool dynamically returned for the authenticated HubSpot user is available; the application applies no tool-name allowlist.
 
@@ -16,11 +16,11 @@ Telegram group membership is the review-chat authorization boundary: every
 human whose message or callback originates in `CRM_AGENT_TELEGRAM_CHAT_ID` can
 review proposals or make conversational HubSpot requests. In private chats,
 the sender must remain in `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. Other groups,
-channels, and private users are denied. Keep Telegram Group Privacy Mode on so
-ordinary group discussion is not delivered to the bot; replies, commands, and
-inline actions remain available. Enable Guest Chat Mode in BotFather so an
-`@crm_update_cirqle_bot` mention reaches the same authorized group workflow as
-a `guest_message`; mentions from every other chat are still denied.
+channels, and private users are denied. Telegram Group Privacy Mode must be off
+so explicit `@crm_update_cirqle_bot` mentions are delivered reliably. The
+application ignores ordinary group discussion before starting a workflow and
+only processes replies to its own messages, explicit mentions, and proposal
+inline actions. Guest Chat Mode may remain enabled for guest invocations.
 
 `CRM_AGENT_BEARER_CLIENTS` names one token per caller, with the scopes that token carries. Lookup is by SHA-256 digest, so the token itself is never held in memory or compared byte by byte.
 
