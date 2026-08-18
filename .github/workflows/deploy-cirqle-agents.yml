@@ -52,6 +52,7 @@ jobs:
       CRM_AGENT_HUBSPOT_REMOTE_CLIENT_ID: ${{ vars.CRM_AGENT_HUBSPOT_REMOTE_CLIENT_ID }}
       CRM_AGENT_HUBSPOT_REMOTE_REDIRECT_URL: http://localhost:8765/oauth/callback
       CRM_AGENT_PUBLIC_MCP_URL: ${{ vars.CRM_AGENT_PUBLIC_MCP_URL }}
+      CRM_AGENT_TELEGRAM_CHAT_ID: ${{ vars.CRM_AGENT_TELEGRAM_CHAT_ID }}
 
     steps:
       - name: Checkout
@@ -198,7 +199,11 @@ jobs:
           test -n "$CRM_AGENT_PUBLIC_MCP_URL"
           test -n "$CRM_AGENT_PERSON_TOKEN"
           test -n "$CRM_AGENT_TELEGRAM_BOT_TOKEN"
+          test -n "$CRM_AGENT_TELEGRAM_CHAT_ID"
           test -n "$CRM_AGENT_SALES_TOKEN"
+          test -n "$GBRAIN_MCP_URL"
+          test -n "$GBRAIN_MCP_CLIENT_ID"
+          test -n "$GBRAIN_MCP_CLIENT_SECRET"
           test -n "$GBRAIN_MCP_INGRESS_CLIENT_ID"
           test -n "$GBRAIN_MCP_INGRESS_CLIENT_SECRET"
           test -n "$MCP_INGRESS_ACTOR_TOKENS"
@@ -245,6 +250,11 @@ jobs:
             printf 'CRM_AGENT_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
             printf 'CRM_AGENT_MODEL_AUTH_TOKEN_ENV=CRM_AGENT_MODEL_AUTH_TOKEN\n'
             printf 'CRM_AGENT_MODEL_AUTH_TOKEN=%s\n' "$GBRAIN_MODEL_AUTH_TOKEN"
+            printf 'CRM_AGENT_GBRAIN_MCP_URL=%s\n' "$GBRAIN_MCP_URL"
+            printf 'CRM_AGENT_GBRAIN_MCP_CLIENT_ID=%s\n' "$GBRAIN_MCP_CLIENT_ID"
+            printf 'CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET_ENV=CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET\n'
+            printf 'CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET=%s\n' "$GBRAIN_MCP_CLIENT_SECRET"
+            printf 'CRM_AGENT_RECONCILIATION_INTERVAL_MS=300000\n'
             printf 'CRM_AGENT_HUBSPOT_MCP_URL=%s\n' "$CRM_AGENT_HUBSPOT_MCP_URL"
             printf 'CRM_AGENT_HUBSPOT_MCP_CLIENT_ID=%s\n' "$CRM_AGENT_HUBSPOT_MCP_CLIENT_ID"
             printf 'CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET_ENV=CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET\n'
@@ -258,6 +268,7 @@ jobs:
             printf 'CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV=CRM_AGENT_TELEGRAM_BOT_TOKEN\n'
             printf 'CRM_AGENT_TELEGRAM_BOT_TOKEN=%s\n' "$CRM_AGENT_TELEGRAM_BOT_TOKEN"
             printf 'CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
+            printf 'CRM_AGENT_TELEGRAM_CHAT_ID=%s\n' "$CRM_AGENT_TELEGRAM_CHAT_ID"
             printf 'CRM_AGENT_PUBLIC_MCP_URL=%s\n' "$CRM_AGENT_PUBLIC_MCP_URL"
             printf 'CRM_AGENT_HOST=127.0.0.1\n'
             printf 'CRM_AGENT_PORT=8789\n'
