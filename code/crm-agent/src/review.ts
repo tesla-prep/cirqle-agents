@@ -17,8 +17,6 @@ export const reviewInterpreterOutputSchema = z
       "reject",
       "correct",
       "explain",
-      "batch_approve",
-      "batch_reject",
       "clarify",
       "not_review",
     ]),
@@ -39,7 +37,10 @@ export const TELEGRAM_REVIEW_CALLBACK_DATA = {
   reject: "crm-review:reject",
 } as const;
 
-export type TelegramReviewAction = keyof typeof TELEGRAM_REVIEW_CALLBACK_DATA;
+export type TelegramReviewAction =
+  | keyof typeof TELEGRAM_REVIEW_CALLBACK_DATA
+  | "batch_approve"
+  | "batch_reject";
 
 export function telegramReviewActionForCallback(
   callbackData: string,
@@ -47,6 +48,26 @@ export function telegramReviewActionForCallback(
   if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.approve) return "approve";
   if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.reject) return "reject";
   return undefined;
+}
+
+const TELEGRAM_BATCH_REVIEW_COMMAND =
+  /^\/(approve_all|reject_all)(?:@([a-z0-9_]+))?$/i;
+
+export function telegramReviewActionForCommand(
+  text: string,
+  botUsername: string | undefined,
+): TelegramReviewAction | undefined {
+  const match = TELEGRAM_BATCH_REVIEW_COMMAND.exec(text.trim());
+  const command = match?.[1]?.toLowerCase();
+  const targetUsername = match?.[2]?.toLowerCase();
+  if (!command) return undefined;
+  if (
+    targetUsername !== undefined &&
+    targetUsername !== botUsername?.toLowerCase()
+  ) {
+    return undefined;
+  }
+  return command === "approve_all" ? "batch_approve" : "batch_reject";
 }
 
 export interface TelegramReviewInput {
@@ -91,14 +112,6 @@ export interface ReviewUpdateResult {
 
 const PROPOSAL_ID_PATTERN = /(?:crm_proposal_[a-f0-9]{64}|crm_lineage_[a-f0-9]{64}_v\d+)/gi;
 const SHORT_PROPOSAL_ID_PATTERN = /\bCRM-([a-f0-9]{12})(?:-v(\d+))?\b/gi;
-const EXPLICIT_BATCH_REVIEW_PATTERNS = [
-  /^\s*(?:@\w+\s+)?(?:(?:please|let['’]?s)\s+)?(?:approve|accept|confirm|reject|decline|cancel)\s+(?:all(?:\s+(?:pending\s+)?proposals?)?|the\s+(?:whole|entire)\s+batch)(?:\s+please)?[.!]?\s*$/iu,
-  /^\s*(?:@\w+\s+)?(?:пожалуйста[,\s]+)?(?:давай(?:те)?\s+)?(?:одобр|прин|прим|подтверд|отклон|отмен|реджект)\p{L}*\s+(?:все|всё|все\s+(?:предложения|пропоузалы)|всю\s+(?:пачку|партию))(?:\s+пожалуйста)?[.!]?\s*$/iu,
-] as const;
-
-export function isExplicitBatchReviewMessage(text: string): boolean {
-  return EXPLICIT_BATCH_REVIEW_PATTERNS.some(pattern => pattern.test(text));
-}
 
 function proposalHash(proposalId: string): string | undefined {
   return /^(?:crm_proposal_|crm_lineage_)([a-f0-9]{64})/i.exec(proposalId)?.[1];

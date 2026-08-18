@@ -19,8 +19,10 @@ the sender must remain in `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. Other groups,
 channels, and private users are denied. Telegram Group Privacy Mode must be off
 so explicit `@crm_update_cirqle_bot` mentions are delivered reliably. The
 application ignores ordinary group discussion before starting a workflow and
-only processes replies to its own messages, explicit mentions, and proposal
-inline actions. Guest Chat Mode may remain enabled for guest invocations.
+only processes replies to its own messages, explicit mentions, proposal inline
+actions, and the exact batch commands `/approve_all` and `/reject_all`. Similar
+natural-language phrases are ordinary conversation and never trigger a batch
+decision. Guest Chat Mode may remain enabled for guest invocations.
 
 `CRM_AGENT_BEARER_CLIENTS` names one token per caller, with the scopes that token carries. Lookup is by SHA-256 digest, so the token itself is never held in memory or compared byte by byte.
 

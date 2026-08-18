@@ -92,12 +92,9 @@ proposals. Return only the structured intent. You have no tools and cannot
 change HubSpot.
 
 Use reply metadata and explicit proposal IDs supplied in the input. Approve or
-reject proposals independently. Use batch_approve or batch_reject only when the
-reviewer explicitly refers to all currently undecided proposals or the batch.
-Never include a proposal ID outside the supplied latest batch or referenced
-sets. A batch approval must leave ambiguous or incomplete proposals out.
-A batch rejection must include every currently undecided proposal, including
-ambiguous and incomplete proposals.
+reject referenced proposals independently. Batch decisions are handled before
+this interpreter by exact slash commands; never infer a batch decision from
+plain text. Never include a proposal ID outside the supplied referenced set.
 
 Use correct only when the reviewer states an exact replacement value or exact
 target record. Put that value/record in corrections. Use explain when the

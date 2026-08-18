@@ -15,7 +15,6 @@ import type { CrmRunResult } from "../runtime.js";
 import type { CrmProposal, ReviewPreference } from "../proposals.js";
 import {
   createCorrectedProposal,
-  isExplicitBatchReviewMessage,
   referencedProposalIds,
   type ReviewDecisionRecord,
   type ReviewUpdateResult,
@@ -369,7 +368,10 @@ export async function crmReconciliationWorkflow(
           proposalIdsForChat.has(proposal.proposalId),
         ),
       });
-      if (message.action !== undefined && referenced.length === 0) {
+      if (
+        (message.action === "approve" || message.action === "reject") &&
+        referenced.length === 0
+      ) {
         return {
           handled: true,
           message: "This proposal is no longer available for review.",
@@ -378,8 +380,7 @@ export async function crmReconciliationWorkflow(
       if (
         reviewRoutingV3 &&
         message.action === undefined &&
-        referenced.length === 0 &&
-        !isExplicitBatchReviewMessage(message.text)
+        referenced.length === 0
       ) {
         return { handled: false };
       }
@@ -760,7 +761,9 @@ export async function crmReconciliationWorkflow(
           message.senderUserId <= 0 ||
           (message.action !== undefined &&
             message.action !== "approve" &&
-            message.action !== "reject") ||
+            message.action !== "reject" &&
+            message.action !== "batch_approve" &&
+            message.action !== "batch_reject") ||
           message.text.trim().length === 0
         ) {
           throw ApplicationFailure.nonRetryable(
