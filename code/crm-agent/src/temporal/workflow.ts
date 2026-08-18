@@ -5,6 +5,7 @@ import {
   continueAsNew,
   defineQuery,
   defineUpdate,
+  patched,
   proxyActivities,
   setHandler,
   sleep,
@@ -133,6 +134,7 @@ const reconciliationStateQuery =
     CRM_RECONCILIATION_STATE_QUERY,
   );
 const MAX_SCANS_PER_WORKFLOW_RUN = 100;
+const CRM_REVIEW_FLOW_V2_PATCH = "crm-review-flow-v2";
 
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
@@ -290,6 +292,7 @@ export async function crmReconciliationWorkflow(
   setHandler(
     reviewMessageUpdate,
     async message => {
+      const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
       if (
         reviewDecisions.some(
           decision =>
@@ -342,16 +345,34 @@ export async function crmReconciliationWorkflow(
       const batchIntent =
         interpretation.intent === "batch_approve" ||
         interpretation.intent === "batch_reject";
+      const explanationIntent =
+        reviewFlowV2 && interpretation.intent === "explain";
+      const actionableReferenced = reviewFlowV2
+        ? referenced.filter(proposalId => !finallyDecided.has(proposalId))
+        : referenced;
+      if (
+        reviewFlowV2 &&
+        !batchIntent &&
+        !explanationIntent &&
+        referenced.length > 0 &&
+        actionableReferenced.length === 0
+      ) {
+        return {
+          handled: true,
+          message: "This proposal already has a final decision.",
+        };
+      }
+      const directProposalIds = explanationIntent && referenced.length > 0
+        ? referenced
+        : actionableReferenced.length > 0
+          ? actionableReferenced
+          : latestBatchProposalIds;
       const allowedIds = new Set(
-        batchIntent
-          ? latestBatchProposalIds
-          : referenced.length > 0
-            ? referenced
-            : latestBatchProposalIds,
+        batchIntent ? latestBatchProposalIds : directProposalIds,
       );
-      let selectedIds = interpretation.proposalIds.filter(id =>
-        allowedIds.has(id),
-      );
+      let selectedIds = reviewFlowV2 && batchIntent
+        ? [...allowedIds]
+        : interpretation.proposalIds.filter(id => allowedIds.has(id));
       if (batchIntent && selectedIds.length === 0) {
         selectedIds = [...allowedIds];
       }
@@ -411,16 +432,16 @@ export async function crmReconciliationWorkflow(
         interpretation.intent === "batch_reject"
       ) {
         const approved = interpretation.intent.includes("approve");
-        const eligible = selected.filter(
-          proposal => proposal.reviewStatus === "pending",
-        );
+        const eligible = approved || !reviewFlowV2
+          ? selected.filter(proposal => proposal.reviewStatus === "pending")
+          : selected;
         const applicationOutcomes: CrmMutationOutcome[] = [];
         const staleProposalVersions: CrmProposal[] = [];
         for (const proposal of eligible) {
           const record = recordDecision(
             proposal,
             approved ? "approved" : "rejected",
-            interpretation.comment ?? undefined,
+            reviewFlowV2 ? undefined : interpretation.comment ?? undefined,
           );
           auditRecords.push(record);
           finalDecisions.push({
@@ -432,12 +453,14 @@ export async function crmReconciliationWorkflow(
             decision: approved ? "approved" : "rejected",
             decidedAt: now,
           });
-          const preference = preferenceFor(
-            proposal,
-            record,
-            interpretation.comment ?? undefined,
-          );
-          if (preference) reviewHistory.push(preference);
+          if (!reviewFlowV2) {
+            const preference = preferenceFor(
+              proposal,
+              record,
+              interpretation.comment ?? undefined,
+            );
+            if (preference) reviewHistory.push(preference);
+          }
           if (approved) {
             const authorization: ApprovedProposalAuthorization = {
               kind: "approved_proposal",
@@ -488,10 +511,12 @@ export async function crmReconciliationWorkflow(
           const staleLineages = new Set(
             staleProposalVersions.map(proposal => proposal.lineageId),
           );
-          for (let index = finalDecisions.length - 1; index >= 0; index -= 1) {
-            const decision = finalDecisions[index];
-            if (decision && staleLineages.has(decision.lineageId)) {
-              finalDecisions.splice(index, 1);
+          if (!reviewFlowV2) {
+            for (let index = finalDecisions.length - 1; index >= 0; index -= 1) {
+              const decision = finalDecisions[index];
+              if (decision && staleLineages.has(decision.lineageId)) {
+                finalDecisions.splice(index, 1);
+              }
             }
           }
           const staleBatch = {
@@ -507,7 +532,7 @@ export async function crmReconciliationWorkflow(
           proposalMessageMappings.push(...publication.mappings);
           lastProposalBatch = staleBatch;
         }
-        const blockedCount = selected.length - eligible.length;
+        const blockedCount = approved ? selected.length - eligible.length : 0;
         const applied = applicationOutcomes.filter(
           outcome => outcome.status === "applied",
         ).length;
@@ -555,10 +580,12 @@ export async function crmReconciliationWorkflow(
         const correctedLineages = new Set(
           corrected.map(proposal => proposal.lineageId),
         );
-        for (let index = finalDecisions.length - 1; index >= 0; index -= 1) {
-          const decision = finalDecisions[index];
-          if (decision && correctedLineages.has(decision.lineageId)) {
-            finalDecisions.splice(index, 1);
+        if (!reviewFlowV2) {
+          for (let index = finalDecisions.length - 1; index >= 0; index -= 1) {
+            const decision = finalDecisions[index];
+            if (decision && correctedLineages.has(decision.lineageId)) {
+              finalDecisions.splice(index, 1);
+            }
           }
         }
         const correctionBatch = {
@@ -577,16 +604,25 @@ export async function crmReconciliationWorkflow(
           const record = recordDecision(
             proposal,
             "corrected",
-            interpretation.comment ?? undefined,
+            reviewFlowV2 ? undefined : interpretation.comment ?? undefined,
           );
           auditRecords.push(record);
-          const instruction = correction.proposedValue !== null
-            ? `Use corrected value: ${correction.proposedValue}`
-            : `Use reviewer-selected target: ${correction.targetRecordId}`;
-          const preference = preferenceFor(proposal, record, instruction);
-          if (preference) reviewHistory.push(preference);
+          if (!reviewFlowV2) {
+            const instruction = correction.proposedValue !== null
+              ? `Use corrected value: ${correction.proposedValue}`
+              : `Use reviewer-selected target: ${correction.targetRecordId}`;
+            const preference = preferenceFor(proposal, record, instruction);
+            if (preference) reviewHistory.push(preference);
+          }
         }
         reply = `Created ${corrected.length} corrected proposal version(s) for review.`;
+      } else if (reviewFlowV2 && interpretation.intent === "explain") {
+        reply =
+          interpretation.explanation ??
+          "The available proposal evidence does not answer that question.";
+      } else if (reviewFlowV2) {
+        reply =
+          "Please approve, reject, provide an exact correction, or ask a question about the proposal.";
       } else {
         for (const proposal of selected) {
           const record = recordDecision(
@@ -636,6 +672,7 @@ export async function crmReconciliationWorkflow(
   for (let scansInRun = 0; ; scansInRun += 1) {
     const cutoff = new Date().toISOString();
     try {
+      const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
       const batch = await reconcileGBrain({
         checkpoint,
         cutoff,
@@ -643,7 +680,7 @@ export async function crmReconciliationWorkflow(
       });
       const proposalBatch = await buildProposalBatch({
         reconciliation: batch,
-        reviewHistory,
+        reviewHistory: reviewFlowV2 ? [] : reviewHistory,
       });
       const publication = proposalBatch.proposals.length > 0
         ? await publishProposalBatch(proposalBatch)
@@ -671,7 +708,7 @@ export async function crmReconciliationWorkflow(
         sourceFingerprints,
         completedScans,
         failedScans,
-        reviewHistory,
+        reviewHistory: patched(CRM_REVIEW_FLOW_V2_PATCH) ? [] : reviewHistory,
         finalDecisions,
         proposals,
         proposalMessageMappings,

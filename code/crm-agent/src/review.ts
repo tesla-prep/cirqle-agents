@@ -16,7 +16,7 @@ export const reviewInterpreterOutputSchema = z
       "approve",
       "reject",
       "correct",
-      "comment",
+      "explain",
       "batch_approve",
       "batch_reject",
       "clarify",
@@ -25,6 +25,7 @@ export const reviewInterpreterOutputSchema = z
     proposalIds: z.array(z.string().trim().min(1)).max(100),
     comment: z.string().max(10_000).nullable(),
     corrections: z.array(correctionSchema).max(20),
+    explanation: z.string().trim().min(1).max(10_000).nullable(),
     clarificationQuestion: z.string().trim().min(1).max(2_000).nullable(),
   })
   .strict();
