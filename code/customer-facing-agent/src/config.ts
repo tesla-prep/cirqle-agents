@@ -310,6 +310,7 @@ export type CustomerFacingConfiguration = {
   };
 };
 
+/** @public Contract-test seam for fail-closed configuration validation. */
 export class CustomerFacingConfigurationError extends Error {
   constructor() {
     super("Customer-facing agent deployment configuration is invalid.");

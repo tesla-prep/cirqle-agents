@@ -134,6 +134,7 @@ function safeSignatureEquals(actualBase64: string, expected: Buffer): boolean {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
+/** @public Contract-test seam for webhook authenticity checks. */
 export function verifyRespondIoWebhookSignature(
   rawBody: Buffer,
   signature: string | undefined,
@@ -282,6 +283,7 @@ export type NormalizeWebhookOptions = {
   policy: EventPolicySnapshot;
 };
 
+/** @public Contract-test seam for provider-event normalization. */
 export function normalizeRespondIoWebhook(
   value: JsonValue,
   options: NormalizeWebhookOptions,

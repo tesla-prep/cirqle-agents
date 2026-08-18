@@ -358,6 +358,7 @@ function validateAgentContentSnapshot(
   return snapshot;
 }
 
+/** @public Contract-test seam for typed capability failures. */
 export class CustomerCapabilityError extends Error {
   constructor(readonly code: "auth" | "contract" | "timeout" | "unavailable") {
     super(`Customer capability failed: ${code}.`);
@@ -420,6 +421,7 @@ function schemaTypes(node: JsonSchemaNode | undefined): readonly string[] {
   return typeof node.type === "string" ? [node.type] : node.type;
 }
 
+/** @public Contract-test seam for fail-closed MCP validation. */
 export function requireExactToolContracts(
   tools: readonly McpToolDefinition[],
   expected: readonly ExpectedToolContract[],
