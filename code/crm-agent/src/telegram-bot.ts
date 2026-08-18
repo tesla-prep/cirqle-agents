@@ -88,6 +88,23 @@ function renderResult(result: TelegramResult): RenderedTelegramResult {
   };
 }
 
+async function removeReviewKeyboards(
+  context: Context,
+  chatId: number,
+  messageIds: readonly number[],
+): Promise<void> {
+  for (const messageId of new Set(messageIds)) {
+    try {
+      await context.api.editMessageReplyMarkup(chatId, messageId);
+    } catch (error) {
+      console.error("crm_telegram_review_keyboard_remove_failed", {
+        messageId,
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      });
+    }
+  }
+}
+
 export function createCrmTelegramBot(
   token: string,
   application: CrmApplication,
@@ -96,8 +113,11 @@ export function createCrmTelegramBot(
   const bot = new Bot(token);
   bot.command("start", async context => {
     await context.reply(
-      application.isTelegramUserAuthorized(context.from?.id)
-        && application.isTelegramChatAuthorized(context.chat.id)
+      application.isTelegramMessageAuthorized({
+        chatId: context.chat.id,
+        chatType: context.chat.type,
+        ...(context.from ? { senderUserId: context.from.id } : {}),
+      })
         ? START_MESSAGE
         : "You do not have access to the CRM Update Agent.",
     );
@@ -123,6 +143,7 @@ export function createCrmTelegramBot(
       try {
         const result = await application.handleTelegramText({
           chatId: message.chat.id,
+          chatType: message.chat.type,
           messageId: context.update.update_id,
           senderUserId: context.from.id,
           text:
@@ -133,13 +154,10 @@ export function createCrmTelegramBot(
           reviewAction: action,
         });
         if (result.kind === "review") {
-          try {
-            await context.editMessageReplyMarkup();
-          } catch (error) {
-            console.error("crm_telegram_review_keyboard_remove_failed", {
-              errorName: error instanceof Error ? error.name : "UnknownError",
-            });
-          }
+          await removeReviewKeyboards(context, message.chat.id, [
+            message.message_id,
+            ...result.finalizedTelegramMessageIds,
+          ]);
         }
         const renderedResult = renderResult(result);
         for (const reply of splitTelegramRichHtml(
@@ -161,12 +179,12 @@ export function createCrmTelegramBot(
       await context.reply("Only text messages are supported.");
       return;
     }
-    if (!application.isTelegramUserAuthorized(message.senderUserId)) {
-      await context.reply("You do not have access to the CRM Update Agent.");
-      return;
-    }
-    if (!application.isTelegramChatAuthorized(message.chatId)) {
-      await context.reply("Use the configured CRM review chat for this request.");
+    if (!application.isTelegramMessageAuthorized(message)) {
+      await context.reply(
+        message.chatType === "private"
+          ? "You do not have access to the CRM Update Agent."
+          : "Use the configured CRM review chat for this request.",
+      );
       return;
     }
     const thinkingDraft = new TelegramThinkingDraft(
@@ -178,12 +196,18 @@ export function createCrmTelegramBot(
     );
     try {
       await thinkingDraft.start();
-      const renderedResult = renderResult(
-        await application.handleTelegramText(
-          message,
-          progress => thinkingDraft.update(progress),
-        ),
+      const result = await application.handleTelegramText(
+        message,
+        progress => thinkingDraft.update(progress),
       );
+      if (result.kind === "review") {
+        await removeReviewKeyboards(
+          context,
+          message.chatId,
+          result.finalizedTelegramMessageIds,
+        );
+      }
+      const renderedResult = renderResult(result);
       const footer =
         renderedResult.workedMs === undefined
           ? ""

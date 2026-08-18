@@ -236,6 +236,7 @@ export class TelegramReviewPublisher {
           : undefined,
       );
       mappings.push({
+        telegramChatId: this.chatId,
         telegramMessageId: message.message_id,
         proposalIds,
       });

@@ -82,6 +82,10 @@ const reviewUpdateResultSchema = z
   .object({
     handled: z.boolean(),
     message: z.string().min(1).optional(),
+    finalizedTelegramMessageIds: z
+      .array(z.number().int().positive())
+      .max(100)
+      .optional(),
   })
   .strict();
 
@@ -154,9 +158,13 @@ export class CrmTemporalClient {
           }),
         ),
       );
-      return parsed.message === undefined
-        ? { handled: parsed.handled }
-        : { handled: parsed.handled, message: parsed.message };
+      const result: ReviewUpdateResult = { handled: parsed.handled };
+      if (parsed.message !== undefined) result.message = parsed.message;
+      if (parsed.finalizedTelegramMessageIds !== undefined) {
+        result.finalizedTelegramMessageIds =
+          parsed.finalizedTelegramMessageIds;
+      }
+      return result;
     } catch (error) {
       classifyTemporalClientFailure(error);
     }

@@ -59,6 +59,7 @@ export interface TelegramReviewInput {
 }
 
 export interface ProposalMessageMapping {
+  telegramChatId?: number;
   telegramMessageId: number;
   proposalIds: string[];
 }
@@ -85,6 +86,7 @@ export interface ReviewDecisionRecord {
 export interface ReviewUpdateResult {
   handled: boolean;
   message?: string;
+  finalizedTelegramMessageIds?: number[];
 }
 
 const PROPOSAL_ID_PATTERN = /(?:crm_proposal_[a-f0-9]{64}|crm_lineage_[a-f0-9]{64}_v\d+)/gi;
