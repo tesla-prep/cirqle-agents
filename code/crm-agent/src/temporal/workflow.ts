@@ -2,17 +2,23 @@ import {
   allHandlersFinished,
   ApplicationFailure,
   condition,
+  continueAsNew,
+  defineQuery,
   defineUpdate,
   proxyActivities,
   setHandler,
+  sleep,
 } from "@temporalio/workflow";
 
 import type { CrmRunResult } from "../runtime.js";
 import {
+  CRM_RECONCILIATION_STATE_QUERY,
   CRM_TELEGRAM_TURN_UPDATE,
   type CrmApprovedOutcomeWorkflowInput,
   type CrmConversationTurn,
   type CrmMcpConversationWorkflowInput,
+  type CrmReconciliationWorkflowInput,
+  type CrmReconciliationWorkflowState,
   type CrmTelegramConversationWorkflowInput,
   type CrmTelegramTurnInput,
   type CrmWorkflowActivities,
@@ -46,6 +52,24 @@ const { processMcpConversation } = proxyActivities<
   retry: { maximumAttempts: 1 },
 });
 
+const { reconcileGBrain } = proxyActivities<
+  Pick<CrmWorkflowActivities, "reconcileGBrain">
+>({
+  startToCloseTimeout: "4 minutes",
+  scheduleToCloseTimeout: "12 minutes",
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: "2 seconds",
+    maximumInterval: "30 seconds",
+  },
+});
+
+const reconciliationStateQuery =
+  defineQuery<CrmReconciliationWorkflowState>(
+    CRM_RECONCILIATION_STATE_QUERY,
+  );
+const MAX_SCANS_PER_WORKFLOW_RUN = 100;
+
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
   [CrmTelegramTurnInput]
@@ -69,6 +93,53 @@ export async function crmMcpConversationWorkflow(
     outcomeId: `mcp-${input.clientId}-${input.requestId}`,
     producer: input.clientId,
   });
+}
+
+export async function crmReconciliationWorkflow(
+  input: CrmReconciliationWorkflowInput,
+): Promise<never> {
+  let checkpoint =
+    input.checkpoint ??
+    new Date(Date.now() - input.intervalMs).toISOString();
+  let sourceFingerprints = { ...input.sourceFingerprints };
+  let completedScans = input.completedScans ?? 0;
+  let failedScans = input.failedScans ?? 0;
+  let lastBatch: CrmReconciliationWorkflowState["lastBatch"];
+
+  setHandler(reconciliationStateQuery, () => ({
+    checkpoint,
+    completedScans,
+    failedScans,
+    ...(lastBatch ? { lastBatch } : {}),
+  }));
+
+  for (let scansInRun = 0; ; scansInRun += 1) {
+    const cutoff = new Date().toISOString();
+    try {
+      const batch = await reconcileGBrain({
+        checkpoint,
+        cutoff,
+        sourceFingerprints,
+      });
+      lastBatch = batch;
+      sourceFingerprints = batch.sourceFingerprints;
+      checkpoint = batch.cutoff;
+      completedScans += 1;
+    } catch {
+      failedScans += 1;
+    }
+
+    await sleep(input.intervalMs);
+    if (scansInRun + 1 >= MAX_SCANS_PER_WORKFLOW_RUN) {
+      return await continueAsNew<typeof crmReconciliationWorkflow>({
+        intervalMs: input.intervalMs,
+        checkpoint,
+        sourceFingerprints,
+        completedScans,
+        failedScans,
+      });
+    }
+  }
 }
 
 export async function crmTelegramConversationWorkflow(

@@ -1,4 +1,8 @@
 import type { ConversationOutcome, CrmResult } from "../contracts.js";
+import type {
+  CrmReconciliationBatch,
+  CrmReconciliationInput,
+} from "../reconciliation.js";
 import type { CrmRunResult } from "../runtime.js";
 
 export const CRM_APPROVED_OUTCOME_WORKFLOW_NAME =
@@ -7,6 +11,8 @@ export const CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME =
   "crmTelegramConversationWorkflow";
 export const CRM_TELEGRAM_TURN_UPDATE = "processCrmTelegramTurn";
 export const CRM_MCP_CONVERSATION_WORKFLOW_NAME = "crmMcpConversationWorkflow";
+export const CRM_RECONCILIATION_WORKFLOW_NAME = "crmReconciliationWorkflow";
+export const CRM_RECONCILIATION_STATE_QUERY = "crmReconciliationState";
 
 export type CrmConversationTurn = {
   role: "user" | "assistant";
@@ -43,6 +49,21 @@ export interface CrmMcpConversationWorkflowInput {
   conversation: CrmConversationTurn[];
 }
 
+export interface CrmReconciliationWorkflowInput {
+  intervalMs: number;
+  checkpoint?: string;
+  sourceFingerprints?: Record<string, string>;
+  completedScans?: number;
+  failedScans?: number;
+}
+
+export interface CrmReconciliationWorkflowState {
+  checkpoint: string;
+  completedScans: number;
+  failedScans: number;
+  lastBatch?: CrmReconciliationBatch;
+}
+
 interface CrmMcpConversationActivityInput
   extends CrmMcpConversationWorkflowInput {
   outcomeId: string;
@@ -59,4 +80,7 @@ export interface CrmWorkflowActivities {
   processMcpConversation(
     input: CrmMcpConversationActivityInput,
   ): Promise<CrmRunResult>;
+  reconcileGBrain(
+    input: CrmReconciliationInput,
+  ): Promise<CrmReconciliationBatch>;
 }

@@ -10,6 +10,7 @@ import {
   createMcpConversationAgent,
   createTelegramHubSpotAgent,
 } from "../crm-agent.js";
+import { GBrainMcpConnection } from "../gbrain-mcp.js";
 import { HubSpotMcpConnection } from "../hubspot-mcp.js";
 import { OfficialHubSpotMcpConnection } from "../official-hubspot-mcp.js";
 import { CrmAgentRuntime } from "../runtime.js";
@@ -23,6 +24,7 @@ export interface CrmWorkerHandle {
 
 interface WorkerResources {
   connection?: NativeConnection;
+  gbrain: GBrainMcpConnection;
   hubSpot: HubSpotMcpConnection;
   officialHubSpot: OfficialHubSpotMcpConnection;
   runtime: CrmAgentRuntime;
@@ -31,12 +33,14 @@ interface WorkerResources {
 export async function startCrmWorker(
   configuration: CrmAgentConfiguration,
 ): Promise<CrmWorkerHandle> {
+  const gbrain = new GBrainMcpConnection(configuration);
   const hubSpot = new HubSpotMcpConnection(configuration);
   const officialHubSpot = new OfficialHubSpotMcpConnection(configuration);
   const runtime = new CrmAgentRuntime(configuration);
   let connection: NativeConnection | undefined;
 
   try {
+    await gbrain.connectAndPreflight();
     await hubSpot.connectAndPreflight();
     const officialToolCount = await officialHubSpot.connectAndPreflight();
     connection = await connectTemporalWorker(configuration.temporal);
@@ -53,6 +57,7 @@ export async function startCrmWorker(
         officialHubSpot.servers,
         configuration.modelName,
       ),
+      gbrain,
       runtime,
     });
     const worker = await Worker.create({
@@ -68,6 +73,7 @@ export async function startCrmWorker(
     const healthHeartbeat = startHealthHeartbeat(configuration.healthFilePath);
     const resources: WorkerResources = {
       connection,
+      gbrain,
       hubSpot,
       officialHubSpot,
       runtime,
@@ -92,6 +98,7 @@ export async function startCrmWorker(
   } catch (error) {
     await closeWorkerResources({
       ...(connection ? { connection } : {}),
+      gbrain,
       hubSpot,
       officialHubSpot,
       runtime,
@@ -103,6 +110,7 @@ export async function startCrmWorker(
 async function closeWorkerResources(
   resources: WorkerResources,
 ): Promise<void> {
+  await resources.gbrain.close();
   await resources.hubSpot.close();
   await resources.officialHubSpot.close();
   await resources.runtime.close();

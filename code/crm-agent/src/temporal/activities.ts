@@ -6,12 +6,17 @@ import type {
   CrmRunProgressSink,
   CrmRunState,
 } from "../runtime.js";
+import {
+  reconcileGBrain,
+  type GBrainRevisionReader,
+} from "../reconciliation.js";
 import type { CrmWorkflowActivities } from "./workflow-contracts.js";
 
 export function createCrmActivities(input: {
   approvedOutcomeAgent: Agent<CrmRunState>;
   telegramAgent: Agent<CrmRunState>;
   mcpConversationAgent: Agent<CrmRunState>;
+  gbrain: GBrainRevisionReader;
   runtime: CrmAgentRuntime;
 }): CrmWorkflowActivities {
   return {
@@ -78,5 +83,7 @@ export function createCrmActivities(input: {
         },
       );
     },
+    reconcileGBrain: async reconciliation =>
+      await reconcileGBrain(reconciliation, input.gbrain),
   };
 }
