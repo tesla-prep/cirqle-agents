@@ -25,6 +25,8 @@ export type EventPolicySnapshot = {
   chatGenerationIdleMs: number;
   humanTakeoverIdleMs: number;
   receptionEnabled: boolean;
+  salesEnabled: boolean;
+  supportEnabled: boolean;
 };
 
 type CustomerEventBase = {
@@ -149,7 +151,11 @@ type ProviderEffectStatus = "confirmed" | "unknown" | "suppressed";
 export type ProviderEffectIntent = {
   intentId: string;
   decisionId: string;
-  kind: "assignment" | "acknowledgement" | "destination_activation";
+  kind:
+    | "assignment"
+    | "acknowledgement"
+    | "destination_activation"
+    | "agent_reply";
   guidelinesResourceVersion: string | null;
   createdAt: string;
 };
@@ -157,7 +163,7 @@ export type ProviderEffectIntent = {
 export type ProviderEffectReceipt = {
   receiptId: string;
   decisionId: string;
-  kind: "assignment" | "acknowledgement";
+  kind: "assignment" | "acknowledgement" | "agent_reply";
   status: ProviderEffectStatus;
   providerReference: string | null;
   guidelinesResourceVersion: string | null;
@@ -187,6 +193,164 @@ export type AutomationPermissionRecord = {
   evaluatedAt: string;
 };
 
+type AgentContentNamespace = "sales" | "customer_support";
+
+export type AgentContentSnapshot = {
+  schemaVersion: "1";
+  namespace: AgentContentNamespace;
+  snapshotId: string;
+  resolvedAt: string;
+  versions: Array<{
+    slot: string;
+    versionId: string;
+    versionNumber: number;
+    contentHash: string;
+    payload: unknown;
+  }>;
+};
+
+export type CustomerRecordLookup =
+  | {
+      outcome: "matched";
+      status: "enrolled" | "prospective" | "unknown";
+      sourceVersion: string;
+      record: {
+        source: "hubspot";
+        recordId: string;
+        lifecycleStage: string | null;
+        profile: Record<string, string>;
+      };
+    }
+  | {
+      outcome: "no_match" | "ambiguous" | "unavailable" | "failed";
+      sourceVersion: string | null;
+    };
+
+type CustomerKnowledgeResult = {
+  sourceId: string;
+  contentHash: string;
+  text: string;
+  updatedAt: string | null;
+};
+
+export type CustomerKnowledgeSnapshot = {
+  snapshotId: string;
+  results: readonly CustomerKnowledgeResult[];
+};
+
+type CustomerIdentityBinding = {
+  conversationGenerationId: string;
+  providerContactReference: string;
+  customerRecordId: string;
+  sourceVersion: string;
+  confirmedAt: string;
+};
+
+type SupportIdentityChallenge = {
+  conversationGenerationId: string;
+  customerRecordId: string;
+  sourceVersion: string;
+  pendingTurn: InboundCustomerMessage;
+};
+
+type SalesQualificationFact = {
+  value: string;
+  sourceMessageId: string;
+  capturedAt: string;
+};
+
+export type DestinationConversationState = {
+  sales: {
+    conversationGenerationId: string | null;
+    qualification: Readonly<Record<string, SalesQualificationFact>>;
+    selectedGoalId: string | null;
+    recoveryNudgeSent: boolean;
+  };
+  support: {
+    identityBinding: CustomerIdentityBinding | null;
+    identityChallenge: SupportIdentityChallenge | null;
+    deescalationLatched: boolean;
+    deescalationGenerationId: string | null;
+  };
+};
+
+export const initialDestinationConversationState: DestinationConversationState = {
+  sales: {
+    conversationGenerationId: null,
+    qualification: {},
+    selectedGoalId: null,
+    recoveryNudgeSent: false,
+  },
+  support: {
+    identityBinding: null,
+    identityChallenge: null,
+    deescalationLatched: false,
+    deescalationGenerationId: null,
+  },
+};
+
+export type ConversationOutcome = {
+  schemaVersion: "1";
+  outcomeId: string;
+  producer: "sales_agent" | "customer_support_agent";
+  customer: {
+    hubspotRecordId: string | null;
+    email: string | null;
+    phone: string | null;
+  };
+  properties: Readonly<Record<string, string>>;
+  followUp: {
+    ownerId: string;
+    channel: string;
+    dueAt: string;
+  } | null;
+};
+
+type DestinationPlanBase = {
+  decisionId: string;
+  destination: "sales" | "support";
+  contentSnapshotId: string | null;
+  guidelinesResourceVersion: string | null;
+  crmOutcome: ConversationOutcome | null;
+  recoveryNudge: {
+    dueAt: string;
+    text: string;
+  } | null;
+};
+
+export type DestinationTurnPlan =
+  | (DestinationPlanBase & {
+      status: "reply";
+      text: string;
+      reason: "grounded_answer" | "qualification_question" | "identity_confirmation";
+    })
+  | (DestinationPlanBase & {
+      status: "handoff";
+      acknowledgement: {
+        text: string;
+        guidelinesResourceVersion: string;
+      } | null;
+      reason:
+        | "rollout_disabled"
+        | "content_not_ready"
+        | "identity_unavailable"
+        | "identity_ambiguous"
+        | "commercial_or_account_action"
+        | "grounding_failed"
+        | "negative_or_uncertain_sentiment"
+        | "policy_requires_human"
+        | "capability_unavailable";
+    })
+  | (DestinationPlanBase & {
+      status: "suppressed";
+      reason: "human_takeover_pending" | "presentation_rejected";
+    });
+
+export type DestinationTurnResult = {
+  plan: DestinationTurnPlan;
+  state: DestinationConversationState;
+};
+
 export type CustomerFacingWorkflowState = {
   contactId: number;
   automatedOwner: "sales" | "support" | null;
@@ -197,5 +361,6 @@ export type CustomerFacingWorkflowState = {
   processedTurnCount: number;
   lastRoutingDecision: ReceptionRoutingDecision | null;
   lastDestinationActivation: DestinationActivation | null;
+  lastDestinationPlan: DestinationTurnPlan | null;
   lastFailure: string | null;
 };

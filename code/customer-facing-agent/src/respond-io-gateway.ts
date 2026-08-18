@@ -95,6 +95,13 @@ export class RespondIoGateway {
     }
     try {
       const current = await this.client.contacts.get(identifier);
+      if (
+        input.destination !== "human" &&
+        current.assignee != null &&
+        !this.isAutomatedAssignee(current.assignee.id)
+      ) {
+        return this.assignmentReceipt(input, "suppressed", null);
+      }
       if (current.assignee?.id !== target) {
         await this.client.conversations.assign(identifier, { assignee: target });
       }
@@ -123,12 +130,43 @@ export class RespondIoGateway {
     guidelinesResourceVersion: string;
     recordedAt: string;
   }): Promise<ProviderEffectReceipt> {
+    return this.sendReply(input, "acknowledgement");
+  }
+
+  async sendAgentReply(input: {
+    decisionId: string;
+    expectedOwner: "sales" | "support";
+    turn: InboundCustomerMessage;
+    text: string;
+    guidelinesResourceVersion: string;
+    recordedAt: string;
+  }): Promise<ProviderEffectReceipt> {
+    return this.sendReply(input, "agent_reply");
+  }
+
+  private async sendReply(
+    input: {
+      decisionId: string;
+      turn: InboundCustomerMessage;
+      text: string;
+      guidelinesResourceVersion: string;
+      recordedAt: string;
+      expectedOwner?: "sales" | "support";
+    },
+    kind: "acknowledgement" | "agent_reply",
+  ): Promise<ProviderEffectReceipt> {
     try {
-      if (await this.hasOperatorActivityAfter(input.turn)) {
-        return this.acknowledgementReceipt(input, "suppressed", null);
+      if (
+        (await this.hasOperatorActivityAfter(input.turn)) ||
+        !(await this.hasSafeOutboundOwner(
+          input.turn.contactId,
+          input.expectedOwner,
+        ))
+      ) {
+        return this.replyReceipt(input, kind, "suppressed", null);
       }
     } catch {
-      return this.acknowledgementReceipt(input, "unknown", null);
+      return this.replyReceipt(input, kind, "unknown", null);
     }
     try {
       const request: SendMessageRequest = {
@@ -145,13 +183,14 @@ export class RespondIoGateway {
             : { type: "text", text: input.text },
       };
       const response = await this.sendMessageOnce(input.turn.contactId, request);
-      return this.acknowledgementReceipt(
+      return this.replyReceipt(
         input,
+        kind,
         "confirmed",
         String(response.messageId),
       );
     } catch {
-      return this.acknowledgementReceipt(input, "unknown", null);
+      return this.replyReceipt(input, kind, "unknown", null);
     }
   }
 
@@ -215,6 +254,29 @@ export class RespondIoGateway {
     guidelinesResourceVersion: string;
     recordedAt: string;
   }): Promise<ProviderEffectReceipt> {
+    return this.reconcileReply(input, "acknowledgement");
+  }
+
+  async reconcileAgentReply(input: {
+    decisionId: string;
+    turn: InboundCustomerMessage;
+    text: string;
+    guidelinesResourceVersion: string;
+    recordedAt: string;
+  }): Promise<ProviderEffectReceipt> {
+    return this.reconcileReply(input, "agent_reply");
+  }
+
+  private async reconcileReply(
+    input: {
+      decisionId: string;
+      turn: InboundCustomerMessage;
+      text: string;
+      guidelinesResourceVersion: string;
+      recordedAt: string;
+    },
+    kind: "acknowledgement" | "agent_reply",
+  ): Promise<ProviderEffectReceipt> {
     try {
       const response = await this.client.messaging.list(
         contactIdentifier(input.turn.contactId),
@@ -230,8 +292,9 @@ export class RespondIoGateway {
         ),
       );
       if (candidate) {
-        return this.acknowledgementReceipt(
+        return this.replyReceipt(
           input,
+          kind,
           "confirmed",
           String(candidate.messageId),
         );
@@ -239,7 +302,7 @@ export class RespondIoGateway {
     } catch {
       // Reconciliation is read-only; an inconclusive read keeps the unknown receipt.
     }
-    return this.acknowledgementReceipt(input, "unknown", null);
+    return this.replyReceipt(input, kind, "unknown", null);
   }
 
   private matchesAcknowledgement(
@@ -275,6 +338,26 @@ export class RespondIoGateway {
     );
   }
 
+  private async hasSafeOutboundOwner(
+    contactId: number,
+    expectedOwner: "sales" | "support" | undefined,
+  ): Promise<boolean> {
+    const contact = await this.client.contacts.get(contactIdentifier(contactId));
+    const assigneeId = contact.assignee?.id;
+    if (assigneeId == null) return false;
+    return expectedOwner == null
+      ? this.isAutomatedAssignee(assigneeId)
+      : assigneeId === this.assignees[expectedOwner];
+  }
+
+  private isAutomatedAssignee(assigneeId: number): boolean {
+    return [
+      this.assignees.reception,
+      this.assignees.sales,
+      this.assignees.support,
+    ].includes(assigneeId);
+  }
+
   private assignmentReceipt(
     input: { decisionId: string; recordedAt: string },
     status: ProviderEffectReceipt["status"],
@@ -291,19 +374,20 @@ export class RespondIoGateway {
     };
   }
 
-  private acknowledgementReceipt(
+  private replyReceipt(
     input: {
       decisionId: string;
       recordedAt: string;
       guidelinesResourceVersion: string;
     },
+    kind: "acknowledgement" | "agent_reply",
     status: ProviderEffectReceipt["status"],
     providerReference: string | null,
   ): ProviderEffectReceipt {
     return {
-      receiptId: `receipt:${input.decisionId}:acknowledgement`,
+      receiptId: `receipt:${input.decisionId}:${kind}`,
       decisionId: input.decisionId,
-      kind: "acknowledgement",
+      kind,
       status,
       providerReference,
       guidelinesResourceVersion: input.guidelinesResourceVersion,

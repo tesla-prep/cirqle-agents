@@ -72,6 +72,14 @@ const environmentSchema = z
       .enum(["true", "false"])
       .default("false")
       .transform(value => value === "true"),
+    CUSTOMER_FACING_SALES_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform(value => value === "true"),
+    CUSTOMER_FACING_SUPPORT_ENABLED: z
+      .enum(["true", "false"])
+      .default("false")
+      .transform(value => value === "true"),
     CUSTOMER_FACING_RESPOND_IO_WEBHOOK_PATH: webhookPath.default(
       "/v1/respond-io/webhook",
     ),
@@ -85,6 +93,17 @@ const environmentSchema = z
       .trim()
       .min(1)
       .default("CUSTOMER_FACING_GUIDELINES_MCP_CLIENT_SECRET"),
+    CUSTOMER_FACING_AGENT_CONTENT_MCP_URL: mcpUrl,
+    CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_ID: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200),
+    CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_SECRET_ENV: z
+      .string()
+      .trim()
+      .min(1)
+      .default("CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_SECRET"),
     CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_URL: mcpUrl,
     CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_ID: z
       .string()
@@ -107,6 +126,30 @@ const environmentSchema = z
       .trim()
       .min(1)
       .default("CUSTOMER_FACING_CONVERSATION_STATE_MCP_CLIENT_SECRET"),
+    CUSTOMER_FACING_CRM_OUTCOMES_MCP_URL: mcpUrl.optional(),
+    CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_ID: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional(),
+    CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_SECRET_ENV: z
+      .string()
+      .trim()
+      .min(1)
+      .default("CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_SECRET"),
+    CUSTOMER_FACING_KNOWLEDGE_MCP_URL: mcpUrl.optional(),
+    CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_ID: z
+      .string()
+      .trim()
+      .min(1)
+      .max(200)
+      .optional(),
+    CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_SECRET_ENV: z
+      .string()
+      .trim()
+      .min(1)
+      .default("CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_SECRET"),
     CUSTOMER_FACING_HOST: z.string().trim().min(1).default("127.0.0.1"),
     CUSTOMER_FACING_PORT: z.coerce
       .number()
@@ -167,6 +210,39 @@ const environmentSchema = z
           "Respond.io automated assignee IDs must be distinct and cannot be human destinations.",
       });
     }
+    if (
+      value.CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_ID ===
+      value.CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_ID
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Agent Content and Customer Records must use distinct OAuth clients.",
+      });
+    }
+    if (
+      value.CUSTOMER_FACING_SUPPORT_ENABLED &&
+      (!value.CUSTOMER_FACING_KNOWLEDGE_MCP_URL ||
+        !value.CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_ID)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "Customer knowledge capability configuration is required when Support is enabled.",
+      });
+    }
+    if (
+      (value.CUSTOMER_FACING_SALES_ENABLED ||
+        value.CUSTOMER_FACING_SUPPORT_ENABLED) &&
+      (!value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_URL ||
+        !value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_ID)
+    ) {
+      context.addIssue({
+        code: "custom",
+        message:
+          "CRM outcome capability configuration is required when Sales or Support is enabled.",
+      });
+    }
   });
 
 export type CapabilityConfiguration = {
@@ -204,11 +280,16 @@ export type CustomerFacingConfiguration = {
     smsChannelIds: ReadonlySet<number>;
     enabledChannels: ReadonlySet<CommunicationChannel>;
     receptionEnabled: boolean;
+    salesEnabled: boolean;
+    supportEnabled: boolean;
   };
   capabilities: {
     guidelines: CapabilityConfiguration;
+    agentContent: CapabilityConfiguration;
     customerRecords: CapabilityConfiguration;
     conversationState: CapabilityConfiguration;
+    crmOutcomes: CapabilityConfiguration | null;
+    knowledge: CapabilityConfiguration | null;
   };
   guidelinesResourceId: string;
   host: string;
@@ -342,6 +423,8 @@ export function readCustomerFacingConfiguration(
           value.CUSTOMER_FACING_ENABLED_CHANNELS,
         ),
         receptionEnabled: value.CUSTOMER_FACING_RECEPTION_ENABLED,
+        salesEnabled: value.CUSTOMER_FACING_SALES_ENABLED,
+        supportEnabled: value.CUSTOMER_FACING_SUPPORT_ENABLED,
       },
       capabilities: {
         guidelines: capability(environment, {
@@ -351,12 +434,19 @@ export function readCustomerFacingConfiguration(
             value.CUSTOMER_FACING_GUIDELINES_MCP_CLIENT_SECRET_ENV,
           scope: "communication_guidelines.read",
         }),
+        agentContent: capability(environment, {
+          mcpUrl: value.CUSTOMER_FACING_AGENT_CONTENT_MCP_URL,
+          clientId: value.CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_ID,
+          clientSecretEnvironment:
+            value.CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_SECRET_ENV,
+          scope: "agent_content.read",
+        }),
         customerRecords: capability(environment, {
           mcpUrl: value.CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_URL,
           clientId: value.CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_ID,
           clientSecretEnvironment:
             value.CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_SECRET_ENV,
-          scope: "customer_routing_status.read",
+          scope: "customer_context.read",
         }),
         conversationState: capability(environment, {
           mcpUrl: value.CUSTOMER_FACING_CONVERSATION_STATE_MCP_URL,
@@ -365,6 +455,28 @@ export function readCustomerFacingConfiguration(
             value.CUSTOMER_FACING_CONVERSATION_STATE_MCP_CLIENT_SECRET_ENV,
           scope: "customer_conversation_state.write",
         }),
+        crmOutcomes:
+          value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_URL &&
+          value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_ID
+            ? capability(environment, {
+                mcpUrl: value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_URL,
+                clientId: value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_ID,
+                clientSecretEnvironment:
+                  value.CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_SECRET_ENV,
+                scope: "hubspot.crm.update",
+              })
+            : null,
+        knowledge:
+          value.CUSTOMER_FACING_KNOWLEDGE_MCP_URL &&
+          value.CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_ID
+            ? capability(environment, {
+                mcpUrl: value.CUSTOMER_FACING_KNOWLEDGE_MCP_URL,
+                clientId: value.CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_ID,
+                clientSecretEnvironment:
+                  value.CUSTOMER_FACING_KNOWLEDGE_MCP_CLIENT_SECRET_ENV,
+                scope: "customer_knowledge.read",
+              })
+            : null,
       },
       guidelinesResourceId: value.CUSTOMER_FACING_GUIDELINES_RESOURCE_ID,
       host: value.CUSTOMER_FACING_HOST,

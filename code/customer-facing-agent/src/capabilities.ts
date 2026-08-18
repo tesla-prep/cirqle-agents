@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import {
   connectMcpServers,
   MCPServerStreamableHttp,
@@ -16,7 +18,11 @@ import {
 } from "./communication-guidelines.js";
 import type {
   AutomationPermissionRecord,
+  AgentContentSnapshot,
   CommunicationChannel,
+  ConversationOutcome,
+  CustomerKnowledgeSnapshot,
+  CustomerRecordLookup,
   CustomerRoutingStatusResult,
   DestinationActivation,
   ProviderEffectIntent,
@@ -26,6 +32,10 @@ import type {
 
 const GUIDELINES_TOOL = "get_communication_guidelines";
 const CUSTOMER_ROUTING_STATUS_TOOL = "get_customer_routing_status";
+const CUSTOMER_RECORD_TOOL = "get_customer_record";
+const AGENT_CONTENT_SNAPSHOT_TOOL = "get_agent_content_snapshot";
+const CRM_OUTCOME_TOOL = "record_hubspot_conversation_outcome";
+const CUSTOMER_KNOWLEDGE_TOOL = "search_customer_knowledge";
 const ROUTING_DECISION_TOOL = "record_routing_decision";
 const AUTOMATION_PERMISSION_TOOL = "record_automation_permission";
 const EFFECT_INTENT_TOOL = "record_customer_effect_intent";
@@ -47,6 +57,7 @@ type JsonSchemaNode = {
 type ExpectedToolContract = {
   name: string;
   properties: Readonly<Record<string, readonly string[]>>;
+  required?: readonly string[];
 };
 
 const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
@@ -65,6 +76,52 @@ const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
       email: ["string", "null"],
       phone: ["string", "null"],
       crm_identity: ["string", "null"],
+    },
+  },
+  {
+    name: CUSTOMER_RECORD_TOOL,
+    properties: {
+      provider_contact_reference: ["string"],
+      email: ["string", "null"],
+      phone: ["string", "null"],
+      crm_identity: ["string", "null"],
+    },
+  },
+  {
+    name: AGENT_CONTENT_SNAPSHOT_TOOL,
+    properties: {
+      namespace: ["string"],
+      evaluated_at: ["string"],
+    },
+  },
+  {
+    name: CRM_OUTCOME_TOOL,
+    properties: {
+      schemaVersion: ["string"],
+      outcomeId: ["string"],
+      producer: ["string"],
+      customer: ["object"],
+      properties: ["object"],
+      followUp: ["object"],
+    },
+    required: [
+      "schemaVersion",
+      "outcomeId",
+      "producer",
+      "customer",
+      "properties",
+    ],
+  },
+  {
+    name: CUSTOMER_KNOWLEDGE_TOOL,
+    properties: {
+      query: ["string"],
+      provider_contact_reference: ["string"],
+      conversation_generation_id: ["string"],
+      customer_record_id: ["string"],
+      identity_binding_confirmed_at: ["string"],
+      cursor: ["string", "null"],
+      max_results: ["number"],
     },
   },
   {
@@ -146,12 +203,160 @@ const customerRoutingStatusSchema = z
   })
   .strict();
 
+const agentContentSnapshotSchema = z
+  .object({
+    schemaVersion: z.literal("1"),
+    namespace: z.enum(["sales", "customer_support"]),
+    snapshotId: z.string().trim().min(1).max(200),
+    resolvedAt: z.iso.datetime({ offset: true }),
+    versions: z
+      .array(
+        z
+          .object({
+            slot: z.string().trim().min(1).max(200),
+            versionId: z.string().trim().min(1).max(200),
+            versionNumber: z.number().int().positive(),
+            contentHash: z.string().regex(/^[a-f0-9]{64}$/i),
+            payload: z.unknown(),
+          })
+          .strict(),
+      )
+      .min(1)
+      .max(20),
+  })
+  .strict();
+
+const agentContentResultSchema = z
+  .object({
+    status: z.enum(["ready", "not_ready"]),
+    snapshot: agentContentSnapshotSchema.nullable(),
+  })
+  .strict();
+
+const customerRecordResultSchema = z.discriminatedUnion("outcome", [
+  z
+    .object({
+      outcome: z.literal("matched"),
+      status: z.enum(["enrolled", "prospective", "unknown"]),
+      sourceVersion: z.string().trim().min(1).max(300),
+      record: z
+        .object({
+          source: z.literal("hubspot"),
+          recordId: z.string().trim().min(1).max(200),
+          lifecycleStage: z.string().trim().min(1).max(200).nullable(),
+          profile: z.record(z.string().max(200), z.string().max(10_000)),
+        })
+        .strict(),
+    })
+    .strict(),
+  z
+    .object({
+      outcome: z.enum(["no_match", "ambiguous", "unavailable", "failed"]),
+      sourceVersion: z.string().trim().min(1).max(300).nullable(),
+    })
+    .strict(),
+]);
+
+const crmOutcomeResultSchema = z.discriminatedUnion("status", [
+  z
+    .object({
+      schemaVersion: z.literal("1"),
+      status: z.enum(["created", "updated"]),
+      recordId: z.string().trim().min(1).max(200),
+      task: z
+        .object({
+          status: z.enum(["created", "updated"]),
+          taskId: z.string().trim().min(1).max(200),
+        })
+        .strict()
+        .optional(),
+    })
+    .strict(),
+  z
+    .object({
+      schemaVersion: z.literal("1"),
+      status: z.literal("review_required"),
+      reason: z.string().trim().min(1).max(200),
+    })
+    .strict(),
+]);
+
+const customerKnowledgeResultSchema = z
+  .object({
+    status: z.enum(["ok", "no_results"]),
+    snapshotId: z.string().trim().min(1).max(500),
+    results: z
+      .array(
+        z
+          .object({
+            sourceId: z.string().trim().min(1).max(500),
+            contentHash: z.string().regex(/^[a-f0-9]{64}$/i),
+            text: z.string().trim().min(1).max(20_000),
+            updatedAt: z.iso.datetime({ offset: true }).nullable(),
+          })
+          .strict(),
+      )
+      .max(20),
+    nextCursor: z.string().trim().min(1).max(1_000).nullable(),
+  })
+  .strict();
+
 const recordResultSchema = z
   .object({
     recordId: z.string().trim().min(1).max(300),
     duplicate: z.boolean(),
   })
   .strict();
+
+const REQUIRED_AGENT_CONTENT_SLOTS = {
+  sales: new Set([
+    "speaking_guidelines",
+    "offering_context",
+    "approved_qa",
+    "sales_configuration",
+  ]),
+  customer_support: new Set([
+    "wording_guidelines",
+    "approved_qa",
+    "question_funnel_configuration",
+  ]),
+} as const;
+
+function stableJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value != null && typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    return `{${Object.keys(record)
+      .sort()
+      .map(key => `${JSON.stringify(key)}:${stableJson(record[key])}`)
+      .join(",")}}`;
+  }
+  return JSON.stringify(value) ?? "null";
+}
+
+function sha256(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function validateAgentContentSnapshot(
+  snapshot: AgentContentSnapshot,
+  namespace: AgentContentSnapshot["namespace"],
+): AgentContentSnapshot {
+  const expectedSlots = REQUIRED_AGENT_CONTENT_SLOTS[namespace];
+  const actualSlots = new Set(snapshot.versions.map(version => version.slot));
+  if (
+    snapshot.namespace !== namespace ||
+    actualSlots.size !== snapshot.versions.length ||
+    actualSlots.size !== expectedSlots.size ||
+    [...expectedSlots].some(slot => !actualSlots.has(slot)) ||
+    snapshot.versions.some(
+      version => sha256(stableJson(version.payload)) !== version.contentHash,
+    )
+  ) {
+    throw new CustomerCapabilityError("contract");
+  }
+  return snapshot;
+}
 
 export class CustomerCapabilityError extends Error {
   constructor(readonly code: "auth" | "contract" | "timeout" | "unavailable") {
@@ -219,6 +424,9 @@ export function requireExactToolContracts(
   tools: readonly McpToolDefinition[],
   expected: readonly ExpectedToolContract[],
 ): void {
+  if (tools.length !== expected.length) {
+    throw new CustomerCapabilityError("contract");
+  }
   for (const contract of expected) {
     const tool = tools.find(candidate => candidate.name === contract.name);
     const schema = tool?.inputSchema as JsonSchemaNode | undefined;
@@ -229,7 +437,7 @@ export function requireExactToolContracts(
       schema.additionalProperties !== false ||
       !schema.properties ||
       !exactSet(Object.keys(schema.properties), expectedProperties) ||
-      !exactSet(schema.required, expectedProperties) ||
+      !exactSet(schema.required, contract.required ?? expectedProperties) ||
       expectedProperties.some(
         property =>
           !exactSet(
@@ -279,8 +487,11 @@ function classifyFailure(error: unknown): never {
 
 export class CustomerCapabilities {
   private readonly guidelines: MCPServerStreamableHttp;
+  private readonly agentContent: MCPServerStreamableHttp;
   private readonly customerRecords: MCPServerStreamableHttp;
   private readonly conversationState: MCPServerStreamableHttp;
+  private readonly crmOutcomes: MCPServerStreamableHttp | null;
+  private readonly knowledge: MCPServerStreamableHttp | null;
   private managedServers: MCPServers | undefined;
   private readonly guidelinesResourceId: string;
 
@@ -293,10 +504,16 @@ export class CustomerCapabilities {
       allowedTools: [GUIDELINES_TOOL],
       timeoutMs,
     });
+    this.agentContent = createServer({
+      name: "agent-content",
+      capability: configuration.capabilities.agentContent,
+      allowedTools: [AGENT_CONTENT_SNAPSHOT_TOOL],
+      timeoutMs,
+    });
     this.customerRecords = createServer({
-      name: "customer-routing-status",
+      name: "customer-context",
       capability: configuration.capabilities.customerRecords,
-      allowedTools: [CUSTOMER_ROUTING_STATUS_TOOL],
+      allowedTools: [CUSTOMER_ROUTING_STATUS_TOOL, CUSTOMER_RECORD_TOOL],
       timeoutMs,
     });
     this.conversationState = createServer({
@@ -311,12 +528,36 @@ export class CustomerCapabilities {
       ],
       timeoutMs,
     });
+    this.crmOutcomes = configuration.capabilities.crmOutcomes
+      ? createServer({
+          name: "crm-outcomes",
+          capability: configuration.capabilities.crmOutcomes,
+          allowedTools: [CRM_OUTCOME_TOOL],
+          timeoutMs,
+        })
+      : null;
+    this.knowledge = configuration.capabilities.knowledge
+      ? createServer({
+          name: "customer-knowledge",
+          capability: configuration.capabilities.knowledge,
+          allowedTools: [CUSTOMER_KNOWLEDGE_TOOL],
+          timeoutMs,
+        })
+      : null;
   }
 
   async connectAndPreflight(): Promise<void> {
     try {
+      const servers = [
+        this.guidelines,
+        this.agentContent,
+        this.customerRecords,
+        this.conversationState,
+        ...(this.crmOutcomes ? [this.crmOutcomes] : []),
+        ...(this.knowledge ? [this.knowledge] : []),
+      ];
       this.managedServers = await connectMcpServers(
-        [this.guidelines, this.customerRecords, this.conversationState],
+        servers,
         {
           connectTimeoutMs: 20_000,
           closeTimeoutMs: 20_000,
@@ -324,15 +565,32 @@ export class CustomerCapabilities {
           strict: true,
         },
       );
-      const [guidelines, customerRecords, conversationState] =
+      const [
+        guidelines,
+        agentContent,
+        customerRecords,
+        conversationState,
+        crmOutcomes,
+        knowledge,
+      ] =
         await Promise.all([
           this.guidelines.listTools(),
+          this.agentContent.listTools(),
           this.customerRecords.listTools(),
           this.conversationState.listTools(),
+          this.crmOutcomes?.listTools(),
+          this.knowledge?.listTools(),
         ]);
       requireExactToolContracts(guidelines, [TOOL_CONTRACTS[0]!]);
-      requireExactToolContracts(customerRecords, [TOOL_CONTRACTS[1]!]);
-      requireExactToolContracts(conversationState, TOOL_CONTRACTS.slice(2));
+      requireExactToolContracts(agentContent, [TOOL_CONTRACTS[3]!]);
+      requireExactToolContracts(customerRecords, TOOL_CONTRACTS.slice(1, 3));
+      requireExactToolContracts(conversationState, TOOL_CONTRACTS.slice(6));
+      if (crmOutcomes) {
+        requireExactToolContracts(crmOutcomes, [TOOL_CONTRACTS[4]!]);
+      }
+      if (knowledge) {
+        requireExactToolContracts(knowledge, [TOOL_CONTRACTS[5]!]);
+      }
     } catch (error) {
       await this.close();
       classifyFailure(error);
@@ -366,7 +624,7 @@ export class CustomerCapabilities {
     crmIdentity: string | null;
   }): Promise<CustomerRoutingStatusResult> {
     try {
-      const result = await this.customerRecords.callToolResult(
+      const result = await this.agentContent.callToolResult(
         CUSTOMER_ROUTING_STATUS_TOOL,
         {
           provider_contact_reference: String(input.contactId),
@@ -384,6 +642,143 @@ export class CustomerCapabilities {
         return { status: "unknown", sourceVersion: parsed.sourceVersion };
       }
       return { status: "unavailable", sourceVersion: parsed.sourceVersion };
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async getAgentContentSnapshot(
+    namespace: "sales" | "customer_support",
+    evaluatedAt: string,
+  ): Promise<AgentContentSnapshot | null> {
+    try {
+      const result = await this.customerRecords.callToolResult(
+        AGENT_CONTENT_SNAPSHOT_TOOL,
+        { namespace, evaluated_at: evaluatedAt },
+        null,
+      );
+      const parsed = agentContentResultSchema.parse(parseTextResult(result));
+      if (parsed.status !== "ready" || parsed.snapshot == null) return null;
+      return validateAgentContentSnapshot(
+        parsed.snapshot as AgentContentSnapshot,
+        namespace,
+      );
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async getCustomerRecord(input: {
+    contactId: number;
+    email: string | null;
+    phone: string | null;
+    crmIdentity: string | null;
+  }): Promise<CustomerRecordLookup> {
+    try {
+      const result = await this.customerRecords.callToolResult(
+        CUSTOMER_RECORD_TOOL,
+        {
+          provider_contact_reference: String(input.contactId),
+          email: input.email,
+          phone: input.phone,
+          crm_identity: input.crmIdentity,
+        },
+        null,
+      );
+      return customerRecordResultSchema.parse(
+        parseTextResult(result),
+      ) as CustomerRecordLookup;
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async recordConversationOutcome(
+    outcome: ConversationOutcome,
+  ): Promise<"recorded" | "review_required"> {
+    if (!this.crmOutcomes) throw new CustomerCapabilityError("unavailable");
+    const customer = {
+      ...(outcome.customer.hubspotRecordId
+        ? { hubspotRecordId: outcome.customer.hubspotRecordId }
+        : {}),
+      ...(outcome.customer.email ? { email: outcome.customer.email } : {}),
+      ...(outcome.customer.phone ? { phone: outcome.customer.phone } : {}),
+    };
+    try {
+      const result = await this.crmOutcomes.callToolResult(
+        CRM_OUTCOME_TOOL,
+        {
+          schemaVersion: outcome.schemaVersion,
+          outcomeId: outcome.outcomeId,
+          producer: outcome.producer,
+          customer,
+          properties: outcome.properties,
+          ...(outcome.followUp ? { followUp: outcome.followUp } : {}),
+        },
+        null,
+      );
+      const parsed = crmOutcomeResultSchema.parse(parseTextResult(result));
+      return parsed.status === "review_required"
+        ? "review_required"
+        : "recorded";
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async searchCustomerKnowledge(input: {
+    query: string;
+    contactId: number;
+    conversationGenerationId: string;
+    customerRecordId: string;
+    identityBindingConfirmedAt: string;
+  }): Promise<CustomerKnowledgeSnapshot> {
+    if (!this.knowledge) throw new CustomerCapabilityError("unavailable");
+    try {
+      const results: CustomerKnowledgeSnapshot["results"][number][] = [];
+      const seenCursors = new Set<string>();
+      let cursor: string | null = null;
+      let snapshotId: string | null = null;
+      for (let page = 0; page < 25; page += 1) {
+        const result = await this.knowledge.callToolResult(
+          CUSTOMER_KNOWLEDGE_TOOL,
+          {
+            query: input.query,
+            provider_contact_reference: String(input.contactId),
+            conversation_generation_id: input.conversationGenerationId,
+            customer_record_id: input.customerRecordId,
+            identity_binding_confirmed_at: input.identityBindingConfirmedAt,
+            cursor,
+            max_results: 20,
+          },
+          null,
+        );
+        const parsed = customerKnowledgeResultSchema.parse(
+          parseTextResult(result),
+        );
+        if (snapshotId != null && parsed.snapshotId !== snapshotId) {
+          throw new CustomerCapabilityError("contract");
+        }
+        snapshotId = parsed.snapshotId;
+        for (const item of parsed.results) {
+          if (sha256(item.text) !== item.contentHash) {
+            throw new CustomerCapabilityError("contract");
+          }
+          results.push(item);
+          if (results.length > 500) {
+            throw new CustomerCapabilityError("contract");
+          }
+        }
+        if (parsed.nextCursor == null) {
+          return { snapshotId, results };
+        }
+        if (seenCursors.has(parsed.nextCursor)) {
+          throw new CustomerCapabilityError("contract");
+        }
+        seenCursors.add(parsed.nextCursor);
+        cursor = parsed.nextCursor;
+      }
+      throw new CustomerCapabilityError("contract");
     } catch (error) {
       classifyFailure(error);
     }

@@ -71,6 +71,8 @@ export function createCustomerFacingHttpServer(options: {
                 options.configuration.limits.humanTakeoverIdleMs,
               receptionEnabled:
                 options.configuration.respondIo.receptionEnabled,
+              salesEnabled: options.configuration.respondIo.salesEnabled,
+              supportEnabled: options.configuration.respondIo.supportEnabled,
             },
           });
         } catch (error) {

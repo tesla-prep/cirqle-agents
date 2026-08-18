@@ -83,6 +83,7 @@ export function validateReplyPresentation(input: {
   evaluatedAt: string;
   maxSnapshotAgeMs: number;
   snapshot: CommunicationGuidelinesSnapshot;
+  mode?: "reception" | "agent";
 }): PresentationValidationResult {
   const violations = new Set<string>();
   const appliedRules = [
@@ -134,14 +135,16 @@ export function validateReplyPresentation(input: {
       violations.add(globalRule.ruleId);
     }
   }
-  if (/\b(ai|bot|automated|automation)\b/i.test(input.candidate)) {
-    violations.add("reception.no_automation_disclosure");
-  }
-  if (/\b(sales|support|department|team)\b/i.test(input.candidate)) {
-    violations.add("reception.no_destination_disclosure");
-  }
-  if (/\b(within|in the next|soon|right away|immediately)\b/i.test(input.candidate)) {
-    violations.add("reception.no_response_time_promise");
+  if (input.mode !== "agent") {
+    if (/\b(ai|bot|automated|automation)\b/i.test(input.candidate)) {
+      violations.add("reception.no_automation_disclosure");
+    }
+    if (/\b(sales|support|department|team)\b/i.test(input.candidate)) {
+      violations.add("reception.no_destination_disclosure");
+    }
+    if (/\b(within|in the next|soon|right away|immediately)\b/i.test(input.candidate)) {
+      violations.add("reception.no_response_time_promise");
+    }
   }
   return {
     approved: violations.size === 0,
@@ -149,4 +152,10 @@ export function validateReplyPresentation(input: {
     appliedRuleIds: appliedRules.map(ruleEntry => ruleEntry.ruleId),
     violatedRuleIds: [...violations],
   };
+}
+
+export function validateAgentReplyPresentation(
+  input: Omit<Parameters<typeof validateReplyPresentation>[0], "mode">,
+): PresentationValidationResult {
+  return validateReplyPresentation({ ...input, mode: "agent" });
 }

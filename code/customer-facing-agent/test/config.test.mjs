@@ -25,6 +25,10 @@ function environment(overrides = {}) {
       "https://learning-center.example.com/mcp",
     CUSTOMER_FACING_GUIDELINES_MCP_CLIENT_ID: "guidelines-client",
     CUSTOMER_FACING_GUIDELINES_MCP_CLIENT_SECRET: "guidelines-secret",
+    CUSTOMER_FACING_AGENT_CONTENT_MCP_URL:
+      "https://customer-context.example.com/mcp",
+    CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_ID: "agent-content-client",
+    CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_SECRET: "agent-content-secret",
     CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_URL:
       "https://learning-center.example.com/mcp",
     CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_ID: "records-client",
@@ -42,6 +46,8 @@ function environment(overrides = {}) {
 test("deployment starts with Reception effects disabled and explicit channels", () => {
   const configuration = readCustomerFacingConfiguration(environment());
   assert.equal(configuration.respondIo.receptionEnabled, false);
+  assert.equal(configuration.respondIo.salesEnabled, false);
+  assert.equal(configuration.respondIo.supportEnabled, false);
   assert.deepEqual(
     [...configuration.respondIo.enabledChannels],
     ["messenger", "email"],
@@ -66,6 +72,18 @@ test("unknown enabled channels fail closed", () => {
     () =>
       readCustomerFacingConfiguration(
         environment({ CUSTOMER_FACING_ENABLED_CHANNELS: "telegram" }),
+      ),
+    CustomerFacingConfigurationError,
+  );
+});
+
+test("Agent Content and Customer Records require separate OAuth clients", () => {
+  assert.throws(
+    () =>
+      readCustomerFacingConfiguration(
+        environment({
+          CUSTOMER_FACING_AGENT_CONTENT_MCP_CLIENT_ID: "records-client",
+        }),
       ),
     CustomerFacingConfigurationError,
   );

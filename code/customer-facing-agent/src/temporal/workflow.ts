@@ -12,7 +12,10 @@ import type {
   AutomationPermissionRecord,
   CustomerConversationEvent,
   CustomerRoutingStatusResult,
+  DestinationConversationState,
   DestinationActivation,
+  DestinationTurnPlan,
+  DestinationTurnResult,
   InboundCustomerMessage,
   ProviderEffectReceipt,
   ProviderEffectIntent,
@@ -20,6 +23,7 @@ import type {
   ReceptionRoutingDecision,
   RoutingHistoryEntry,
 } from "../contracts.js";
+import { initialDestinationConversationState } from "../contracts.js";
 import {
   advanceConversationGeneration,
   applyOperatorTakeover,
@@ -41,6 +45,7 @@ import {
   type CustomerConversationWorkflowInput,
   type CustomerEventAdmission,
   type CustomerFacingActivities,
+  type PendingRecoveryNudge,
 } from "./contracts.js";
 
 const MAX_EVENTS_PER_RUN = 500;
@@ -112,6 +117,60 @@ const { sendRespondAcknowledgement } = proxyActivities<
   startToCloseTimeout: "30 seconds",
   scheduleToCloseTimeout: "30 seconds",
   retry: { maximumAttempts: 1 },
+});
+
+const { prepareDestinationTurn, revalidateDestinationReply } = proxyActivities<
+  Pick<
+    CustomerFacingActivities,
+    "prepareDestinationTurn" | "revalidateDestinationReply"
+  >
+>({
+  startToCloseTimeout: "1 minute",
+  scheduleToCloseTimeout: "3 minutes",
+  retry: {
+    maximumAttempts: 2,
+    initialInterval: "1 second",
+    maximumInterval: "5 seconds",
+  },
+});
+
+const { sendAgentReply } = proxyActivities<
+  Pick<CustomerFacingActivities, "sendAgentReply">
+>({
+  startToCloseTimeout: "30 seconds",
+  scheduleToCloseTimeout: "30 seconds",
+  retry: { maximumAttempts: 1 },
+});
+
+const { reconcileAgentReply } = proxyActivities<
+  Pick<CustomerFacingActivities, "reconcileAgentReply">
+>({
+  startToCloseTimeout: "30 seconds",
+  scheduleToCloseTimeout: "1 minute",
+  retry: { maximumAttempts: 2, initialInterval: "1 second" },
+});
+
+const { ensureDestinationHandoff, recordConversationOutcome } = proxyActivities<
+  Pick<
+    CustomerFacingActivities,
+    "ensureDestinationHandoff" | "recordConversationOutcome"
+  >
+>({
+  startToCloseTimeout: "30 seconds",
+  scheduleToCloseTimeout: "2 minutes",
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: "1 second",
+    maximumInterval: "10 seconds",
+  },
+});
+
+const { prepareRecoveryNudge } = proxyActivities<
+  Pick<CustomerFacingActivities, "prepareRecoveryNudge">
+>({
+  startToCloseTimeout: "30 seconds",
+  scheduleToCloseTimeout: "1 minute",
+  retry: { maximumAttempts: 2, initialInterval: "1 second" },
 });
 
 const { reconcileRespondAcknowledgement } = proxyActivities<
@@ -224,6 +283,12 @@ export async function customerConversationWorkflow(
   let processedEventCount = carry?.processedEventCount ?? 0;
   let lastRoutingDecision = carry?.lastRoutingDecision ?? null;
   let lastDestinationActivation = carry?.lastDestinationActivation ?? null;
+  let destinationState: DestinationConversationState =
+    carry?.destinationState ?? initialDestinationConversationState;
+  let lastDestinationPlan: DestinationTurnPlan | null =
+    carry?.lastDestinationPlan ?? null;
+  let pendingRecoveryNudge: PendingRecoveryNudge | null =
+    carry?.pendingRecoveryNudge ?? null;
   let lastFailure = carry?.lastFailure ?? null;
 
   setHandler(admitEvent, event => {
@@ -251,6 +316,7 @@ export async function customerConversationWorkflow(
     processedTurnCount: processedTurnIds.size,
     lastRoutingDecision,
     lastDestinationActivation,
+    lastDestinationPlan,
     lastFailure,
   }));
 
@@ -312,6 +378,306 @@ export async function customerConversationWorkflow(
       automatedOwner = null;
       return false;
     }
+  };
+
+  const persistConversationOutcome = async (
+    plan: DestinationTurnPlan,
+  ): Promise<void> => {
+    if (plan.crmOutcome == null) return;
+    try {
+      const result = await recordConversationOutcome(plan.crmOutcome);
+      if (result === "review_required") {
+        lastFailure = "crm_outcome_review_required";
+      }
+    } catch {
+      lastFailure = "crm_outcome_persistence";
+    }
+  };
+
+  const sendHandoffAcknowledgement = async (
+    plan: Extract<DestinationTurnPlan, { status: "handoff" }>,
+    activation: DestinationActivation,
+  ): Promise<void> => {
+    const acknowledgement = plan.acknowledgement;
+    if (
+      acknowledgement == null ||
+      plan.contentSnapshotId == null ||
+      takeoverBarrier
+    ) {
+      return;
+    }
+    let approved: boolean;
+    try {
+      approved = await revalidateDestinationReply({
+        destination: plan.destination,
+        reason: "identity_confirmation",
+        conversationGenerationId: activation.conversationGenerationId,
+        turn: activation.originalTurn,
+        state: destinationState,
+        text: acknowledgement.text,
+        contentSnapshotId: plan.contentSnapshotId,
+        guidelinesResourceVersion:
+          acknowledgement.guidelinesResourceVersion,
+        evaluatedAt: now(),
+      });
+    } catch {
+      lastFailure = "handoff_acknowledgement_policy_unavailable";
+      return;
+    }
+    if (!approved || takeoverBarrier) {
+      lastFailure = takeoverBarrier
+        ? "human_takeover_pending"
+        : "handoff_acknowledgement_rejected";
+      return;
+    }
+    const decisionId = `${plan.decisionId}:handoff-acknowledgement`;
+    const recordedAt = now();
+    try {
+      await recordEffectIntent(
+        effectIntent(
+          decisionId,
+          "agent_reply",
+          recordedAt,
+          acknowledgement.guidelinesResourceVersion,
+        ),
+      );
+    } catch {
+      lastFailure = "handoff_acknowledgement_intent_persistence";
+      return;
+    }
+    let receipt: ProviderEffectReceipt;
+    try {
+      receipt = await sendAgentReply({
+        decisionId,
+        expectedOwner: plan.destination,
+        turn: activation.originalTurn,
+        text: acknowledgement.text,
+        guidelinesResourceVersion:
+          acknowledgement.guidelinesResourceVersion,
+        recordedAt,
+      });
+    } catch {
+      receipt = {
+        receiptId: `receipt:${decisionId}:agent_reply`,
+        decisionId,
+        kind: "agent_reply",
+        status: "unknown",
+        providerReference: null,
+        guidelinesResourceVersion:
+          acknowledgement.guidelinesResourceVersion,
+        recordedAt,
+      };
+    }
+    if (receipt.status === "unknown") {
+      try {
+        receipt = await reconcileAgentReply({
+          decisionId,
+          turn: activation.originalTurn,
+          text: acknowledgement.text,
+          guidelinesResourceVersion:
+            acknowledgement.guidelinesResourceVersion,
+          recordedAt,
+        });
+      } catch {
+        lastFailure = "handoff_acknowledgement_reconciliation_unavailable";
+      }
+    }
+    try {
+      await recordEffectReceipt(receipt);
+      if (receipt.status !== "confirmed") {
+        lastFailure = "handoff_acknowledgement_not_confirmed";
+      }
+    } catch {
+      lastFailure = "handoff_acknowledgement_receipt_persistence";
+    }
+  };
+
+  const processDestinationTurn = async (
+    activation: DestinationActivation,
+  ): Promise<boolean> => {
+    if (takeoverBarrier) {
+      lastFailure = "human_takeover_pending";
+      automatedOwner = null;
+      return false;
+    }
+    let result: DestinationTurnResult;
+    try {
+      result = await prepareDestinationTurn({
+        destination: activation.destination,
+        conversationGenerationId: activation.conversationGenerationId,
+        turn: activation.originalTurn,
+        state: destinationState,
+        evaluatedAt: now(),
+      });
+    } catch {
+      lastFailure = "destination_agent_unavailable";
+      return false;
+    }
+    destinationState = result.state;
+    lastDestinationPlan = result.plan;
+    if (takeoverBarrier) {
+      lastFailure = "human_takeover_pending";
+      automatedOwner = null;
+      return false;
+    }
+    if (result.plan.status === "suppressed") {
+      lastFailure = result.plan.reason;
+      return false;
+    }
+    if (result.plan.status === "handoff") {
+      await sendHandoffAcknowledgement(result.plan, activation);
+      try {
+        await recordEffectIntent(
+          effectIntent(
+            result.plan.decisionId,
+            "assignment",
+            now(),
+            result.plan.guidelinesResourceVersion,
+          ),
+        );
+      } catch {
+        lastFailure = "handoff_intent_persistence";
+        return false;
+      }
+      let receipt: ProviderEffectReceipt;
+      try {
+        receipt = await ensureDestinationHandoff({
+          decisionId: result.plan.decisionId,
+          turn: activation.originalTurn,
+          recordedAt: now(),
+        });
+        await recordEffectReceipt(receipt);
+      } catch {
+        lastFailure = "handoff_effect_unavailable";
+        return false;
+      }
+      if (receipt.status !== "confirmed") {
+        lastFailure = "handoff_effect_unknown";
+        return false;
+      }
+      humanControl = applyProviderAssignment(
+        humanControl,
+        "human",
+        receipt.recordedAt,
+      );
+      takeoverBarrier = true;
+      automatedOwner = null;
+      await persistConversationOutcome(result.plan);
+      return true;
+    }
+
+    if (
+      result.plan.contentSnapshotId == null ||
+      result.plan.guidelinesResourceVersion == null
+    ) {
+      lastFailure = "destination_reply_contract_invalid";
+      return false;
+    }
+    let replyStillApproved: boolean;
+    try {
+      replyStillApproved = await revalidateDestinationReply({
+        destination: result.plan.destination,
+        reason: result.plan.reason,
+        conversationGenerationId: activation.conversationGenerationId,
+        turn: activation.originalTurn,
+        state: destinationState,
+        text: result.plan.text,
+        contentSnapshotId: result.plan.contentSnapshotId,
+        guidelinesResourceVersion: result.plan.guidelinesResourceVersion,
+        evaluatedAt: now(),
+      });
+    } catch {
+      lastFailure = "destination_reply_policy_unavailable";
+      return false;
+    }
+    if (!replyStillApproved || takeoverBarrier) {
+      lastFailure = takeoverBarrier
+        ? "human_takeover_pending"
+        : "destination_reply_stale";
+      return false;
+    }
+    const recordedAt = now();
+    try {
+      await recordEffectIntent(
+        effectIntent(
+          result.plan.decisionId,
+          "agent_reply",
+          recordedAt,
+          result.plan.guidelinesResourceVersion,
+        ),
+      );
+    } catch {
+      lastFailure = "agent_reply_intent_persistence";
+      return false;
+    }
+    if (takeoverBarrier) {
+      lastFailure = "human_takeover_pending";
+      automatedOwner = null;
+      return false;
+    }
+    let receipt: ProviderEffectReceipt;
+    try {
+      receipt = await sendAgentReply({
+        decisionId: result.plan.decisionId,
+        expectedOwner: result.plan.destination,
+        turn: activation.originalTurn,
+        text: result.plan.text,
+        guidelinesResourceVersion: result.plan.guidelinesResourceVersion!,
+        recordedAt,
+      });
+    } catch {
+      receipt = {
+        receiptId: `receipt:${result.plan.decisionId}:agent_reply`,
+        decisionId: result.plan.decisionId,
+        kind: "agent_reply",
+        status: "unknown",
+        providerReference: null,
+        guidelinesResourceVersion: result.plan.guidelinesResourceVersion,
+        recordedAt,
+      };
+    }
+    if (receipt.status === "unknown") {
+      try {
+        receipt = await reconcileAgentReply({
+          decisionId: result.plan.decisionId,
+          turn: activation.originalTurn,
+          text: result.plan.text,
+          guidelinesResourceVersion: result.plan.guidelinesResourceVersion!,
+          recordedAt,
+        });
+      } catch {
+        lastFailure = "agent_reply_reconciliation_unavailable";
+      }
+    }
+    try {
+      await recordEffectReceipt(receipt);
+    } catch {
+      lastFailure = "agent_reply_receipt_persistence";
+      return false;
+    }
+    if (receipt.status !== "confirmed") {
+      lastFailure =
+        receipt.status === "suppressed"
+          ? "human_takeover_pending"
+          : "agent_reply_effect_unknown";
+      if (receipt.status === "suppressed") automatedOwner = null;
+      return false;
+    }
+    if (
+      result.plan.destination === "sales" &&
+      result.plan.recoveryNudge != null &&
+      !destinationState.sales.recoveryNudgeSent
+    ) {
+      pendingRecoveryNudge = {
+        decisionId: result.plan.decisionId,
+        conversationGenerationId: activation.conversationGenerationId,
+        turn: activation.originalTurn,
+        dueAt: result.plan.recoveryNudge.dueAt,
+        text: result.plan.recoveryNudge.text,
+      };
+    }
+    await persistConversationOutcome(result.plan);
+    return true;
   };
 
   const acknowledge = async (
@@ -489,8 +855,107 @@ export async function customerConversationWorkflow(
       activatedAt: now(),
       existingActivationIds: activationIds,
     });
-    if (!(await activateDestination(activation))) return;
-    await acknowledge(decision, turn);
+    if (!activation || !(await activateDestination(activation))) return;
+    if (!(await processDestinationTurn(activation))) {
+      await acknowledge(decision, turn);
+    }
+  };
+
+  const sendPendingRecoveryNudge = async (): Promise<void> => {
+    const pending = pendingRecoveryNudge;
+    pendingRecoveryNudge = null;
+    if (
+      pending == null ||
+      takeoverBarrier ||
+      automatedOwner !== "sales" ||
+      generation?.id !== pending.conversationGenerationId ||
+      destinationState.sales.recoveryNudgeSent
+    ) {
+      return;
+    }
+    const markAttempted = (): void => {
+      destinationState = {
+        ...destinationState,
+        sales: { ...destinationState.sales, recoveryNudgeSent: true },
+      };
+    };
+    let prepared;
+    const evaluatedAt = now();
+    try {
+      prepared = await prepareRecoveryNudge({
+        turn: pending.turn,
+        text: pending.text,
+        evaluatedAt,
+      });
+    } catch {
+      markAttempted();
+      lastFailure = "recovery_policy_unavailable";
+      return;
+    }
+    if (prepared == null || takeoverBarrier) {
+      markAttempted();
+      lastFailure = takeoverBarrier
+        ? "human_takeover_pending"
+        : "recovery_policy_rejected";
+      return;
+    }
+    const decisionId = `${pending.decisionId}:recovery`;
+    try {
+      await recordEffectIntent(
+        effectIntent(
+          decisionId,
+          "agent_reply",
+          evaluatedAt,
+          prepared.guidelinesResourceVersion,
+        ),
+      );
+    } catch {
+      lastFailure = "recovery_intent_persistence";
+      return;
+    }
+    let receipt: ProviderEffectReceipt;
+    try {
+      receipt = await sendAgentReply({
+        decisionId,
+        expectedOwner: "sales",
+        turn: pending.turn,
+        text: prepared.text,
+        guidelinesResourceVersion: prepared.guidelinesResourceVersion,
+        recordedAt: evaluatedAt,
+      });
+    } catch {
+      receipt = {
+        receiptId: `receipt:${decisionId}:agent_reply`,
+        decisionId,
+        kind: "agent_reply",
+        status: "unknown",
+        providerReference: null,
+        guidelinesResourceVersion: prepared.guidelinesResourceVersion,
+        recordedAt: evaluatedAt,
+      };
+    }
+    if (receipt.status === "unknown") {
+      try {
+        receipt = await reconcileAgentReply({
+          decisionId,
+          turn: pending.turn,
+          text: prepared.text,
+          guidelinesResourceVersion: prepared.guidelinesResourceVersion,
+          recordedAt: evaluatedAt,
+        });
+      } catch {
+        lastFailure = "recovery_reconciliation_unavailable";
+      }
+    }
+    try {
+      await recordEffectReceipt(receipt);
+      markAttempted();
+      if (receipt.status !== "confirmed") {
+        lastFailure = "recovery_effect_not_confirmed";
+      }
+    } catch {
+      lastFailure = "recovery_receipt_persistence";
+    }
   };
 
   const processEvent = async (event: CustomerConversationEvent): Promise<void> => {
@@ -529,6 +994,7 @@ export async function customerConversationWorkflow(
       return;
     }
     if (processedTurnIds.has(event.turnId)) return;
+    pendingRecoveryNudge = null;
     processedTurnIds.add(event.turnId);
     generation = advanceConversationGeneration(
       generation,
@@ -565,22 +1031,40 @@ export async function customerConversationWorkflow(
       return;
     }
     if (owner === "sales" || owner === "support") {
-      await activateDestination(
-        createAssignedOwnerActivation({
-          destination: owner,
-          conversationGenerationId: generation.id,
-          originalTurn: event,
-          activatedAt: now(),
-          existingActivationIds: activationIds,
-        }),
-      );
+      const activation = createAssignedOwnerActivation({
+        destination: owner,
+        conversationGenerationId: generation.id,
+        originalTurn: event,
+        activatedAt: now(),
+        existingActivationIds: activationIds,
+      });
+      if (activation && (await activateDestination(activation))) {
+        await processDestinationTurn(activation);
+      }
       return;
     }
     await processReceptionTurn(event, generation.id);
   };
 
   for (;;) {
-    await condition(() => queue.length > 0);
+    if (queue.length === 0 && pendingRecoveryNudge != null) {
+      const dueInMs = Math.max(
+        1,
+        new Date(pendingRecoveryNudge.dueAt).getTime() - Date.now(),
+      );
+      const interrupted = await condition(
+        () => queue.length > 0 || takeoverBarrier,
+        dueInMs,
+      );
+      if (!interrupted) {
+        await sendPendingRecoveryNudge();
+      } else if (takeoverBarrier) {
+        pendingRecoveryNudge = null;
+      }
+      if (queue.length === 0) continue;
+    } else {
+      await condition(() => queue.length > 0);
+    }
     while (queue.length > 0) {
       const event = queue.shift();
       if (!event) break;
@@ -601,6 +1085,9 @@ export async function customerConversationWorkflow(
         processedEventCount: 0,
         lastRoutingDecision,
         lastDestinationActivation,
+        destinationState,
+        lastDestinationPlan,
+        pendingRecoveryNudge,
         lastFailure,
       },
     });

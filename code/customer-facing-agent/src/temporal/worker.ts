@@ -6,6 +6,8 @@ import { Worker, type NativeConnection } from "@temporalio/worker";
 
 import { CustomerCapabilities } from "../capabilities.js";
 import type { CustomerFacingConfiguration } from "../config.js";
+import { DestinationAgent } from "../destination-agent.js";
+import { DestinationResponder } from "../destination-responder.js";
 import { ReceptionClassifier } from "../reception-classifier.js";
 import { RespondIoGateway } from "../respond-io-gateway.js";
 import { createCustomerFacingActivities } from "./activities.js";
@@ -19,6 +21,7 @@ type WorkerResources = {
   connection?: NativeConnection;
   capabilities: CustomerCapabilities;
   classifier: ReceptionClassifier;
+  responder: DestinationResponder;
 };
 
 export async function startCustomerFacingWorker(
@@ -26,6 +29,12 @@ export async function startCustomerFacingWorker(
 ): Promise<CustomerFacingWorkerHandle> {
   const capabilities = new CustomerCapabilities(configuration);
   const classifier = new ReceptionClassifier(configuration);
+  const responder = new DestinationResponder(configuration);
+  const destinationAgent = new DestinationAgent(
+    configuration,
+    capabilities,
+    responder,
+  );
   const respondIo = new RespondIoGateway(configuration);
   let connection: NativeConnection | undefined;
   try {
@@ -45,6 +54,7 @@ export async function startCustomerFacingWorker(
         capabilities,
         classifier,
         respondIo,
+        destinationAgent,
       }),
       maxConcurrentActivityTaskExecutions:
         configuration.limits.maxConcurrentActivities,
@@ -55,6 +65,7 @@ export async function startCustomerFacingWorker(
       connection: connected,
       capabilities,
       classifier,
+      responder,
     };
     let stopping = false;
     const completion = worker.run().finally(async () => {
@@ -76,6 +87,7 @@ export async function startCustomerFacingWorker(
       ...(connection ? { connection } : {}),
       capabilities,
       classifier,
+      responder,
     });
     throw error;
   }
@@ -100,5 +112,6 @@ function startHealthHeartbeat(path: string | undefined): NodeJS.Timeout | undefi
 async function closeResources(resources: WorkerResources): Promise<void> {
   await resources.capabilities.close();
   await resources.classifier.close();
+  await resources.responder.close();
   await resources.connection?.close();
 }

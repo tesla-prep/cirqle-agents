@@ -5,6 +5,7 @@ import {
 } from "../communication-guidelines.js";
 import type { InboundCustomerMessage } from "../contracts.js";
 import type { CustomerCapabilities } from "../capabilities.js";
+import type { DestinationAgent } from "../destination-agent.js";
 import type { ReceptionClassifier } from "../reception-classifier.js";
 import type { RespondIoGateway } from "../respond-io-gateway.js";
 import type { CustomerFacingActivities } from "./contracts.js";
@@ -14,6 +15,7 @@ export function createCustomerFacingActivities(input: {
   capabilities: CustomerCapabilities;
   classifier: ReceptionClassifier;
   respondIo: RespondIoGateway;
+  destinationAgent: DestinationAgent;
 }): CustomerFacingActivities {
   return {
     getRespondRoutingHistory: async turn =>
@@ -56,6 +58,29 @@ export function createCustomerFacingActivities(input: {
       await input.capabilities.recordEffectReceipt(receipt),
     recordDestinationActivation: async activation =>
       await input.capabilities.recordDestinationActivation(activation),
+    prepareDestinationTurn: async command =>
+      await input.destinationAgent.prepare({
+        ...command,
+        history: await input.respondIo.getRoutingHistory(command.turn),
+      }),
+    revalidateDestinationReply: async command =>
+      await input.destinationAgent.revalidateReply(command),
+    sendAgentReply: async command =>
+      await input.respondIo.sendAgentReply(command),
+    reconcileAgentReply: async command =>
+      await input.respondIo.reconcileAgentReply(command),
+    ensureDestinationHandoff: async command =>
+      await input.respondIo.ensureAssignment({
+        decisionId: command.decisionId,
+        contactId: command.turn.contactId,
+        destination: "human",
+        recordedAt: command.recordedAt,
+        turn: command.turn,
+      }),
+    recordConversationOutcome: async outcome =>
+      await input.capabilities.recordConversationOutcome(outcome),
+    prepareRecoveryNudge: async command =>
+      await input.destinationAgent.prepareRecoveryNudge(command),
   };
 }
 

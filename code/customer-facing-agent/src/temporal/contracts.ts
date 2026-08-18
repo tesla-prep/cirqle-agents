@@ -1,8 +1,11 @@
 import type {
   AutomationPermissionRecord,
+  ConversationOutcome,
   CustomerRoutingStatusResult,
   CustomerFacingWorkflowState,
+  DestinationConversationState,
   DestinationActivation,
+  DestinationTurnResult,
   InboundCustomerMessage,
   ProviderEffectReceipt,
   ProviderEffectIntent,
@@ -25,6 +28,14 @@ export type CustomerEventAdmission = {
   duplicate: boolean;
 };
 
+export type PendingRecoveryNudge = {
+  decisionId: string;
+  conversationGenerationId: string;
+  turn: InboundCustomerMessage;
+  dueAt: string;
+  text: string;
+};
+
 type CustomerConversationWorkflowCarry = {
   humanControl: HumanControlState;
   generation: ConversationGenerationState | null;
@@ -35,6 +46,9 @@ type CustomerConversationWorkflowCarry = {
   processedEventCount: number;
   lastRoutingDecision: ReceptionRoutingDecision | null;
   lastDestinationActivation: DestinationActivation | null;
+  destinationState: DestinationConversationState;
+  lastDestinationPlan: DestinationTurnResult["plan"] | null;
+  pendingRecoveryNudge: PendingRecoveryNudge | null;
   lastFailure: string | null;
 };
 
@@ -95,6 +109,56 @@ export interface CustomerFacingActivities {
   }): Promise<ProviderEffectReceipt>;
   recordEffectReceipt(receipt: ProviderEffectReceipt): Promise<void>;
   recordDestinationActivation(activation: DestinationActivation): Promise<void>;
+  prepareDestinationTurn(input: {
+    destination: "sales" | "support";
+    conversationGenerationId: string;
+    turn: InboundCustomerMessage;
+    state: DestinationConversationState;
+    evaluatedAt: string;
+  }): Promise<DestinationTurnResult>;
+  revalidateDestinationReply(input: {
+    destination: "sales" | "support";
+    reason: Extract<DestinationTurnResult["plan"], { status: "reply" }>["reason"];
+    conversationGenerationId: string;
+    turn: InboundCustomerMessage;
+    state: DestinationConversationState;
+    text: string;
+    contentSnapshotId: string;
+    guidelinesResourceVersion: string;
+    evaluatedAt: string;
+  }): Promise<boolean>;
+  sendAgentReply(input: {
+    decisionId: string;
+    expectedOwner: "sales" | "support";
+    turn: InboundCustomerMessage;
+    text: string;
+    guidelinesResourceVersion: string;
+    recordedAt: string;
+  }): Promise<ProviderEffectReceipt>;
+  reconcileAgentReply(input: {
+    decisionId: string;
+    turn: InboundCustomerMessage;
+    text: string;
+    guidelinesResourceVersion: string;
+    recordedAt: string;
+  }): Promise<ProviderEffectReceipt>;
+  ensureDestinationHandoff(input: {
+    decisionId: string;
+    turn: InboundCustomerMessage;
+    recordedAt: string;
+  }): Promise<ProviderEffectReceipt>;
+  recordConversationOutcome(
+    outcome: ConversationOutcome,
+  ): Promise<"recorded" | "review_required">;
+  prepareRecoveryNudge(input: {
+    turn: InboundCustomerMessage;
+    text: string;
+    evaluatedAt: string;
+  }): Promise<{
+    text: string;
+    guidelinesResourceVersion: string;
+    contentSnapshotId: string;
+  } | null>;
 }
 
 export type CustomerConversationStateQuery = CustomerFacingWorkflowState;

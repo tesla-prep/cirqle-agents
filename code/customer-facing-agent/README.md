@@ -1,78 +1,139 @@
-# Customer-facing agents: Reception foundation
+# Customer-facing agents: Reception, Sales и Customer Support
 
-Этот workspace реализует общую durable-основу трёх customer-facing агентов и
-первый из трёх консолидированных work orders — Reception Agent. Respond.io
-остаётся единой рабочей поверхностью: webhook принимает сообщения, а один
-Temporal workflow на контакт последовательно определяет ровно одного владельца
-или передаёт разговор человеку.
+Этот workspace реализует общий durable-runtime трёх агентов. Respond.io остаётся
+единой рабочей поверхностью: один Temporal workflow на контакт последовательно
+обрабатывает события, гарантирует эксклюзивного автоматического владельца и
+останавливает автоматизацию, как только разговор забрал человек.
 
-## Что делает Reception
+## Как работает система
 
-1. Проверяет HMAC-подпись Respond.io по исходному телу запроса и нормализует
-   Instagram, Messenger, WhatsApp, SMS и публичный email в типизированное событие.
+### Reception
+
+1. Проверяет HMAC-подпись Respond.io по исходному телу и нормализует Instagram,
+   Messenger, WhatsApp, SMS и публичный email в типизированное событие.
 2. Дедуплицирует provider events и сериализует работу по Respond.io contact ID.
-3. Немедленно блокирует автоматизацию после подтверждённого сообщения оператора,
-   human assignment или неизвестного assignee. Входящее сообщение клиента само
-   никогда не снимает human control.
-4. Даёт модели только классификацию цели сообщения и bounded customer history.
-   Модель не отвечает клиенту и не имеет tools. Её evidence должно быть точной
-   подстрокой указанного customer message.
-5. Детерминированная policy table выбирает Sales, Support или human. Read-only
-   customer lookup сообщает только `enrolled`, `prospective`, `unknown` или
-   `unavailable`; Reception не получает полный customer record.
-6. Сначала сохраняет routing decision и отдельный intent, затем идемпотентно
-   назначает одного Respond.io assignee. Неопределённый provider result сверяется
-   read-only и не повторяется вслепую.
-7. Для Sales/Support сохраняет durable activation с полным исходным turn сразу
-   после подтверждённого назначения. Поэтому целевой агент не ждёт следующего
-   сообщения клиента.
-8. Необязательный нейтральный acknowledgement компонуется только по текущей
-   версии Communication Guidelines. Версия сохраняется вместе с intent/receipt;
-   stale, недоступные или нарушенные правила закрывают отправку.
+3. Даёт модели только bounded history и задачу классификации. Модель не отвечает
+   клиенту и не получает tools; каждое evidence должно быть точной подстрокой
+   customer message.
+4. Детерминированная policy table выбирает ровно один destination: Sales,
+   Support или Human. Для выбора используется только минимальный CRM status.
+5. Сначала сохраняет decision и effect intent, затем идемпотентно назначает
+   Respond.io assignee. После подтверждённого назначения durable activation
+   немедленно передаёт целевому агенту исходный turn — ждать следующего сообщения
+   клиента не нужно.
 
-Reception не отвечает на вопросы, не называет внутренний destination и не
-обещает срок ответа. Не-текстовые вложения и неподдерживаемые каналы сейчас
-игнорируются: они не передаются модели как фиктивный текст.
+### Sales
 
-## Процессы и endpoints
+- На каждый ответ загружает один точный опубликованный Sales Agent Content
+  snapshot и текущие общие Communication Guidelines.
+- Модель работает без tools. Цены, программы, сроки, наличие и другие факты
+  проходят проверку exact source/quote; неподтверждённые утверждения закрываются.
+- Volunteered qualification facts сохраняются с message provenance. За один turn
+  разрешён максимум один ещё не отвеченный qualification question и максимум
+  один настроенный conversion goal.
+- Агент не принимает оплату, не регистрирует, не резервирует места, не даёт
+  скидки и не сообщает об успехе внешнего действия без receipt. Запрос человека,
+  callback, готовность платить, negative/uncertain sentiment или нехватка
+  полномочий переводят разговор человеку.
+- Допускается один grounded recovery nudge. Temporal отменяет его при новом
+  сообщении или takeover и перед отправкой заново проверяет текущие Content и
+  Communication Guidelines.
+
+### Customer Support
+
+- До customer-specific ответа подтверждает ровно одну identity. Binding действует
+  только для того же provider contact и conversation generation; имя никогда не
+  считается подтверждением. Challenge просит on-file email/phone, но не хранит
+  и не раскрывает список кандидатов.
+- G-Brain вызывается только после действующего binding. Knowledge capability
+  получает binding coordinates, возвращает один immutable snapshot постранично,
+  а runtime проверяет одинаковый snapshot ID и SHA-256 каждого source chunk.
+- Current Customer Record добавляется как приоритетный источник; ответ и один
+  возможный funnel question должны быть дословно поддержаны допустимыми sources.
+- Refund, cancellation, payment, purchase и другие account/commercial actions
+  всегда идут человеку.
+- Negative/uncertain sentiment блокирует обычный ответ, latch сохраняется на всю
+  conversation generation; допускается один проверенный calm acknowledgement,
+  после чего создаётся human handoff.
+
+## Human control и внешние эффекты
+
+Подтверждённое operator message, human assignment или неизвестный assignee
+немедленно ставит barrier. Входящее сообщение клиента само не снимает human
+control. Перед каждым reply Respond.io повторно проверяются operator activity и
+точный текущий automated assignee. Перед отправкой также заново проверяются
+Content snapshot, Communication Guidelines, rollout flag и Support identity
+binding. Неопределённый provider result только сверяется read-only и никогда не
+повторяется вслепую.
+
+Replies, assignments, destination activations, CRM outcomes и recovery nudge
+имеют детерминированные IDs, durable intents и receipts. Sales и Support не имеют
+HubSpot write credential: они отправляют только typed outcome в отдельную
+идемпотентную CRM capability.
+
+## Agent Content
+
+Source of truth находится в PostgreSQL Learning Center и редактируется в разделе
+`Agent Content` админки. Для Sales предусмотрены Speaking Guidelines, Offering
+Context, Approved Q&A и Sales Configuration; для Support — Wording Guidelines,
+Approved Q&A и Question Funnel Configuration. Draft, validation, approval,
+publish, effective windows, retirement, rollback и audit выполняются в админке.
+
+Агенты не читают GitHub напрямую. Approved Q&A публикуется в
+`learning-center-brain` как disposable Markdown projection для индексации
+G-Brain. Snapshot получает статус Ready только после успешных sync, embedding и
+index receipt; любой missing, invalid, expired или not-yet-indexed slot закрывает
+ответ.
+
+## Remote capabilities
+
+Startup выполняет OAuth preflight и проверяет точные tool schemas:
+
+- `communication_guidelines.read` — общие правила финального текста;
+- `agent_content.read` — только immutable Agent Content snapshots;
+- `customer_context.read` — routing status и полный allowlisted Customer Record;
+- `customer_conversation_state.write` — decisions, permissions, effect
+  intents/receipts и destination activations;
+- `hubspot.crm.update` — typed idempotent conversation outcomes;
+- `customer_knowledge.read` — identity-bound paginated G-Brain snapshot.
+
+Agent Content и Customer Records используют разные OAuth clients. Поэтому Sales
+runtime не получает Customer Records tool даже при общей deployment topology.
+Contract drift или недоступность обязательной capability закрывают ingress.
+
+Knowledge adapter обязан реализовать `search_customer_knowledge` с полями
+`query`, `provider_contact_reference`, `conversation_generation_id`,
+`customer_record_id`, `identity_binding_confirmed_at`, nullable `cursor` и
+`max_results`. Ответ содержит стабильный `snapshotId`, `results[]` с `sourceId`,
+`contentHash`, `text`, `updatedAt` и nullable `nextCursor`; adapter должен сам
+проверять совпадающий active identity binding.
+
+## Endpoints и rollout
 
 `npm start --workspace @cirqle/customer-facing-agent` запускает Worker и HTTP
-ingress в одном процессе. До открытия порта выполняются preflight Respond.io и
-трёх отдельных OAuth MCP capabilities:
-
-- `communication_guidelines.read` — текущие общие правила коммуникации;
-- `customer_routing_status.read` — минимальный routing status;
-- `customer_conversation_state.write` — decisions, permissions, effect
-  intents/receipts и destination activations.
-
-Каждая capability имеет отдельную OAuth identity и точный allowlist/schema.
-Contract drift или недоступность при startup закрывают ingress.
+ingress в одном процессе.
 
 - `POST /v1/respond-io/webhook` — Respond.io webhook;
 - `GET /healthz` — процесс жив;
-- `GET /readyz` — последняя доставка в Temporal прошла успешно.
+- `GET /readyz` — последняя доставка в Temporal успешна.
 
-## Конфигурация и безопасный rollout
+Начните с [`.env.example`](.env.example). Все три rollout flags по умолчанию
+`false` и включаются последовательно:
 
-Начните с [`.env.example`](.env.example). Реальные secrets в Git не добавляются.
-ID Reception, Sales и Support должны различаться и не могут совпадать ни с одним
-human destination. Один human assignee можно использовать для нескольких
-каналов.
+1. Развернуть capabilities и создать отдельные OAuth clients/secrets.
+2. Создать уникальные Reception, Sales, Support и human assignee IDs в Respond.io;
+   настроить входящие, исходящие и assignment webhooks.
+3. Оставить все флаги выключенными, проверить startup preflight и health.
+4. Опубликовать и проиндексировать обязательный Agent Content; создать
+   `customer_agent_*` properties в HubSpot.
+5. Провести sandbox smoke по каждому каналу: duplicate event, restart между
+   intent/receipt, unknown provider result, одновременный human reply, identity
+   challenge, stale content, sentiment handoff и recovery cancellation.
+6. Включить Reception, затем Sales и только затем Support на ограниченном списке
+   `CUSTOMER_FACING_ENABLED_CHANNELS`.
 
-`CUSTOMER_FACING_RECEPTION_ENABLED` по умолчанию `false`. Рекомендуемый порядок:
-
-1. Развернуть серверные MCP tools с точными контрактами из `capabilities.ts`.
-2. Создать отдельные OAuth clients и Respond.io API/webhook credentials.
-3. Создать/проверить assignees и webhook для входящих, исходящих и assignment
-   events; endpoint должен получать `X-Webhook-Signature`.
-4. Запустить сервис с Reception выключенным и проверить preflight/health.
-5. Выполнить sandbox smoke на каждом разрешённом канале, включая повторы,
-   одновременный human reply и restart между intent и receipt.
-6. Включить Reception сначала на ограниченном наборе
-   `CUSTOMER_FACING_ENABLED_CHANNELS`, затем расширять каналы.
-
-Откат — вернуть `CUSTOMER_FACING_RECEPTION_ENABLED=false` и перезапустить
-сервис. Temporal histories и conversation-state records не удаляются.
+Откат — выключить соответствующий flag и перезапустить сервис. Durable histories
+и audit records не удаляются.
 
 ## Локальная проверка
 
@@ -85,7 +146,7 @@ node --env-file=code/customer-facing-agent/.env.example \
   code/customer-facing-agent/dist/config-check.js
 ```
 
-Для production запуска нужны Temporal, Respond.io, model endpoint и три
-реализованные remote MCP surfaces. Этот репозиторий содержит клиент и durable
-workflow; серверные Learning Center/GBrain capabilities должны быть развернуты
-отдельно до включения rollout-флага.
+Для production enablement нужны реальные Agent Content, Communication Guidelines,
+conversation-state и G-Brain knowledge adapters, Temporal/model endpoints,
+Respond.io credentials/IDs и успешный sandbox acceptance. Код намеренно остаётся
+fail-closed до выполнения этих внешних шагов.
