@@ -24,7 +24,6 @@ const environmentSchema = z.object({
   NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   INVOICE_EMAIL_HOST: z.string().trim().min(1).default("127.0.0.1"),
   INVOICE_EMAIL_PORT: positiveInteger.max(65_535).default(8791),
-  INVOICE_EMAIL_PUBLIC_URL: serviceUrl,
 
   GMAIL_MAILBOX_ADDRESS: z.email(),
   GMAIL_USER_ID: z.string().trim().min(1).default("me"),
@@ -63,7 +62,6 @@ const environmentSchema = z.object({
   TEMPORAL_NAMESPACE: temporalName,
   TEMPORAL_API_KEY: z.string().trim().min(1).optional(),
   TEMPORAL_INVOICE_EMAIL_TASK_QUEUE: temporalName.default("invoice-email-v1"),
-  TEMPORAL_INVOICE_EMAIL_SCHEDULE_TASK_QUEUE: temporalName.default("invoice-email-schedule-v1"),
   TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
 
   JEFF_BUSINESS_TIME_ZONE: z.string().trim().min(1),
@@ -90,7 +88,6 @@ const environmentSchema = z.object({
 
 interface InvoiceEmailTemporalConfiguration extends TemporalConnectionConfiguration {
   taskQueue: string;
-  scheduleTaskQueue: string;
 }
 
 export interface OAuthServiceConfiguration {
@@ -134,7 +131,7 @@ export interface JeffModelConfiguration {
 
 export interface InvoiceEmailConfiguration {
   environment: "development" | "production" | "test";
-  http: { host: string; port: number; publicUrl: string };
+  http: { host: string; port: number };
   gmail: GmailConfiguration;
   telegram: TelegramConfiguration;
   temporal: InvoiceEmailTemporalConfiguration;
@@ -245,7 +242,6 @@ export function readInvoiceEmailConfiguration(
     assertTimeZone(parsed.JEFF_BUSINESS_TIME_ZONE);
     if (parsed.NODE_ENV === "production") {
       for (const url of [
-        parsed.INVOICE_EMAIL_PUBLIC_URL,
         parsed.GMAIL_PUBSUB_AUDIENCE,
         parsed.GBRAIN_URL,
         parsed.INVOICE_AGENT_URL,
@@ -259,7 +255,6 @@ export function readInvoiceEmailConfiguration(
       http: {
         host: parsed.INVOICE_EMAIL_HOST,
         port: parsed.INVOICE_EMAIL_PORT,
-        publicUrl: parsed.INVOICE_EMAIL_PUBLIC_URL,
       },
       gmail: {
         mailboxAddress: parsed.GMAIL_MAILBOX_ADDRESS.toLowerCase(),
@@ -289,7 +284,6 @@ export function readInvoiceEmailConfiguration(
         ...(parsed.TEMPORAL_API_KEY ? { apiKey: parsed.TEMPORAL_API_KEY } : {}),
         rpcTimeoutMs: parsed.TEMPORAL_RPC_TIMEOUT_MS,
         taskQueue: parsed.TEMPORAL_INVOICE_EMAIL_TASK_QUEUE,
-        scheduleTaskQueue: parsed.TEMPORAL_INVOICE_EMAIL_SCHEDULE_TASK_QUEUE,
       },
       gbrain: {
         baseUrl: parsed.GBRAIN_URL,

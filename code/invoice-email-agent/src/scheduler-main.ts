@@ -164,9 +164,7 @@ async function run(): Promise<void> {
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
-  console.info("invoice_email_scheduler_started", {
-    taskQueue: configuration.temporal.scheduleTaskQueue,
-  });
+  console.info("invoice_email_scheduler_started");
   try {
     while (!controller.signal.aborted) {
       if (

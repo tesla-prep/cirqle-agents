@@ -6,6 +6,7 @@ import {
 import {
   WorkflowIdConflictPolicy,
   WorkflowIdReusePolicy,
+  type RetryPolicy,
 } from "@temporalio/common";
 
 import type { InvoiceEmailConfiguration } from "../config.js";
@@ -35,6 +36,11 @@ export class InvoiceEmailTemporalClient {
       GMAIL_NOTIFICATION_WORKFLOW_NAME,
       `gmail-notification:${stableIdentifier("event", input.providerEventId)}`,
       input,
+      {
+        maximumAttempts: 5,
+        initialInterval: "1 minute",
+        maximumInterval: "30 minutes",
+      },
     );
   }
 
@@ -80,6 +86,7 @@ export class InvoiceEmailTemporalClient {
     workflowType: string,
     workflowId: string,
     input: object,
+    retry?: RetryPolicy,
   ): Promise<void> {
     try {
       await this.client.withDeadline(
@@ -90,6 +97,7 @@ export class InvoiceEmailTemporalClient {
           args: [input],
           workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
           workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
+          ...(retry ? { retry } : {}),
           memo: { runtime: "invoice-email" },
           staticSummary: "Invoice Email durable intake",
         }),

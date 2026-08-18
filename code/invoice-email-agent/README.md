@@ -53,9 +53,10 @@ GBrain, включённый Jeff API Invoice Agent, Gmail и Telegram. Provider
 
 ## Обязательная конфигурация
 
-Начните с [`.env.example`](.env.example). Все secret values должны быть
-разными. Production принимает только HTTPS service, callback и Pub/Sub audience
-URLs. Employee и finance chat IDs должны различаться.
+Начните с [`.env.example`](.env.example): обязательные значения активны, а
+необязательные overrides закомментированы вместе с defaults. Все secret values
+должны быть разными. Production принимает только HTTPS service, callback и
+Pub/Sub audience URLs. Employee и finance chat IDs должны различаться.
 
 Основные связи OAuth identities:
 

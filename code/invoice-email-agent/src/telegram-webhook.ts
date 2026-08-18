@@ -25,6 +25,13 @@ export type TelegramWebhookResult =
   | { status: "accepted" }
   | { status: "reply"; chatId: number; text: string };
 
+export class TelegramWebhookValidationError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "TelegramWebhookValidationError";
+  }
+}
+
 function safeEqual(left: string, right: string): boolean {
   const a = Buffer.from(left);
   const b = Buffer.from(right);
@@ -41,9 +48,15 @@ export class TelegramWebhookApplication {
   async handle(request: IncomingMessage): Promise<TelegramWebhookResult> {
     const secret = request.headers["x-telegram-bot-api-secret-token"];
     if (typeof secret !== "string" || !safeEqual(secret, this.configuration.telegram.webhookSecret)) {
-      throw new Error("Telegram webhook authentication failed.");
+      throw new TelegramWebhookValidationError("Telegram webhook authentication failed.");
     }
-    const update = updateSchema.parse(await this.readJson(request));
+    let update: z.infer<typeof updateSchema>;
+    try {
+      update = updateSchema.parse(await this.readJson(request));
+    } catch (error) {
+      if (error instanceof TelegramWebhookValidationError) throw error;
+      throw new TelegramWebhookValidationError("Telegram update is invalid.", { cause: error });
+    }
     const message = update.message;
     if (!message?.text) return { status: "accepted" };
     const chatId = message.chat.id;
@@ -93,7 +106,11 @@ export class TelegramWebhookApplication {
 
     const followup = /^\/followup\s+([A-Za-z0-9._:-]+)\s+([^\s]+)$/i.exec(text);
     if (followup?.[1] && followup[2]) {
-      const recipient = z.email().parse(followup[2].toLowerCase());
+      const recipientResult = z.email().safeParse(followup[2].toLowerCase());
+      if (!recipientResult.success) {
+        return { status: "reply", chatId, text: "Use a valid email address for /followup." };
+      }
+      const recipient = recipientResult.data;
       const [paymentRequest, currentRevision] = await Promise.all([
         this.gbrain.getPaymentRequest(followup[1]),
         this.gbrain.getPaymentRequestRevision(followup[1]),
@@ -205,7 +222,9 @@ export class TelegramWebhookApplication {
     for await (const chunk of request) {
       const bytes = chunk as Buffer;
       size += bytes.length;
-      if (size > MAX_UPDATE_BYTES) throw new Error("Telegram update is too large.");
+      if (size > MAX_UPDATE_BYTES) {
+        throw new TelegramWebhookValidationError("Telegram update is too large.");
+      }
       chunks.push(bytes);
     }
     return JSON.parse(Buffer.concat(chunks).toString("utf8"));

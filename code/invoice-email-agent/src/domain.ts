@@ -5,8 +5,6 @@ export const PAYMENT_REQUEST_STATES = [
   "awaiting_finance_review",
   "ready_for_submission",
   "awaiting_invoice_agent",
-  "awaiting_tax_form",
-  "awaiting_recipient_approval",
   "placed_for_payment",
   "awaiting_payment_status",
   "completed",

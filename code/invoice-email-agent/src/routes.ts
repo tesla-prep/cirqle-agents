@@ -2,6 +2,7 @@ import type { ServerResponse } from "node:http";
 
 import type { InvoiceEmailRouteHandler } from "./http-server.js";
 import type { InvoiceEmailRuntime } from "./runtime.js";
+import { TelegramWebhookValidationError } from "./telegram-webhook.js";
 
 function json(response: ServerResponse, status: number, body: unknown): void {
   response
@@ -21,12 +22,18 @@ export function createInvoiceEmailRoutes(runtime: InvoiceEmailRuntime): InvoiceE
         json(response, 503, { error: "disabled" });
         return true;
       }
+      let notification;
       try {
-        const notification = await runtime.gmailPush.verify(request);
+        notification = await runtime.gmailPush.verify(request);
+      } catch {
+        json(response, 401, { error: "invalid_notification" });
+        return true;
+      }
+      try {
         await runtime.temporalCommands.startGmailNotification(notification);
         json(response, 202, { accepted: true });
       } catch {
-        json(response, 401, { error: "invalid_notification" });
+        json(response, 503, { error: "notification_unavailable" });
       }
       return true;
     }
@@ -36,15 +43,21 @@ export function createInvoiceEmailRoutes(runtime: InvoiceEmailRuntime): InvoiceE
         json(response, 503, { error: "disabled" });
         return true;
       }
+      let callback;
       try {
-        const callback = await runtime.statusCallbacks.verify(request);
+        callback = await runtime.statusCallbacks.verify(request);
+      } catch {
+        json(response, 401, { error: "invalid_callback" });
+        return true;
+      }
+      try {
         const signaled = await runtime.temporalCommands.signalStatus(callback);
         // GBrain persisted the ordered event before delivery. A workflow may
         // already have reconciled the same terminal state and closed, so a
         // missing execution is still a durable callback acknowledgment.
         json(response, 202, { accepted: true, signaled });
       } catch {
-        json(response, 401, { error: "invalid_callback" });
+        json(response, 503, { error: "callback_unavailable" });
       }
       return true;
     }
@@ -65,8 +78,12 @@ export function createInvoiceEmailRoutes(runtime: InvoiceEmailRuntime): InvoiceE
         } else {
           json(response, 200, { ok: true });
         }
-      } catch {
-        json(response, 401, { error: "invalid_update" });
+      } catch (error) {
+        if (error instanceof TelegramWebhookValidationError) {
+          json(response, 401, { error: "invalid_update" });
+        } else {
+          json(response, 503, { error: "telegram_unavailable" });
+        }
       }
       return true;
     }

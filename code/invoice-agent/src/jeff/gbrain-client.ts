@@ -194,8 +194,6 @@ export class JeffGBrainClient extends InvoiceHttpClient {
     kind:
       | "clarification_required"
       | "finance_review_required"
-      | "tax_form_required"
-      | "recipient_approval_required"
       | "draft_created"
       | "draft_missing"
       | "payment_sent"

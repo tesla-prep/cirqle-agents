@@ -55,28 +55,18 @@ export async function gmailNotificationWorkflow(
   const messageIds = await intake.discoverGmailMessages(input);
   let processedMessages = 0;
   for (const messageId of messageIds) {
-    let work: Awaited<ReturnType<IntakeActivities["prepareGmailMessage"]>>;
-    try {
-      work = await intake.prepareGmailMessage(messageId);
-    } catch {
-      // One malformed or repeatedly unavailable message must not poison the
-      // entire bounded inbox recovery. A later provider event will retry it.
-      continue;
-    }
+    const work = await intake.prepareGmailMessage(messageId);
     if (work.kind === "ignored") continue;
     processedMessages += 1;
     if (work.kind === "reply") {
-      for (const paymentRequestId of work.paymentRequestIds) {
-        try {
-          await getExternalWorkflowHandle(paymentWorkflowId(paymentRequestId)).signal(
-            requesterReplySignal,
-            work.reply,
-          );
-        } catch {
-          // GBrain still owns the reply object. A later mailbox notification or
-          // operator recovery can safely signal it again with the same key.
-        }
-      }
+      await Promise.all(work.paymentRequestIds.map(
+        async paymentRequestId => await getExternalWorkflowHandle(
+          paymentWorkflowId(paymentRequestId),
+        ).signal(
+          requesterReplySignal,
+          work.reply,
+        ),
+      ));
       continue;
     }
     for (const request of work.requests) {
@@ -126,29 +116,33 @@ export async function invoiceEmailWorkflow(
 
   let view = await payment.initializePaymentRequest(input);
 
-  const refreshForStatusEvents = async (): Promise<boolean> => {
+  const refreshForStatusEvents = async (): Promise<"processed" | "gap" | "none"> => {
     statusEvents.sort((left, right) => left.sequence - right.sequence);
     while (statusEvents[0] && statusEvents[0].sequence < expectedStatusSequence) {
       statusEvents.shift();
     }
     const next = statusEvents[0];
-    if (!next) return false;
+    if (!next) return "none";
     if (next.sequence > expectedStatusSequence) {
       const key = `${expectedStatusSequence}:${next.sequence}`;
       if (!reportedGaps.has(key)) {
         reportedGaps.add(key);
         await payment.reportSequenceGap(input, expectedStatusSequence, next.sequence);
       }
-      return false;
+      return "gap";
     }
     statusEvents.shift();
     expectedStatusSequence += 1;
     view = await payment.refreshPaymentStatus(input, view.submissionId);
-    return true;
+    return "processed";
   };
 
   while (true) {
-    if (await refreshForStatusEvents()) continue;
+    const statusRefresh = await refreshForStatusEvents();
+    if (statusRefresh === "processed") continue;
+    if (statusRefresh === "gap") {
+      return { state: "operator_required", submissionId: view.submissionId };
+    }
     if (view.state === "payment_sent" || view.state === "cancelled") {
       return { state: view.state, submissionId: view.submissionId };
     }

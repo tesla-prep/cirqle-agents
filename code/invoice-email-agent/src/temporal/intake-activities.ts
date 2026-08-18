@@ -42,6 +42,13 @@ function stringValues(value: unknown): readonly string[] {
     : [];
 }
 
+function includesRequesterReply(
+  revision: PaymentRequestRevision,
+  messageId: string,
+): boolean {
+  return stringValues(revision.data.requesterReplyReferences).includes(messageId);
+}
+
 function isMediaType(value: unknown): value is PaymentWorkflowInput["mediaType"] {
   return value === "text/plain" || SUPPORTED_MEDIA_TYPES.has(
     value as PaymentWorkflowInput["mediaType"],
@@ -185,11 +192,9 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
               };
         }
       }
-      if (direct.some(item => stringValues(
-        item.revision.data.requesterReplyReferences,
-      ).includes(message.messageId))) {
-        return { kind: "ignored" };
-      }
+      const directReplyAlreadyApplied = direct.some(
+        item => includesRequesterReply(item.revision, message.messageId),
+      );
       let awaitingWithRevisions = direct
         .filter(item => item.request.state === "awaiting_requester");
       if (awaitingWithRevisions.length > 1) {
@@ -206,9 +211,13 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
         if (selected.length !== 1) return { kind: "ignored" };
         awaitingWithRevisions = selected;
       }
+      awaitingWithRevisions = awaitingWithRevisions.filter(
+        item => !includesRequesterReply(item.revision, message.messageId),
+      );
       let awaiting = awaitingWithRevisions
         .map(item => item.request)
         .slice(0, dependencies.configuration.limits.maxInvoicesPerMessage);
+      if (awaiting.length === 0 && directReplyAlreadyApplied) return { kind: "ignored" };
       if (awaiting.length === 0) {
         const candidates = await dependencies.gbrain.listPaymentRequests({
           states: ["awaiting_requester"],
@@ -219,15 +228,17 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
           request,
           revision: await dependencies.gbrain.getPaymentRequestRevision(request.requestId),
         })));
-        if (revisions.some(item => stringValues(
-          item.revision.data.requesterReplyReferences,
-        ).includes(message.messageId))) {
-          return { kind: "ignored" };
-        }
+        const globalReplyAlreadyApplied = revisions.some(
+          item => includesRequesterReply(item.revision, message.messageId),
+        );
         awaiting = revisions
-          .filter(item => item.revision.data.contractorConversationReference === message.threadId)
+          .filter(item => (
+            item.revision.data.contractorConversationReference === message.threadId
+            && !includesRequesterReply(item.revision, message.messageId)
+          ))
           .map(item => item.request)
           .slice(0, dependencies.configuration.limits.maxInvoicesPerMessage);
+        if (awaiting.length === 0 && globalReplyAlreadyApplied) return { kind: "ignored" };
       }
       if (awaiting.length > 0) {
         if (message.attachments.length > dependencies.configuration.limits.maxAttachmentsPerMessage) {
