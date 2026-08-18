@@ -1,0 +1,72 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  CustomerFacingConfigurationError,
+  readCustomerFacingConfiguration,
+} from "../dist/config.js";
+
+function environment(overrides = {}) {
+  return {
+    CUSTOMER_FACING_MODEL_BASE_URL: "https://gbrain.example.com/v1",
+    CUSTOMER_FACING_MODEL_AUTH_TOKEN: "model-secret",
+    CUSTOMER_FACING_RESPOND_IO_API_TOKEN: "respond-secret",
+    CUSTOMER_FACING_RESPOND_IO_SIGNING_KEY: "webhook-secret",
+    CUSTOMER_FACING_RESPOND_IO_RECEPTION_ASSIGNEE_ID: "101",
+    CUSTOMER_FACING_RESPOND_IO_SALES_ASSIGNEE_ID: "102",
+    CUSTOMER_FACING_RESPOND_IO_SUPPORT_ASSIGNEE_ID: "103",
+    CUSTOMER_FACING_RESPOND_IO_HUMAN_INSTAGRAM_ASSIGNEE_ID: "201",
+    CUSTOMER_FACING_RESPOND_IO_HUMAN_MESSENGER_ASSIGNEE_ID: "201",
+    CUSTOMER_FACING_RESPOND_IO_HUMAN_WHATSAPP_ASSIGNEE_ID: "201",
+    CUSTOMER_FACING_RESPOND_IO_HUMAN_SMS_ASSIGNEE_ID: "201",
+    CUSTOMER_FACING_RESPOND_IO_HUMAN_EMAIL_ASSIGNEE_ID: "201",
+    CUSTOMER_FACING_ENABLED_CHANNELS: "messenger,email",
+    CUSTOMER_FACING_GUIDELINES_MCP_URL:
+      "https://learning-center.example.com/mcp",
+    CUSTOMER_FACING_GUIDELINES_MCP_CLIENT_ID: "guidelines-client",
+    CUSTOMER_FACING_GUIDELINES_MCP_CLIENT_SECRET: "guidelines-secret",
+    CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_URL:
+      "https://learning-center.example.com/mcp",
+    CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_ID: "records-client",
+    CUSTOMER_FACING_CUSTOMER_RECORDS_MCP_CLIENT_SECRET: "records-secret",
+    CUSTOMER_FACING_CONVERSATION_STATE_MCP_URL:
+      "https://learning-center.example.com/mcp",
+    CUSTOMER_FACING_CONVERSATION_STATE_MCP_CLIENT_ID: "state-client",
+    CUSTOMER_FACING_CONVERSATION_STATE_MCP_CLIENT_SECRET: "state-secret",
+    TEMPORAL_ADDRESS: "localhost:7233",
+    TEMPORAL_NAMESPACE: "default",
+    ...overrides,
+  };
+}
+
+test("deployment starts with Reception effects disabled and explicit channels", () => {
+  const configuration = readCustomerFacingConfiguration(environment());
+  assert.equal(configuration.respondIo.receptionEnabled, false);
+  assert.deepEqual(
+    [...configuration.respondIo.enabledChannels],
+    ["messenger", "email"],
+  );
+  assert.equal(configuration.respondIo.assignees.humanByChannel.email, 201);
+});
+
+test("automated and human Respond.io assignees cannot overlap", () => {
+  assert.throws(
+    () =>
+      readCustomerFacingConfiguration(
+        environment({
+          CUSTOMER_FACING_RESPOND_IO_HUMAN_EMAIL_ASSIGNEE_ID: "103",
+        }),
+      ),
+    CustomerFacingConfigurationError,
+  );
+});
+
+test("unknown enabled channels fail closed", () => {
+  assert.throws(
+    () =>
+      readCustomerFacingConfiguration(
+        environment({ CUSTOMER_FACING_ENABLED_CHANNELS: "telegram" }),
+      ),
+    CustomerFacingConfigurationError,
+  );
+});

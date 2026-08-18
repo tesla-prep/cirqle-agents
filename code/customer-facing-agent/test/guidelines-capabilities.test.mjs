@@ -1,0 +1,139 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  composeReceptionAcknowledgement,
+  validateReplyPresentation,
+} from "../dist/communication-guidelines.js";
+import {
+  CustomerCapabilityError,
+  requireExactToolContracts,
+} from "../dist/capabilities.js";
+
+const channelRule = {
+  maxCharacters: 500,
+  maxLines: 10,
+  emojiPolicy: "light",
+  requiresGreeting: false,
+  requiresSignoff: false,
+};
+const snapshot = {
+  resourceId: "0f260cd7-17a6-4f1b-9f26-e780035820e7",
+  resourceVersion: "v7",
+  loadedAt: "2026-08-18T10:00:00.000Z",
+  defaultLanguage: "en",
+  brandVoiceRules: [
+    { ruleId: "voice.clear", instruction: "Be clear", prohibitedPhrases: [] },
+  ],
+  prohibitedBehaviours: [
+    {
+      ruleId: "global.no_ai",
+      instruction: "Do not disclose automation",
+      prohibitedPhrases: ["as an ai"],
+    },
+  ],
+  channelRules: {
+    instagram: channelRule,
+    messenger: channelRule,
+    whatsapp: channelRule,
+    sms: { ...channelRule, maxLines: 2, emojiPolicy: "only_if_customer_used" },
+    email: {
+      ...channelRule,
+      maxLines: 12,
+      emojiPolicy: "none",
+      requiresGreeting: true,
+      requiresSignoff: true,
+    },
+    telegram: channelRule,
+  },
+};
+
+test("current Communication Guidelines approve the deterministic neutral acknowledgement", () => {
+  for (const channel of ["instagram", "messenger", "whatsapp", "sms", "email"]) {
+    const result = validateReplyPresentation({
+      candidate: composeReceptionAcknowledgement(channel),
+      channel,
+      customerUsedEmoji: false,
+      expectedResourceId: snapshot.resourceId,
+      evaluatedAt: "2026-08-18T10:01:00.000Z",
+      maxSnapshotAgeMs: 300_000,
+      snapshot,
+    });
+    assert.equal(result.approved, true, channel);
+  }
+});
+
+test("presentation fails closed for stale rules and prohibited wording", () => {
+  const stale = validateReplyPresentation({
+    candidate: composeReceptionAcknowledgement("sms"),
+    channel: "sms",
+    customerUsedEmoji: false,
+    expectedResourceId: snapshot.resourceId,
+    evaluatedAt: "2026-08-18T11:00:00.000Z",
+    maxSnapshotAgeMs: 300_000,
+    snapshot,
+  });
+  assert.equal(stale.approved, false);
+  assert.ok(stale.violatedRuleIds.includes("guidelines.current_version"));
+
+  const prohibited = validateReplyPresentation({
+    candidate: "As an AI, I will ask the support team to reply soon.",
+    channel: "sms",
+    customerUsedEmoji: false,
+    expectedResourceId: snapshot.resourceId,
+    evaluatedAt: "2026-08-18T10:01:00.000Z",
+    maxSnapshotAgeMs: 300_000,
+    snapshot,
+  });
+  assert.equal(prohibited.approved, false);
+  assert.ok(prohibited.violatedRuleIds.includes("global.no_ai"));
+  assert.ok(
+    prohibited.violatedRuleIds.includes("reception.no_destination_disclosure"),
+  );
+});
+
+test("capability startup rejects any structured tool contract drift", () => {
+  const expected = [
+    {
+      name: "read_current",
+      properties: {
+        resource_id: ["string"],
+        evaluated_at: ["string"],
+      },
+    },
+  ];
+  const tool = {
+    name: "read_current",
+    description: "",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["resource_id", "evaluated_at"],
+      properties: {
+        resource_id: { type: "string" },
+        evaluated_at: { type: "string" },
+      },
+    },
+  };
+  assert.doesNotThrow(() => requireExactToolContracts([tool], expected));
+  assert.throws(
+    () =>
+      requireExactToolContracts(
+        [
+          {
+            ...tool,
+            inputSchema: {
+              ...tool.inputSchema,
+              required: [...tool.inputSchema.required, "unexpected"],
+              properties: {
+                ...tool.inputSchema.properties,
+                unexpected: { type: "string" },
+              },
+            },
+          },
+        ],
+        expected,
+      ),
+    CustomerCapabilityError,
+  );
+});

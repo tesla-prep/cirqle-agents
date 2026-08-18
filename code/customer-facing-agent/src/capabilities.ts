@@ -1,0 +1,480 @@
+import {
+  connectMcpServers,
+  MCPServerStreamableHttp,
+  type MCPServers,
+} from "@openai/agents";
+import { ClientCredentialsProvider } from "@modelcontextprotocol/sdk/client/auth-extensions.js";
+import { z } from "zod";
+
+import type {
+  CapabilityConfiguration,
+  CustomerFacingConfiguration,
+} from "./config.js";
+import {
+  communicationGuidelinesSnapshotSchema,
+  type CommunicationGuidelinesSnapshot,
+} from "./communication-guidelines.js";
+import type {
+  AutomationPermissionRecord,
+  CommunicationChannel,
+  CustomerRoutingStatusResult,
+  DestinationActivation,
+  ProviderEffectIntent,
+  ProviderEffectReceipt,
+  ReceptionRoutingDecision,
+} from "./contracts.js";
+
+const GUIDELINES_TOOL = "get_communication_guidelines";
+const CUSTOMER_ROUTING_STATUS_TOOL = "get_customer_routing_status";
+const ROUTING_DECISION_TOOL = "record_routing_decision";
+const AUTOMATION_PERMISSION_TOOL = "record_automation_permission";
+const EFFECT_INTENT_TOOL = "record_customer_effect_intent";
+const EFFECT_RECEIPT_TOOL = "record_customer_effect_receipt";
+const DESTINATION_ACTIVATION_TOOL = "record_destination_activation";
+const MAX_MCP_OUTPUT_CHARACTERS = 64 * 1024;
+
+type McpToolDefinition = Awaited<
+  ReturnType<MCPServerStreamableHttp["listTools"]>
+>[number];
+
+type JsonSchemaNode = {
+  type?: string | readonly string[];
+  properties?: Readonly<Record<string, JsonSchemaNode>>;
+  required?: readonly string[];
+  additionalProperties?: boolean;
+};
+
+type ExpectedToolContract = {
+  name: string;
+  properties: Readonly<Record<string, readonly string[]>>;
+};
+
+const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
+  {
+    name: GUIDELINES_TOOL,
+    properties: {
+      resource_id: ["string"],
+      channel: ["string"],
+      evaluated_at: ["string"],
+    },
+  },
+  {
+    name: CUSTOMER_ROUTING_STATUS_TOOL,
+    properties: {
+      provider_contact_reference: ["string"],
+      email: ["string", "null"],
+      phone: ["string", "null"],
+      crm_identity: ["string", "null"],
+    },
+  },
+  {
+    name: ROUTING_DECISION_TOOL,
+    properties: {
+      decision_id: ["string"],
+      source_event_id: ["string"],
+      turn_id: ["string"],
+      provider_contact_reference: ["string"],
+      conversation_generation_id: ["string"],
+      destination: ["string"],
+      reason: ["string"],
+      customer_status: ["string"],
+      customer_status_source_version: ["string", "null"],
+      purposes_json: ["string"],
+      evidence_json: ["string"],
+      created_at: ["string"],
+    },
+  },
+  {
+    name: AUTOMATION_PERMISSION_TOOL,
+    properties: {
+      permission_id: ["string"],
+      source_event_id: ["string"],
+      provider_contact_reference: ["string"],
+      conversation_generation_id: ["string"],
+      allowed: ["boolean"],
+      reason: ["string"],
+      evaluated_at: ["string"],
+    },
+  },
+  {
+    name: EFFECT_INTENT_TOOL,
+    properties: {
+      intent_id: ["string"],
+      decision_id: ["string"],
+      effect_kind: ["string"],
+      guidelines_resource_version: ["string", "null"],
+      created_at: ["string"],
+    },
+  },
+  {
+    name: EFFECT_RECEIPT_TOOL,
+    properties: {
+      receipt_id: ["string"],
+      decision_id: ["string"],
+      effect_kind: ["string"],
+      status: ["string"],
+      provider_reference: ["string", "null"],
+      guidelines_resource_version: ["string", "null"],
+      recorded_at: ["string"],
+    },
+  },
+  {
+    name: DESTINATION_ACTIVATION_TOOL,
+    properties: {
+      activation_id: ["string"],
+      decision_id: ["string"],
+      destination: ["string"],
+      provider_contact_reference: ["string"],
+      conversation_generation_id: ["string"],
+      source_turn_json: ["string"],
+      created_at: ["string"],
+    },
+  },
+];
+
+const customerRoutingStatusSchema = z
+  .object({
+    outcome: z.enum([
+      "matched",
+      "no_match",
+      "ambiguous",
+      "unavailable",
+      "failed",
+    ]),
+    status: z.enum(["enrolled", "prospective", "unknown"]).optional(),
+    sourceVersion: z.string().trim().min(1).max(200).nullable(),
+  })
+  .strict();
+
+const recordResultSchema = z
+  .object({
+    recordId: z.string().trim().min(1).max(300),
+    duplicate: z.boolean(),
+  })
+  .strict();
+
+export class CustomerCapabilityError extends Error {
+  constructor(readonly code: "auth" | "contract" | "timeout" | "unavailable") {
+    super(`Customer capability failed: ${code}.`);
+    this.name = "CustomerCapabilityError";
+  }
+}
+
+function createCredentials(
+  capability: CapabilityConfiguration,
+  name: string,
+): ClientCredentialsProvider {
+  const options = {
+    clientId: capability.clientId,
+    clientSecret: capability.clientSecret,
+    clientName: `cirqle-customer-facing-${name}`,
+    scope: capability.scope,
+  };
+  return Object.assign(new ClientCredentialsProvider(options), {
+    addClientAuthentication(
+      _headers: Headers,
+      parameters: URLSearchParams,
+    ): void {
+      parameters.set("client_id", options.clientId);
+      parameters.set("client_secret", options.clientSecret);
+    },
+  });
+}
+
+function createServer(options: {
+  name: string;
+  capability: CapabilityConfiguration;
+  allowedTools: readonly string[];
+  timeoutMs: number;
+}): MCPServerStreamableHttp {
+  return new MCPServerStreamableHttp({
+    name: options.name,
+    url: options.capability.mcpUrl,
+    cacheToolsList: true,
+    timeout: options.timeoutMs,
+    authProvider: createCredentials(options.capability, options.name),
+    toolFilter: { allowedToolNames: [...options.allowedTools] },
+    useStructuredContent: false,
+    errorFunction: null,
+  });
+}
+
+function exactSet(
+  actual: readonly string[] | undefined,
+  expected: readonly string[],
+): boolean {
+  return (
+    actual !== undefined &&
+    actual.length === expected.length &&
+    expected.every(item => actual.includes(item))
+  );
+}
+
+function schemaTypes(node: JsonSchemaNode | undefined): readonly string[] {
+  if (!node?.type) return [];
+  return typeof node.type === "string" ? [node.type] : node.type;
+}
+
+export function requireExactToolContracts(
+  tools: readonly McpToolDefinition[],
+  expected: readonly ExpectedToolContract[],
+): void {
+  for (const contract of expected) {
+    const tool = tools.find(candidate => candidate.name === contract.name);
+    const schema = tool?.inputSchema as JsonSchemaNode | undefined;
+    const expectedProperties = Object.keys(contract.properties);
+    if (
+      !schema ||
+      schema.type !== "object" ||
+      schema.additionalProperties !== false ||
+      !schema.properties ||
+      !exactSet(Object.keys(schema.properties), expectedProperties) ||
+      !exactSet(schema.required, expectedProperties) ||
+      expectedProperties.some(
+        property =>
+          !exactSet(
+            schemaTypes(schema.properties?.[property]),
+            contract.properties[property] ?? [],
+          ),
+      )
+    ) {
+      throw new CustomerCapabilityError("contract");
+    }
+  }
+}
+
+function parseTextResult(
+  result: Awaited<ReturnType<MCPServerStreamableHttp["callToolResult"]>>,
+): JsonValue {
+  if (
+    result.isError === true ||
+    result.content.length !== 1 ||
+    result.content[0]?.type !== "text" ||
+    typeof result.content[0].text !== "string" ||
+    result.content[0].text.length > MAX_MCP_OUTPUT_CHARACTERS
+  ) {
+    throw new CustomerCapabilityError("contract");
+  }
+  try {
+    return JSON.parse(result.content[0].text) as JsonValue;
+  } catch {
+    throw new CustomerCapabilityError("contract");
+  }
+}
+
+type JsonPrimitive = string | number | boolean | null;
+type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
+
+function classifyFailure(error: unknown): never {
+  if (error instanceof CustomerCapabilityError) throw error;
+  const name = error instanceof Error ? error.name : "";
+  if (/auth|unauthor|forbidden/i.test(name)) {
+    throw new CustomerCapabilityError("auth");
+  }
+  if (/timeout|abort/i.test(name)) {
+    throw new CustomerCapabilityError("timeout");
+  }
+  throw new CustomerCapabilityError("unavailable");
+}
+
+export class CustomerCapabilities {
+  private readonly guidelines: MCPServerStreamableHttp;
+  private readonly customerRecords: MCPServerStreamableHttp;
+  private readonly conversationState: MCPServerStreamableHttp;
+  private managedServers: MCPServers | undefined;
+  private readonly guidelinesResourceId: string;
+
+  constructor(configuration: CustomerFacingConfiguration) {
+    const timeoutMs = configuration.limits.remoteTimeoutMs;
+    this.guidelinesResourceId = configuration.guidelinesResourceId;
+    this.guidelines = createServer({
+      name: "communication-guidelines",
+      capability: configuration.capabilities.guidelines,
+      allowedTools: [GUIDELINES_TOOL],
+      timeoutMs,
+    });
+    this.customerRecords = createServer({
+      name: "customer-routing-status",
+      capability: configuration.capabilities.customerRecords,
+      allowedTools: [CUSTOMER_ROUTING_STATUS_TOOL],
+      timeoutMs,
+    });
+    this.conversationState = createServer({
+      name: "customer-conversation-state",
+      capability: configuration.capabilities.conversationState,
+      allowedTools: [
+        ROUTING_DECISION_TOOL,
+        AUTOMATION_PERMISSION_TOOL,
+        EFFECT_INTENT_TOOL,
+        EFFECT_RECEIPT_TOOL,
+        DESTINATION_ACTIVATION_TOOL,
+      ],
+      timeoutMs,
+    });
+  }
+
+  async connectAndPreflight(): Promise<void> {
+    try {
+      this.managedServers = await connectMcpServers(
+        [this.guidelines, this.customerRecords, this.conversationState],
+        {
+          connectTimeoutMs: 20_000,
+          closeTimeoutMs: 20_000,
+          connectInParallel: true,
+          strict: true,
+        },
+      );
+      const [guidelines, customerRecords, conversationState] =
+        await Promise.all([
+          this.guidelines.listTools(),
+          this.customerRecords.listTools(),
+          this.conversationState.listTools(),
+        ]);
+      requireExactToolContracts(guidelines, [TOOL_CONTRACTS[0]!]);
+      requireExactToolContracts(customerRecords, [TOOL_CONTRACTS[1]!]);
+      requireExactToolContracts(conversationState, TOOL_CONTRACTS.slice(2));
+    } catch (error) {
+      await this.close();
+      classifyFailure(error);
+    }
+  }
+
+  async getCommunicationGuidelines(
+    channel: CommunicationChannel,
+    evaluatedAt: string,
+  ): Promise<CommunicationGuidelinesSnapshot> {
+    try {
+      const result = await this.guidelines.callToolResult(
+        GUIDELINES_TOOL,
+        {
+          resource_id: this.guidelinesResourceId,
+          channel,
+          evaluated_at: evaluatedAt,
+        },
+        null,
+      );
+      return communicationGuidelinesSnapshotSchema.parse(parseTextResult(result));
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async getCustomerRoutingStatus(input: {
+    contactId: number;
+    email: string | null;
+    phone: string | null;
+    crmIdentity: string | null;
+  }): Promise<CustomerRoutingStatusResult> {
+    try {
+      const result = await this.customerRecords.callToolResult(
+        CUSTOMER_ROUTING_STATUS_TOOL,
+        {
+          provider_contact_reference: String(input.contactId),
+          email: input.email,
+          phone: input.phone,
+          crm_identity: input.crmIdentity,
+        },
+        null,
+      );
+      const parsed = customerRoutingStatusSchema.parse(parseTextResult(result));
+      if (parsed.outcome === "matched" && parsed.status) {
+        return { status: parsed.status, sourceVersion: parsed.sourceVersion };
+      }
+      if (parsed.outcome === "no_match") {
+        return { status: "unknown", sourceVersion: parsed.sourceVersion };
+      }
+      return { status: "unavailable", sourceVersion: parsed.sourceVersion };
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async recordRoutingDecision(decision: ReceptionRoutingDecision): Promise<void> {
+    await this.record(ROUTING_DECISION_TOOL, {
+      decision_id: decision.decisionId,
+      source_event_id: decision.sourceEventId,
+      turn_id: decision.turnId,
+      provider_contact_reference: String(decision.contactId),
+      conversation_generation_id: decision.conversationGenerationId,
+      destination: decision.destination,
+      reason: decision.reason,
+      customer_status: decision.customerStatus,
+      customer_status_source_version: decision.customerStatusSourceVersion,
+      purposes_json: JSON.stringify(decision.purposes),
+      evidence_json: JSON.stringify(decision.evidence),
+      created_at: decision.createdAt,
+    });
+  }
+
+  async recordAutomationPermission(
+    record: AutomationPermissionRecord,
+  ): Promise<void> {
+    await this.record(AUTOMATION_PERMISSION_TOOL, {
+      permission_id: record.permissionId,
+      source_event_id: record.sourceEventId,
+      provider_contact_reference: String(record.contactId),
+      conversation_generation_id: record.conversationGenerationId,
+      allowed: record.allowed,
+      reason: record.reason,
+      evaluated_at: record.evaluatedAt,
+    });
+  }
+
+  async recordEffectReceipt(receipt: ProviderEffectReceipt): Promise<void> {
+    await this.record(EFFECT_RECEIPT_TOOL, {
+      receipt_id: receipt.receiptId,
+      decision_id: receipt.decisionId,
+      effect_kind: receipt.kind,
+      status: receipt.status,
+      provider_reference: receipt.providerReference,
+      guidelines_resource_version: receipt.guidelinesResourceVersion,
+      recorded_at: receipt.recordedAt,
+    });
+  }
+
+  async recordEffectIntent(intent: ProviderEffectIntent): Promise<void> {
+    await this.record(EFFECT_INTENT_TOOL, {
+      intent_id: intent.intentId,
+      decision_id: intent.decisionId,
+      effect_kind: intent.kind,
+      guidelines_resource_version: intent.guidelinesResourceVersion,
+      created_at: intent.createdAt,
+    });
+  }
+
+  async recordDestinationActivation(
+    activation: DestinationActivation,
+  ): Promise<void> {
+    await this.record(DESTINATION_ACTIVATION_TOOL, {
+      activation_id: activation.activationId,
+      decision_id: activation.decisionId,
+      destination: activation.destination,
+      provider_contact_reference: String(activation.originalTurn.contactId),
+      conversation_generation_id: activation.conversationGenerationId,
+      source_turn_json: JSON.stringify(activation.originalTurn),
+      created_at: activation.createdAt,
+    });
+  }
+
+  private async record(
+    toolName: string,
+    payload: Readonly<Record<string, JsonPrimitive>>,
+  ): Promise<void> {
+    try {
+      const result = await this.conversationState.callToolResult(
+        toolName,
+        payload,
+        null,
+      );
+      recordResultSchema.parse(parseTextResult(result));
+    } catch (error) {
+      classifyFailure(error);
+    }
+  }
+
+  async close(): Promise<void> {
+    const managedServers = this.managedServers;
+    this.managedServers = undefined;
+    if (managedServers) await managedServers.close().catch(() => undefined);
+  }
+}
