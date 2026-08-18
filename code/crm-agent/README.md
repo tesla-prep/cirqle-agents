@@ -1,16 +1,30 @@
 # CRM Update Agent
 
-CRM Update Agent accepts completed sales or support outcomes from approved agents over MCP, conversational HubSpot requests from approved MCP callers, and direct conversations from allowlisted Telegram users. The surfaces have separate agents and separate HubSpot capabilities.
+CRM Update Agent accepts completed sales or support outcomes from approved agents over MCP, conversational HubSpot requests from approved MCP callers, and Telegram conversations from the configured review group or allowlisted private users. The surfaces have separate agents and separate HubSpot capabilities.
 
 ## Surfaces
 
 - Agent-to-agent: stateless streamable HTTP MCP tool `record_conversation_outcome` under scope `crm.update`. Every approved source has a separate client identity and its own token.
 - Caller-to-agent: MCP tool `ask_crm` under scope `crm.converse`, reaching the same official HubSpot capability the Telegram surface uses. Reachable with the same configured token mechanism. One call is one durable turn: there is no server-side session, the caller supplies prior turns in `conversation`, and repeating a `requestId` replays the first answer instead of acting twice.
-- Telegram: text-only messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained in a Temporal workflow per chat for the configured TTL.
+- Telegram: text-only replies to the bot and explicit bot mentions from any human in `CRM_AGENT_TELEGRAM_CHAT_ID`, plus private messages from `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. The configured group is the only proposal review chat. The model decides whether to answer naturally, ask for missing information, or call one or more tools from the official HubSpot MCP. Non-terminal replies are retained in a Temporal workflow per chat for the configured TTL.
 - Approved-agent HubSpot path: outbound Learning Center MCP uses a dedicated client identity, scope `hubspot.crm.update`, and an exact one-tool allowlist. Startup fails closed when the remote contract drifts.
-- Telegram HubSpot path: outbound `https://mcp.hubspot.com` uses user-delegated OAuth 2.1 with PKCE. Every tool dynamically returned for the authenticated HubSpot user is available; the application applies no tool-name allowlist.
+- Telegram HubSpot path: read resolution through outbound `https://mcp.hubspot.com` uses user-delegated OAuth 2.1 with PKCE and exposes only read-prefixed official tools. Explicit supported mutation requests from the same chat are interpreted against those reads and applied through the authorization-bound HubSpot REST mutation gateway.
 
 ## Authentication
+
+Telegram group membership is the review-chat authorization boundary: every
+human whose message or callback originates in `CRM_AGENT_TELEGRAM_CHAT_ID` can
+review proposals or make conversational HubSpot requests. In private chats,
+the sender must remain in `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. Other groups,
+channels, and private users are denied. Telegram Group Privacy Mode must be off
+so explicit `@crm_update_cirqle_bot` mentions are delivered reliably. The
+application ignores ordinary group discussion before starting a workflow and
+only processes replies to its own messages, explicit mentions, proposal inline
+actions, and the exact batch commands `/approve_all` and `/reject_all`. Similar
+natural-language phrases are ordinary conversation and never trigger a batch
+decision. The commands process all current unresolved proposals mapped to the
+review chat across all scan batches; only the latest version in each proposal
+lineage is current. Guest Chat Mode may remain enabled for guest invocations.
 
 `CRM_AGENT_BEARER_CLIENTS` names one token per caller, with the scopes that token carries. Lookup is by SHA-256 digest, so the token itself is never held in memory or compared byte by byte.
 
@@ -31,7 +45,7 @@ The reconciliation worker uses its own read-only GBrain OAuth client rather than
 
 A token carries only the scopes its client is configured for, and each request builds an MCP server holding only the tools those scopes grant. A tool the caller cannot use is never listed, so a calling model does not plan around a capability it does not have. Asking for a scope the client does not hold is `invalid_scope` rather than a silent narrowing.
 
-`crm.converse` is a much larger grant than `crm.update`: it reaches every official HubSpot tool the authenticated account exposes, including writes. Issue it to people, not to the sales and support agents, which need `crm.update` only.
+`crm.converse` is a much larger grant than `crm.update`: it can resolve CRM reads and authorize supported direct mutations through the constrained mutation gateway. Issue it to people, not to the sales and support agents, which need `crm.update` only.
 
 Splitting `crm.converse` further, so that one caller reads and another writes, is not implemented. It needs a per-tier allowlist over the official HubSpot tool names, and those names are only known at runtime from the authenticated account. Nothing holds `crm.converse` yet, so adding tiers stays cheap until the first credential is issued.
 

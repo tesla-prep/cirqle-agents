@@ -2,10 +2,13 @@ import {
   renderTelegramRichHtml,
   splitTelegramRichHtml,
 } from "@cirqle/telegram";
-import { Bot } from "grammy";
+import { Bot, InlineKeyboard } from "grammy";
 
 import type { CrmProposal, CrmProposalBatch } from "./proposals.js";
-import type { ProposalMessageMapping } from "./review.js";
+import {
+  TELEGRAM_REVIEW_CALLBACK_DATA,
+  type ProposalMessageMapping,
+} from "./review.js";
 
 const OBJECT_NAMES = {
   contact: "contact",
@@ -194,6 +197,14 @@ function renderProposalReview(proposal: CrmProposal): string {
   return lines.join("\n");
 }
 
+function proposalReviewKeyboard(proposal: CrmProposal): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  if (proposal.reviewStatus === "pending") {
+    keyboard.text("✅ Approve", TELEGRAM_REVIEW_CALLBACK_DATA.approve);
+  }
+  return keyboard.text("❌ Reject", TELEGRAM_REVIEW_CALLBACK_DATA.reject);
+}
+
 export interface PublishedProposalBatch {
   proposalBatchId: string;
   mappings: ProposalMessageMapping[];
@@ -212,12 +223,20 @@ export class TelegramReviewPublisher {
   private async publishMessage(
     markdown: string,
     proposalIds: string[],
+    keyboard?: InlineKeyboard,
   ): Promise<ProposalMessageMapping[]> {
     const mappings: ProposalMessageMapping[] = [];
     const messages = splitTelegramRichHtml(renderTelegramRichHtml(markdown));
-    for (const html of messages) {
-      const message = await this.bot.api.sendRichMessage(this.chatId, { html });
+    for (const [index, html] of messages.entries()) {
+      const message = await this.bot.api.sendRichMessage(
+        this.chatId,
+        { html },
+        keyboard && index === messages.length - 1
+          ? { reply_markup: keyboard }
+          : undefined,
+      );
       mappings.push({
+        telegramChatId: this.chatId,
         telegramMessageId: message.message_id,
         proposalIds,
       });
@@ -233,9 +252,11 @@ export class TelegramReviewPublisher {
     );
     for (const proposal of batch.proposals) {
       mappings.push(
-        ...(await this.publishMessage(renderProposalReview(proposal), [
-          proposal.proposalId,
-        ])),
+        ...(await this.publishMessage(
+          renderProposalReview(proposal),
+          [proposal.proposalId],
+          proposalReviewKeyboard(proposal),
+        )),
       );
     }
     return { proposalBatchId: batch.proposalBatchId, mappings };

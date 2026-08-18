@@ -16,15 +16,14 @@ export const reviewInterpreterOutputSchema = z
       "approve",
       "reject",
       "correct",
-      "comment",
-      "batch_approve",
-      "batch_reject",
+      "explain",
       "clarify",
       "not_review",
     ]),
     proposalIds: z.array(z.string().trim().min(1)).max(100),
     comment: z.string().max(10_000).nullable(),
     corrections: z.array(correctionSchema).max(20),
+    explanation: z.string().trim().min(1).max(10_000).nullable(),
     clarificationQuestion: z.string().trim().min(1).max(2_000).nullable(),
   })
   .strict();
@@ -33,15 +32,55 @@ export type ReviewInterpreterOutput = z.infer<
   typeof reviewInterpreterOutputSchema
 >;
 
+export const TELEGRAM_REVIEW_CALLBACK_DATA = {
+  approve: "crm-review:approve",
+  reject: "crm-review:reject",
+} as const;
+
+export type TelegramReviewAction =
+  | keyof typeof TELEGRAM_REVIEW_CALLBACK_DATA
+  | "batch_approve"
+  | "batch_reject";
+
+export function telegramReviewActionForCallback(
+  callbackData: string,
+): TelegramReviewAction | undefined {
+  if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.approve) return "approve";
+  if (callbackData === TELEGRAM_REVIEW_CALLBACK_DATA.reject) return "reject";
+  return undefined;
+}
+
+const TELEGRAM_BATCH_REVIEW_COMMAND =
+  /^\/(approve_all|reject_all)(?:@([a-z0-9_]+))?$/i;
+
+export function telegramReviewActionForCommand(
+  text: string,
+  botUsername: string | undefined,
+): TelegramReviewAction | undefined {
+  const match = TELEGRAM_BATCH_REVIEW_COMMAND.exec(text.trim());
+  const command = match?.[1]?.toLowerCase();
+  const targetUsername = match?.[2]?.toLowerCase();
+  if (!command) return undefined;
+  if (
+    targetUsername !== undefined &&
+    targetUsername !== botUsername?.toLowerCase()
+  ) {
+    return undefined;
+  }
+  return command === "approve_all" ? "batch_approve" : "batch_reject";
+}
+
 export interface TelegramReviewInput {
   chatId: number;
   messageId: number;
   senderUserId: number;
   text: string;
   replyToMessageId?: number;
+  action?: TelegramReviewAction;
 }
 
 export interface ProposalMessageMapping {
+  telegramChatId?: number;
   telegramMessageId: number;
   proposalIds: string[];
 }
@@ -68,6 +107,7 @@ export interface ReviewDecisionRecord {
 export interface ReviewUpdateResult {
   handled: boolean;
   message?: string;
+  finalizedTelegramMessageIds?: number[];
 }
 
 const PROPOSAL_ID_PATTERN = /(?:crm_proposal_[a-f0-9]{64}|crm_lineage_[a-f0-9]{64}_v\d+)/gi;
@@ -109,6 +149,26 @@ export function referencedProposalIds(input: {
     }
   }
   return [...ids].sort();
+}
+
+export function currentUnresolvedProposalIds(input: {
+  proposals: readonly CrmProposal[];
+  proposalIdsForChat: ReadonlySet<string>;
+  finallyDecidedProposalIds: ReadonlySet<string>;
+}): string[] {
+  const currentByLineage = new Map<string, CrmProposal>();
+  for (const proposal of input.proposals) {
+    const current = currentByLineage.get(proposal.lineageId);
+    if (!current || proposal.version > current.version) {
+      currentByLineage.set(proposal.lineageId, proposal);
+    }
+  }
+  return [...currentByLineage.values()]
+    .filter(proposal =>
+      input.proposalIdsForChat.has(proposal.proposalId) &&
+      !input.finallyDecidedProposalIds.has(proposal.proposalId)
+    )
+    .map(proposal => proposal.proposalId);
 }
 
 export function createCorrectedProposal(
