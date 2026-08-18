@@ -5,6 +5,7 @@ import {
   type BotError,
   type Context,
 } from "grammy";
+import type { InlineQueryResult } from "grammy/types";
 
 import type { CrmApplication, TelegramResult } from "./application.js";
 import type { CrmResult } from "./contracts.js";
@@ -15,7 +16,10 @@ import {
   splitTelegramRichHtml,
   TelegramThinkingDraft,
 } from "@cirqle/telegram";
-import { normalizeTelegramText } from "./telegram-text.js";
+import {
+  normalizeTelegramGuestText,
+  normalizeTelegramText,
+} from "./telegram-text.js";
 import {
   TELEGRAM_REVIEW_CALLBACK_DATA,
   telegramReviewActionForCallback,
@@ -85,6 +89,29 @@ function renderResult(result: TelegramResult): RenderedTelegramResult {
   const action = result.result.status === "created" ? "created" : "updated";
   return {
     message: `CRM record ${action}: ${result.result.recordId}.${taskSuffix(result.result)}`,
+  };
+}
+
+function guestReply(
+  updateId: number,
+  renderedResult: RenderedTelegramResult,
+  modelName: string,
+): InlineQueryResult {
+  const footer =
+    renderedResult.workedMs === undefined
+      ? ""
+      : renderTelegramAgentRunFooter(modelName, renderedResult.workedMs);
+  const [html = TECHNICAL_ERROR] = splitTelegramRichHtml(
+    renderTelegramRichHtml(renderedResult.message) + footer,
+  );
+  return {
+    type: "article",
+    id: `crm-${updateId}`,
+    title: "CRM Update Agent",
+    input_message_content: {
+      message_text: html,
+      parse_mode: "HTML",
+    },
   };
 }
 
@@ -173,6 +200,56 @@ export function createCrmTelegramBot(
       }
     },
   );
+  bot.on("guest_message:text", async context => {
+    const message = normalizeTelegramGuestText(context.update);
+    if (!message) {
+      await context.answerGuestQuery(
+        guestReply(
+          context.update.update_id,
+          { message: "Only text messages are supported." },
+          modelName,
+        ),
+      );
+      return;
+    }
+    try {
+      const result = await application.handleTelegramText(message);
+      if (result.kind === "review") {
+        await removeReviewKeyboards(
+          context,
+          message.chatId,
+          result.finalizedTelegramMessageIds,
+        );
+      }
+      await context.answerGuestQuery(
+        guestReply(context.update.update_id, renderResult(result), modelName),
+      );
+    } catch (error) {
+      console.error("crm_telegram_guest_message_failed", {
+        errorName: error instanceof Error ? error.name : "UnknownError",
+        errorCode:
+          error instanceof CrmRunEvidenceError ? error.code : undefined,
+      });
+      await context
+        .answerGuestQuery(
+          guestReply(
+            context.update.update_id,
+            { message: TECHNICAL_ERROR },
+            modelName,
+          ),
+        )
+        .catch(() => undefined);
+    }
+  });
+  bot.on("guest_message", async context => {
+    await context.answerGuestQuery(
+      guestReply(
+        context.update.update_id,
+        { message: "Only text messages are supported." },
+        modelName,
+      ),
+    );
+  });
   bot.on("message:text", async context => {
     const message = normalizeTelegramText(context.update);
     if (!message) {

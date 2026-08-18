@@ -18,7 +18,9 @@ review proposals or make conversational HubSpot requests. In private chats,
 the sender must remain in `CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS`. Other groups,
 channels, and private users are denied. Keep Telegram Group Privacy Mode on so
 ordinary group discussion is not delivered to the bot; replies, commands, and
-inline actions remain available.
+inline actions remain available. Enable Guest Chat Mode in BotFather so an
+`@crm_update_cirqle_bot` mention reaches the same authorized group workflow as
+a `guest_message`; mentions from every other chat are still denied.
 
 `CRM_AGENT_BEARER_CLIENTS` names one token per caller, with the scopes that token carries. Lookup is by SHA-256 digest, so the token itself is never held in memory or compared byte by byte.
 
