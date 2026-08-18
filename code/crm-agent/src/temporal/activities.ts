@@ -19,10 +19,6 @@ import {
 import type { TelegramReviewPublisher } from "../telegram-review.js";
 import type { CrmMutationGateway } from "../mutation-gateway.js";
 import {
-  directRequestInterpretationSchema,
-  directRequestPrompt,
-} from "../direct-request.js";
-import {
   reconcileGBrain,
   type GBrainRevisionReader,
 } from "../reconciliation.js";
@@ -38,10 +34,6 @@ export function createCrmActivities(input: {
   reviewInterpreterAgent: Agent<
     CrmRunState,
     typeof reviewInterpreterOutputSchema
-  >;
-  directRequestInterpreterAgent: Agent<
-    CrmRunState,
-    typeof directRequestInterpretationSchema
   >;
   telegramReviewPublisher: TelegramReviewPublisher;
   mutationGateway: CrmMutationGateway;
@@ -127,11 +119,5 @@ export function createCrmActivities(input: {
       ),
     applyCrmMutation: async authorization =>
       await input.mutationGateway.apply(authorization),
-    interpretDirectRequest: async request =>
-      await input.runtime.runDirectRequestInterpreter(
-        input.directRequestInterpreterAgent,
-        directRequestPrompt(request),
-        request,
-      ),
   };
 }
