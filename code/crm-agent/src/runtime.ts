@@ -15,6 +15,10 @@ import {
   requireBoundHubSpotToolArguments,
 } from "./hubspot-mcp.js";
 import { parseTelegramModelOutput } from "./telegram-model-output.js";
+import {
+  proposalBuilderOutputSchema,
+  type ProposalBuilderOutput,
+} from "./proposals.js";
 
 type RunSource = "approved_agent" | "telegram" | "mcp";
 export type CrmRunState = {
@@ -138,6 +142,22 @@ export class CrmAgentRuntime {
       throw new CrmRunEvidenceError("invalid_model_output");
     }
     throw new CrmRunEvidenceError("tool_missing");
+  }
+
+  async runProposalBuilder(
+    agent: Agent<CrmRunState, typeof proposalBuilderOutputSchema>,
+    input: string,
+  ): Promise<ProposalBuilderOutput> {
+    const result = await this.runner.run(agent, input, {
+      context: {
+        source: "approved_agent",
+        expectedOutcomeId: "proposal-builder",
+        expectedProducer: "reconciliation",
+      },
+      maxTurns: this.maxTurns,
+      signal: AbortSignal.timeout(this.runTimeoutMs),
+    });
+    return proposalBuilderOutputSchema.parse(result.finalOutput);
   }
 
   async close(): Promise<void> {

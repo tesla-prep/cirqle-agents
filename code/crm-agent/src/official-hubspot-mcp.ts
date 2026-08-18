@@ -6,7 +6,15 @@ import {
 } from "@openai/agents";
 
 import type { CrmAgentConfiguration } from "./config.js";
+import { CRM_PROPOSAL_BUILDER_AGENT_NAME } from "./crm-agent.js";
 import { HubSpotOAuthProvider } from "./hubspot-oauth.js";
+
+const READ_ONLY_TOOL_PREFIX =
+  /^(get|list|search|find|fetch|read|retrieve|lookup|query|describe|count|inspect)[_-]/i;
+
+function isReadOnlyOfficialHubSpotTool(name: string): boolean {
+  return READ_ONLY_TOOL_PREFIX.test(name);
+}
 
 class OfficialHubSpotMcpError extends Error {
   constructor(readonly code: "connect" | "no_tools") {
@@ -28,6 +36,9 @@ export class OfficialHubSpotMcpConnection {
       cacheToolsList: true,
       timeout: this.timeoutMs,
       authProvider: new HubSpotOAuthProvider(configuration.officialHubSpot),
+      toolFilter: async ({ agent }, tool) =>
+        agent.name !== CRM_PROPOSAL_BUILDER_AGENT_NAME ||
+        isReadOnlyOfficialHubSpotTool(tool.name),
       useStructuredContent: false,
       errorFunction: null,
     });

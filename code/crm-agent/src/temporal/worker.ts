@@ -8,6 +8,7 @@ import type { CrmAgentConfiguration } from "../config.js";
 import {
   createApprovedOutcomeAgent,
   createMcpConversationAgent,
+  createProposalBuilderAgent,
   createTelegramHubSpotAgent,
 } from "../crm-agent.js";
 import { GBrainMcpConnection } from "../gbrain-mcp.js";
@@ -54,6 +55,10 @@ export async function startCrmWorker(
         configuration.modelName,
       ),
       mcpConversationAgent: createMcpConversationAgent(
+        officialHubSpot.servers,
+        configuration.modelName,
+      ),
+      proposalBuilderAgent: createProposalBuilderAgent(
         officialHubSpot.servers,
         configuration.modelName,
       ),

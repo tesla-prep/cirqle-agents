@@ -23,6 +23,7 @@ import {
   type CrmTelegramTurnInput,
   type CrmWorkflowActivities,
 } from "./workflow-contracts.js";
+import { calculateApprovalReadiness } from "../readiness.js";
 
 const { processApprovedOutcome } = proxyActivities<
   Pick<CrmWorkflowActivities, "processApprovedOutcome">
@@ -54,6 +55,18 @@ const { processMcpConversation } = proxyActivities<
 
 const { reconcileGBrain } = proxyActivities<
   Pick<CrmWorkflowActivities, "reconcileGBrain">
+>({
+  startToCloseTimeout: "4 minutes",
+  scheduleToCloseTimeout: "12 minutes",
+  retry: {
+    maximumAttempts: 3,
+    initialInterval: "2 seconds",
+    maximumInterval: "30 seconds",
+  },
+});
+
+const { buildProposalBatch } = proxyActivities<
+  Pick<CrmWorkflowActivities, "buildProposalBatch">
 >({
   startToCloseTimeout: "4 minutes",
   scheduleToCloseTimeout: "12 minutes",
@@ -104,13 +117,18 @@ export async function crmReconciliationWorkflow(
   let sourceFingerprints = { ...input.sourceFingerprints };
   let completedScans = input.completedScans ?? 0;
   let failedScans = input.failedScans ?? 0;
+  const reviewHistory = [...(input.reviewHistory ?? [])];
+  const finalDecisions = [...(input.finalDecisions ?? [])];
   let lastBatch: CrmReconciliationWorkflowState["lastBatch"];
+  let lastProposalBatch: CrmReconciliationWorkflowState["lastProposalBatch"];
 
   setHandler(reconciliationStateQuery, () => ({
     checkpoint,
     completedScans,
     failedScans,
+    readiness: calculateApprovalReadiness(finalDecisions),
     ...(lastBatch ? { lastBatch } : {}),
+    ...(lastProposalBatch ? { lastProposalBatch } : {}),
   }));
 
   for (let scansInRun = 0; ; scansInRun += 1) {
@@ -121,7 +139,12 @@ export async function crmReconciliationWorkflow(
         cutoff,
         sourceFingerprints,
       });
+      const proposalBatch = await buildProposalBatch({
+        reconciliation: batch,
+        reviewHistory,
+      });
       lastBatch = batch;
+      lastProposalBatch = proposalBatch;
       sourceFingerprints = batch.sourceFingerprints;
       checkpoint = batch.cutoff;
       completedScans += 1;
@@ -137,6 +160,8 @@ export async function crmReconciliationWorkflow(
         sourceFingerprints,
         completedScans,
         failedScans,
+        reviewHistory,
+        finalDecisions,
       });
     }
   }
