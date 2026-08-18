@@ -23,6 +23,12 @@ import {
   reviewInterpreterOutputSchema,
   type ReviewInterpreterOutput,
 } from "./review.js";
+import {
+  directRequestInterpretationSchema,
+  type DirectRequestInterpretation,
+  type DirectRequestInterpretationInput,
+  type DirectRequestExecutionResult,
+} from "./direct-request.js";
 
 type RunSource = "approved_agent" | "telegram" | "mcp";
 export type CrmRunState = {
@@ -48,7 +54,8 @@ type CrmRunOptions = Pick<
 
 export type CrmRunResult =
   | { kind: "terminal"; result: CrmResult }
-  | { kind: "conversation"; message: string; workedMs: number };
+  | { kind: "conversation"; message: string; workedMs: number }
+  | { kind: "direct"; result: DirectRequestExecutionResult };
 
 export class CrmRunEvidenceError extends Error {
   constructor(
@@ -178,6 +185,26 @@ export class CrmAgentRuntime {
       signal: AbortSignal.timeout(this.runTimeoutMs),
     });
     return reviewInterpreterOutputSchema.parse(result.finalOutput);
+  }
+
+  async runDirectRequestInterpreter(
+    agent: Agent<CrmRunState, typeof directRequestInterpretationSchema>,
+    input: string,
+    request: Pick<
+      DirectRequestInterpretationInput,
+      "channel" | "requesterId"
+    >,
+  ): Promise<DirectRequestInterpretation> {
+    const result = await this.runner.run(agent, input, {
+      context: {
+        source: request.channel,
+        expectedOutcomeId: "direct-request-interpreter",
+        expectedProducer: request.requesterId,
+      },
+      maxTurns: this.maxTurns,
+      signal: AbortSignal.timeout(this.runTimeoutMs),
+    });
+    return directRequestInterpretationSchema.parse(result.finalOutput);
   }
 
   async close(): Promise<void> {

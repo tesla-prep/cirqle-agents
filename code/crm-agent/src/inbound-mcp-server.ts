@@ -77,7 +77,9 @@ function createServer(
         const payload =
           result.kind === "terminal"
             ? { status: "recorded", result: result.result }
-            : { status: "answered", message: result.message };
+            : result.kind === "direct"
+              ? { status: "direct_request", result: result.result }
+              : { status: "answered", message: result.message };
         return {
           content: [{ type: "text" as const, text: JSON.stringify(payload) }],
         };

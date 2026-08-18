@@ -35,8 +35,14 @@ import {
 import { calculateApprovalReadiness } from "../readiness.js";
 import type {
   ApprovedProposalAuthorization,
+  AuthorizedDirectRequestEnvelope,
   CrmMutationOutcome,
 } from "../mutation-gateway.js";
+import {
+  requireDirectAuthorizationBinding,
+  type DirectRequestExecutionResult,
+  type DirectRequestInterpretationInput,
+} from "../direct-request.js";
 
 const { processApprovedOutcome } = proxyActivities<
   Pick<CrmWorkflowActivities, "processApprovedOutcome">
@@ -114,6 +120,14 @@ const { applyCrmMutation } = proxyActivities<
   retry: { maximumAttempts: 1 },
 });
 
+const { interpretDirectRequest } = proxyActivities<
+  Pick<CrmWorkflowActivities, "interpretDirectRequest">
+>({
+  startToCloseTimeout: "3 minutes",
+  scheduleToCloseTimeout: "4 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
 const reconciliationStateQuery =
   defineQuery<CrmReconciliationWorkflowState>(
     CRM_RECONCILIATION_STATE_QUERY,
@@ -147,6 +161,67 @@ function preferenceFor(
   };
 }
 
+async function executeDirectRequest(
+  input: DirectRequestInterpretationInput,
+): Promise<DirectRequestExecutionResult> {
+  const interpretation = await interpretDirectRequest(input);
+  if (interpretation.intent === "not_mutation") {
+    return { status: "not_direct" };
+  }
+  if (interpretation.intent === "clarification") {
+    return {
+      status: "clarification",
+      message:
+        interpretation.clarificationQuestion ??
+        "Which CRM record and exact value should be changed?",
+    };
+  }
+  let resolved: ReturnType<typeof requireDirectAuthorizationBinding>;
+  try {
+    resolved = requireDirectAuthorizationBinding(interpretation, input);
+  } catch {
+    return {
+      status: "clarification",
+      message: "Please state the exact CRM operation and values to apply.",
+    };
+  }
+  const authorizedAt = new Date().toISOString();
+  const authorization: AuthorizedDirectRequestEnvelope = {
+    kind: "direct_request",
+    authorizationId: `${input.channel}:${input.requesterId}:${input.requestId}`,
+    source: {
+      channel: input.channel,
+      requesterId: input.requesterId,
+      requestId: input.requestId,
+    },
+    statedOperation: resolved.statedOperation,
+    statedValues: resolved.statedValues,
+    authorizationBasis: resolved.authorizationBasis,
+    authorizedAt,
+    objectType: resolved.objectType,
+    targetRecordId: resolved.targetRecordId,
+    operation: resolved.operation,
+  };
+  let outcome: CrmMutationOutcome;
+  try {
+    outcome = await applyCrmMutation(authorization);
+  } catch {
+    outcome = {
+      authorizationId: authorization.authorizationId,
+      status: "unknown",
+      oldValues: {},
+      completedAt: authorizedAt,
+    };
+  }
+  return {
+    status: outcome.status,
+    authorizationId: outcome.authorizationId,
+    recordId: outcome.status === "applied" ? outcome.receipt.recordId : null,
+    oldValues: outcome.oldValues,
+    completedAt: outcome.completedAt,
+  };
+}
+
 export async function crmApprovedOutcomeWorkflow(
   input: CrmApprovedOutcomeWorkflowInput,
 ) {
@@ -160,6 +235,16 @@ export async function crmApprovedOutcomeWorkflow(
 export async function crmMcpConversationWorkflow(
   input: CrmMcpConversationWorkflowInput,
 ): Promise<CrmRunResult> {
+  const direct = await executeDirectRequest({
+    channel: "mcp",
+    requesterId: input.clientId,
+    requestId: input.requestId,
+    text: input.question,
+    conversation: input.conversation,
+  });
+  if (direct.status !== "not_direct") {
+    return { kind: "direct", result: direct };
+  }
   return await processMcpConversation({
     ...input,
     outcomeId: `mcp-${input.clientId}-${input.requestId}`,
@@ -619,20 +704,40 @@ export async function crmTelegramConversationWorkflow(
       await precedingTurn;
       try {
         outcomeId ??= `telegram-${turn.chatId}-${turn.messageId}`;
-        const result = await processTelegramTurn({
-          ...turn,
-          outcomeId,
-          producer: `telegram-user-${turn.senderUserId}`,
+        const direct = await executeDirectRequest({
+          channel: "telegram",
+          requesterId: String(turn.senderUserId),
+          requestId: `${turn.chatId}:${turn.messageId}`,
+          text: turn.text,
           conversation: turns,
         });
-        if (result.kind === "terminal") {
+        const result: CrmRunResult = direct.status === "not_direct"
+          ? await processTelegramTurn({
+              ...turn,
+              outcomeId,
+              producer: `telegram-user-${turn.senderUserId}`,
+              conversation: turns,
+            })
+          : { kind: "direct", result: direct };
+        if (
+          result.kind === "terminal" ||
+          (result.kind === "direct" &&
+            result.result.status !== "clarification")
+        ) {
           outcomeId = undefined;
           turns = [];
         } else {
+          const assistantText =
+            result.kind === "conversation"
+              ? result.message
+              : result.kind === "direct" &&
+                  result.result.status === "clarification"
+                ? result.result.message
+                : "Please clarify the CRM request.";
           turns = [
             ...turns,
             { role: "user", text: turn.text },
-            { role: "assistant", text: result.message },
+            { role: "assistant", text: assistantText },
           ];
         }
         return result;

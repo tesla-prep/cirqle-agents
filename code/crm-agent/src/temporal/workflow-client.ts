@@ -15,6 +15,7 @@ import {
 } from "@temporalio/common";
 import { classifyTemporalClientFailure } from "@cirqle/orchestration";
 import { z } from "zod";
+import { directRequestExecutionResultSchema } from "../direct-request.js";
 
 import type { CrmTemporalConfiguration } from "../config.js";
 import { crmResultSchema, type CrmResult } from "../contracts.js";
@@ -43,6 +44,12 @@ const crmRunResultSchema = z.discriminatedUnion("kind", [
       kind: z.literal("conversation"),
       message: z.string().min(1),
       workedMs: z.number().int().nonnegative(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("direct"),
+      result: directRequestExecutionResultSchema,
     })
     .strict(),
 ]);
