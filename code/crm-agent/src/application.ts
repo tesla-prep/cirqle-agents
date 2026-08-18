@@ -20,6 +20,7 @@ export type CrmConversationResult =
 export type TelegramResult =
   | { kind: "terminal"; result: CrmResult }
   | { kind: "conversation"; message: string; workedMs: number }
+  | { kind: "review"; message: string }
   | { kind: "unauthorized" }
   | { kind: "invalid_text" }
   | { kind: "busy" };
@@ -41,6 +42,10 @@ export class CrmApplication {
       senderUserId !== undefined &&
       this.configuration.allowedTelegramUserIds.has(senderUserId)
     );
+  }
+
+  isTelegramChatAuthorized(chatId: number): boolean {
+    return chatId === this.configuration.telegramChatId;
   }
 
   async handleApprovedAgentOutcome(
@@ -84,12 +89,14 @@ export class CrmApplication {
       messageId: number;
       senderUserId?: number;
       text: string;
+      replyToMessageId?: number;
     },
     progress?: CrmRunProgressSink,
   ): Promise<TelegramResult> {
     const senderUserId = input.senderUserId;
     if (
       senderUserId === undefined ||
+      !this.isTelegramChatAuthorized(input.chatId) ||
       !this.isTelegramUserAuthorized(senderUserId)
     ) {
       return { kind: "unauthorized" };
@@ -100,6 +107,21 @@ export class CrmApplication {
       text.length > this.configuration.limits.maxTextCharacters
     ) {
       return { kind: "invalid_text" };
+    }
+    const review = await this.temporal.executeTelegramReviewMessage({
+      chatId: input.chatId,
+      messageId: input.messageId,
+      senderUserId,
+      text,
+      ...(input.replyToMessageId === undefined
+        ? {}
+        : { replyToMessageId: input.replyToMessageId }),
+    });
+    if (review.handled) {
+      return {
+        kind: "review",
+        message: review.message ?? "The review message was recorded.",
+      };
     }
     const admitted = await this.admission.run(
       `telegram:${input.chatId}`,

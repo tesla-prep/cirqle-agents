@@ -19,6 +19,10 @@ import {
   proposalBuilderOutputSchema,
   type ProposalBuilderOutput,
 } from "./proposals.js";
+import {
+  reviewInterpreterOutputSchema,
+  type ReviewInterpreterOutput,
+} from "./review.js";
 
 type RunSource = "approved_agent" | "telegram" | "mcp";
 export type CrmRunState = {
@@ -158,6 +162,22 @@ export class CrmAgentRuntime {
       signal: AbortSignal.timeout(this.runTimeoutMs),
     });
     return proposalBuilderOutputSchema.parse(result.finalOutput);
+  }
+
+  async runReviewInterpreter(
+    agent: Agent<CrmRunState, typeof reviewInterpreterOutputSchema>,
+    input: string,
+  ): Promise<ReviewInterpreterOutput> {
+    const result = await this.runner.run(agent, input, {
+      context: {
+        source: "telegram",
+        expectedOutcomeId: "review-interpreter",
+        expectedProducer: "telegram-reviewer",
+      },
+      maxTurns: 1,
+      signal: AbortSignal.timeout(this.runTimeoutMs),
+    });
+    return reviewInterpreterOutputSchema.parse(result.finalOutput);
   }
 
   async close(): Promise<void> {

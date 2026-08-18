@@ -47,6 +47,11 @@ const loopbackOAuthRedirectUrl = z.url().refine((value) => {
 });
 const absolutePath = z.string().trim().min(1).refine(isAbsolute);
 const telegramUserId = z.coerce.number().int().positive();
+const telegramChatId = z.coerce
+  .number()
+  .int()
+  .safe()
+  .refine(value => value !== 0);
 const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
 const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.-]+:[0-9]+$/);
 
@@ -95,6 +100,7 @@ const environmentSchema = z
       .min(1)
       .default("CRM_AGENT_TELEGRAM_BOT_TOKEN"),
     CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS: z.string().trim().min(1),
+    CRM_AGENT_TELEGRAM_CHAT_ID: telegramChatId,
     CRM_AGENT_PUBLIC_MCP_URL: publicMcpUrl,
     CRM_AGENT_HOST: z.string().trim().min(1).default("127.0.0.1"),
     CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
@@ -165,6 +171,7 @@ export type CrmAgentConfiguration = {
   officialHubSpot: OfficialHubSpotConfiguration;
   gbrain: GBrainConfiguration;
   telegramBotToken: string;
+  telegramChatId: number;
   allowedTelegramUserIds: ReadonlySet<number>;
   publicMcpUrl: URL;
   host: string;
@@ -313,6 +320,7 @@ export function readCrmAgentConfiguration(
         environment,
         parsed.CRM_AGENT_TELEGRAM_BOT_TOKEN_ENV,
       ),
+      telegramChatId: parsed.CRM_AGENT_TELEGRAM_CHAT_ID,
       allowedTelegramUserIds: parseTelegramAllowlist(
         parsed.CRM_AGENT_TELEGRAM_ALLOWED_USER_IDS,
       ),

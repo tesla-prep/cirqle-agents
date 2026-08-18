@@ -11,8 +11,16 @@ import {
 } from "@temporalio/workflow";
 
 import type { CrmRunResult } from "../runtime.js";
+import type { CrmProposal, ReviewPreference } from "../proposals.js";
+import {
+  createCorrectedProposal,
+  referencedProposalIds,
+  type ReviewDecisionRecord,
+  type ReviewUpdateResult,
+} from "../review.js";
 import {
   CRM_RECONCILIATION_STATE_QUERY,
+  CRM_REVIEW_MESSAGE_UPDATE,
   CRM_TELEGRAM_TURN_UPDATE,
   type CrmApprovedOutcomeWorkflowInput,
   type CrmConversationTurn,
@@ -21,6 +29,7 @@ import {
   type CrmReconciliationWorkflowState,
   type CrmTelegramConversationWorkflowInput,
   type CrmTelegramTurnInput,
+  type TelegramReviewInput,
   type CrmWorkflowActivities,
 } from "./workflow-contracts.js";
 import { calculateApprovalReadiness } from "../readiness.js";
@@ -77,6 +86,22 @@ const { buildProposalBatch } = proxyActivities<
   },
 });
 
+const { publishProposalBatch } = proxyActivities<
+  Pick<CrmWorkflowActivities, "publishProposalBatch">
+>({
+  startToCloseTimeout: "1 minute",
+  scheduleToCloseTimeout: "2 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+const { interpretReviewMessage } = proxyActivities<
+  Pick<CrmWorkflowActivities, "interpretReviewMessage">
+>({
+  startToCloseTimeout: "2 minutes",
+  scheduleToCloseTimeout: "3 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
 const reconciliationStateQuery =
   defineQuery<CrmReconciliationWorkflowState>(
     CRM_RECONCILIATION_STATE_QUERY,
@@ -87,6 +112,28 @@ const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
   [CrmTelegramTurnInput]
 >(CRM_TELEGRAM_TURN_UPDATE);
+const reviewMessageUpdate = defineUpdate<
+  ReviewUpdateResult,
+  [TelegramReviewInput]
+>(CRM_REVIEW_MESSAGE_UPDATE);
+
+function preferenceFor(
+  proposal: CrmProposal,
+  decision: ReviewDecisionRecord,
+  instruction: string | undefined,
+): ReviewPreference | undefined {
+  if (!instruction?.trim()) return undefined;
+  return {
+    decisionId: decision.decisionId,
+    proposalKind: proposal.operation.kind,
+    instruction: instruction.trim(),
+    sourceType: proposal.sourceType,
+    matchingPattern: proposal.matchingPattern,
+    ...(proposal.operation.kind === "set_property"
+      ? { crmField: proposal.operation.propertyName }
+      : {}),
+  };
+}
 
 export async function crmApprovedOutcomeWorkflow(
   input: CrmApprovedOutcomeWorkflowInput,
@@ -119,17 +166,286 @@ export async function crmReconciliationWorkflow(
   let failedScans = input.failedScans ?? 0;
   const reviewHistory = [...(input.reviewHistory ?? [])];
   const finalDecisions = [...(input.finalDecisions ?? [])];
+  const proposals = [...(input.proposals ?? [])];
+  const proposalMessageMappings = [
+    ...(input.proposalMessageMappings ?? []),
+  ];
+  const reviewDecisions = [...(input.reviewDecisions ?? [])];
+  const reviewConversation = [...(input.reviewConversation ?? [])];
   let lastBatch: CrmReconciliationWorkflowState["lastBatch"];
-  let lastProposalBatch: CrmReconciliationWorkflowState["lastProposalBatch"];
+  let lastProposalBatch: CrmReconciliationWorkflowState["lastProposalBatch"] =
+    input.lastProposalBatch;
 
   setHandler(reconciliationStateQuery, () => ({
     checkpoint,
     completedScans,
     failedScans,
     readiness: calculateApprovalReadiness(finalDecisions),
+    proposalCount: proposals.length,
+    reviewDecisionCount: reviewDecisions.length,
     ...(lastBatch ? { lastBatch } : {}),
     ...(lastProposalBatch ? { lastProposalBatch } : {}),
   }));
+
+  setHandler(
+    reviewMessageUpdate,
+    async message => {
+      if (
+        reviewDecisions.some(
+          decision =>
+            decision.telegramChatId === message.chatId &&
+            decision.telegramMessageId === message.messageId,
+        )
+      ) {
+        return { handled: true, message: "This review message was already recorded." };
+      }
+      if (proposals.length === 0 || !lastProposalBatch) {
+        return { handled: false };
+      }
+      const referenced = referencedProposalIds({
+        text: message.text,
+        ...(message.replyToMessageId === undefined
+          ? {}
+          : { replyToMessageId: message.replyToMessageId }),
+        mappings: proposalMessageMappings,
+        proposals,
+      });
+      const finallyDecided = new Set(
+        finalDecisions.map(decision => decision.proposalId),
+      );
+      const latestBatchProposalIds = lastProposalBatch.proposals
+        .filter(proposal => !finallyDecided.has(proposal.proposalId))
+        .map(proposal => proposal.proposalId);
+      const interpretation = await interpretReviewMessage({
+        message,
+        referencedProposalIds: referenced,
+        latestBatchProposalIds,
+        proposals: proposals.filter(proposal =>
+          new Set([...referenced, ...latestBatchProposalIds]).has(
+            proposal.proposalId,
+          ),
+        ),
+        conversation: reviewConversation.slice(-20),
+      });
+      if (interpretation.intent === "not_review") return { handled: false };
+      if (interpretation.intent === "clarify") {
+        const reply =
+          interpretation.clarificationQuestion ??
+          "Which proposal do you mean, and should it be approved, rejected, or corrected?";
+        reviewConversation.push(
+          { role: "user", text: message.text },
+          { role: "assistant", text: reply },
+        );
+        return { handled: true, message: reply };
+      }
+
+      const batchIntent =
+        interpretation.intent === "batch_approve" ||
+        interpretation.intent === "batch_reject";
+      const allowedIds = new Set(
+        batchIntent
+          ? latestBatchProposalIds
+          : referenced.length > 0
+            ? referenced
+            : latestBatchProposalIds,
+      );
+      let selectedIds = interpretation.proposalIds.filter(id =>
+        allowedIds.has(id),
+      );
+      if (batchIntent && selectedIds.length === 0) {
+        selectedIds = [...allowedIds];
+      }
+      if (!batchIntent && selectedIds.length === 0 && allowedIds.size === 1) {
+        selectedIds = [...allowedIds];
+      }
+      if (
+        !batchIntent &&
+        referenced.length === 0 &&
+        allowedIds.size > 1 &&
+        selectedIds.length !== 1
+      ) {
+        const reply = "Please reply to one proposal or include its proposal ID.";
+        reviewConversation.push(
+          { role: "user", text: message.text },
+          { role: "assistant", text: reply },
+        );
+        return { handled: true, message: reply };
+      }
+      const selected = selectedIds
+        .map(id => proposals.find(proposal => proposal.proposalId === id))
+        .filter((proposal): proposal is CrmProposal => proposal !== undefined);
+      if (selected.length === 0) {
+        return {
+          handled: true,
+          message: "No undecided proposal matched this review message.",
+        };
+      }
+
+      const now = new Date().toISOString();
+      const auditRecords: ReviewDecisionRecord[] = [];
+      const recordDecision = (
+        proposal: CrmProposal,
+        decision: ReviewDecisionRecord["decision"],
+        comment: string | undefined,
+      ): ReviewDecisionRecord => ({
+        decisionId: `telegram:${message.chatId}:${message.messageId}:${proposal.proposalId}:${decision}`,
+        proposalId: proposal.proposalId,
+        lineageId: proposal.lineageId,
+        proposalVersion: proposal.version,
+        reviewerUserId: message.senderUserId,
+        telegramChatId: message.chatId,
+        telegramMessageId: message.messageId,
+        ...(message.replyToMessageId === undefined
+          ? {}
+          : { replyToMessageId: message.replyToMessageId }),
+        decision,
+        ...(comment?.trim() ? { comment: comment.trim() } : {}),
+        decidedAt: now,
+      });
+
+      let reply: string;
+      if (
+        interpretation.intent === "approve" ||
+        interpretation.intent === "batch_approve" ||
+        interpretation.intent === "reject" ||
+        interpretation.intent === "batch_reject"
+      ) {
+        const approved = interpretation.intent.includes("approve");
+        const eligible = selected.filter(
+          proposal => proposal.reviewStatus === "pending",
+        );
+        for (const proposal of eligible) {
+          const record = recordDecision(
+            proposal,
+            approved ? "approved" : "rejected",
+            interpretation.comment ?? undefined,
+          );
+          auditRecords.push(record);
+          finalDecisions.push({
+            decisionId: record.decisionId,
+            proposalId: proposal.proposalId,
+            lineageId: proposal.lineageId,
+            proposalVersion: proposal.version,
+            scheduled: true,
+            decision: approved ? "approved" : "rejected",
+            decidedAt: now,
+          });
+          const preference = preferenceFor(
+            proposal,
+            record,
+            interpretation.comment ?? undefined,
+          );
+          if (preference) reviewHistory.push(preference);
+        }
+        const blockedCount = selected.length - eligible.length;
+        reply = `${approved ? "Approved" : "Rejected"} ${eligible.length} proposal(s).${
+          blockedCount > 0
+            ? ` ${blockedCount} ambiguous or incomplete proposal(s) still require resolution.`
+            : ""
+        }`;
+      } else if (interpretation.intent === "correct") {
+        const corrections = interpretation.corrections
+          .map(correction => ({
+            correction,
+            proposal: selected.find(
+              proposal => proposal.proposalId === correction.proposalId,
+            ),
+          }))
+          .filter(
+            (entry): entry is {
+              correction: (typeof interpretation.corrections)[number];
+              proposal: CrmProposal;
+            } => entry.proposal !== undefined,
+          );
+        if (corrections.length === 0) {
+          return {
+            handled: true,
+            message: "State the exact replacement value or target record for the proposal.",
+          };
+        }
+        const corrected = corrections.map(({ proposal, correction }) =>
+          createCorrectedProposal(proposal, correction, now),
+        );
+        const correctedLineages = new Set(
+          corrected.map(proposal => proposal.lineageId),
+        );
+        for (let index = finalDecisions.length - 1; index >= 0; index -= 1) {
+          const decision = finalDecisions[index];
+          if (decision && correctedLineages.has(decision.lineageId)) {
+            finalDecisions.splice(index, 1);
+          }
+        }
+        const correctionBatch = {
+          proposalBatchId: `crm_correction_${message.chatId}_${message.messageId}`,
+          reconciliationBatchId: lastProposalBatch.reconciliationBatchId,
+          checkpoint: lastProposalBatch.checkpoint,
+          cutoff: now,
+          outcome: "proposals" as const,
+          proposals: corrected,
+        };
+        const publication = await publishProposalBatch(correctionBatch);
+        proposals.push(...corrected);
+        proposalMessageMappings.push(...publication.mappings);
+        lastProposalBatch = correctionBatch;
+        for (const { proposal, correction } of corrections) {
+          const record = recordDecision(
+            proposal,
+            "corrected",
+            interpretation.comment ?? undefined,
+          );
+          auditRecords.push(record);
+          const instruction = correction.proposedValue !== null
+            ? `Use corrected value: ${correction.proposedValue}`
+            : `Use reviewer-selected target: ${correction.targetRecordId}`;
+          const preference = preferenceFor(proposal, record, instruction);
+          if (preference) reviewHistory.push(preference);
+        }
+        reply = `Created ${corrected.length} corrected proposal version(s) for review.`;
+      } else {
+        for (const proposal of selected) {
+          const record = recordDecision(
+            proposal,
+            "commented",
+            interpretation.comment ?? message.text,
+          );
+          auditRecords.push(record);
+          const preference = preferenceFor(
+            proposal,
+            record,
+            interpretation.comment ?? message.text,
+          );
+          if (preference) reviewHistory.push(preference);
+        }
+        reply = `Recorded a comment on ${selected.length} proposal(s).`;
+      }
+      reviewDecisions.push(...auditRecords);
+      reviewConversation.push(
+        { role: "user", text: message.text },
+        { role: "assistant", text: reply },
+      );
+      if (reviewConversation.length > 20) {
+        reviewConversation.splice(0, reviewConversation.length - 20);
+      }
+      return { handled: true, message: reply };
+    },
+    {
+      validator: message => {
+        if (
+          message.chatId !== input.telegramChatId ||
+          !Number.isSafeInteger(message.messageId) ||
+          message.messageId <= 0 ||
+          !Number.isSafeInteger(message.senderUserId) ||
+          message.senderUserId <= 0 ||
+          message.text.trim().length === 0
+        ) {
+          throw ApplicationFailure.nonRetryable(
+            "CRM Telegram review message is invalid.",
+            "crm_review_message_rejected",
+          );
+        }
+      },
+    },
+  );
 
   for (let scansInRun = 0; ; scansInRun += 1) {
     const cutoff = new Date().toISOString();
@@ -143,8 +459,15 @@ export async function crmReconciliationWorkflow(
         reconciliation: batch,
         reviewHistory,
       });
+      const publication = proposalBatch.proposals.length > 0
+        ? await publishProposalBatch(proposalBatch)
+        : undefined;
       lastBatch = batch;
-      lastProposalBatch = proposalBatch;
+      proposals.push(...proposalBatch.proposals);
+      if (publication) {
+        lastProposalBatch = proposalBatch;
+        proposalMessageMappings.push(...publication.mappings);
+      }
       sourceFingerprints = batch.sourceFingerprints;
       checkpoint = batch.cutoff;
       completedScans += 1;
@@ -154,14 +477,21 @@ export async function crmReconciliationWorkflow(
 
     await sleep(input.intervalMs);
     if (scansInRun + 1 >= MAX_SCANS_PER_WORKFLOW_RUN) {
+      await condition(allHandlersFinished);
       return await continueAsNew<typeof crmReconciliationWorkflow>({
         intervalMs: input.intervalMs,
+        telegramChatId: input.telegramChatId,
         checkpoint,
         sourceFingerprints,
         completedScans,
         failedScans,
         reviewHistory,
         finalDecisions,
+        proposals,
+        proposalMessageMappings,
+        reviewDecisions,
+        reviewConversation,
+        ...(lastProposalBatch ? { lastProposalBatch } : {}),
       });
     }
   }

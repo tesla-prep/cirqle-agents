@@ -49,6 +49,9 @@ function renderResult(result: TelegramResult): RenderedTelegramResult {
   if (result.kind === "conversation") {
     return { message: result.message, workedMs: result.workedMs };
   }
+  if (result.kind === "review") {
+    return { message: result.message };
+  }
   if (result.result.status === "review_required") {
     return {
       message: `A human needs to review this. Reason: ${result.result.reason}. CRM data was not changed.`,
@@ -69,6 +72,7 @@ export function createCrmTelegramBot(
   bot.command("start", async context => {
     await context.reply(
       application.isTelegramUserAuthorized(context.from?.id)
+        && application.isTelegramChatAuthorized(context.chat.id)
         ? START_MESSAGE
         : "You do not have access to the CRM Update Agent.",
     );
@@ -81,6 +85,10 @@ export function createCrmTelegramBot(
     }
     if (!application.isTelegramUserAuthorized(message.senderUserId)) {
       await context.reply("You do not have access to the CRM Update Agent.");
+      return;
+    }
+    if (!application.isTelegramChatAuthorized(message.chatId)) {
+      await context.reply("Use the configured CRM review chat for this request.");
       return;
     }
     const thinkingDraft = new TelegramThinkingDraft(

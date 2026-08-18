@@ -12,6 +12,11 @@ import {
   proposalBuilderPrompt,
 } from "../proposals.js";
 import {
+  reviewInterpreterOutputSchema,
+  reviewInterpreterPrompt,
+} from "../review.js";
+import type { TelegramReviewPublisher } from "../telegram-review.js";
+import {
   reconcileGBrain,
   type GBrainRevisionReader,
 } from "../reconciliation.js";
@@ -25,6 +30,11 @@ export function createCrmActivities(input: {
     CrmRunState,
     typeof proposalBuilderOutputSchema
   >;
+  reviewInterpreterAgent: Agent<
+    CrmRunState,
+    typeof reviewInterpreterOutputSchema
+  >;
+  telegramReviewPublisher: TelegramReviewPublisher;
   gbrain: GBrainRevisionReader;
   runtime: CrmAgentRuntime;
 }): CrmWorkflowActivities {
@@ -112,5 +122,12 @@ export function createCrmActivities(input: {
         reviewHistory,
       });
     },
+    publishProposalBatch: async proposalBatch =>
+      await input.telegramReviewPublisher.publish(proposalBatch),
+    interpretReviewMessage: async reviewInput =>
+      await input.runtime.runReviewInterpreter(
+        input.reviewInterpreterAgent,
+        reviewInterpreterPrompt(reviewInput),
+      ),
   };
 }

@@ -26,11 +26,14 @@ import {
   CRM_APPROVED_OUTCOME_WORKFLOW_NAME,
   CRM_MCP_CONVERSATION_WORKFLOW_NAME,
   CRM_RECONCILIATION_WORKFLOW_NAME,
+  CRM_REVIEW_MESSAGE_UPDATE,
   CRM_TELEGRAM_CONVERSATION_WORKFLOW_NAME,
   CRM_TELEGRAM_TURN_UPDATE,
   type CrmApprovedOutcomeWorkflowInput,
   type CrmMcpConversationWorkflowInput,
   type CrmTelegramTurnInput,
+  type ReviewUpdateResult,
+  type TelegramReviewInput,
 } from "./workflow-contracts.js";
 
 const crmRunResultSchema = z.discriminatedUnion("kind", [
@@ -68,6 +71,12 @@ const crmRunProgressHeartbeatSchema = z
       .max(100),
   })
   .strict();
+const reviewUpdateResultSchema = z
+  .object({
+    handled: z.boolean(),
+    message: z.string().min(1).optional(),
+  })
+  .strict();
 
 const TELEGRAM_PROGRESS_POLL_INTERVAL_MS = 1_000;
 const TELEGRAM_ACTIVITY_NAME = "processTelegramTurn";
@@ -103,13 +112,16 @@ export class CrmTemporalClient {
     private readonly runTimeoutMs: number,
   ) {}
 
-  async ensureReconciliationStarted(intervalMs: number): Promise<void> {
+  async ensureReconciliationStarted(
+    intervalMs: number,
+    telegramChatId: number,
+  ): Promise<void> {
     try {
       await this.withRpcDeadline(async () =>
         await this.client.workflow.start(CRM_RECONCILIATION_WORKFLOW_NAME, {
           workflowId: "crm:reconciliation",
           taskQueue: this.configuration.crmTaskQueue,
-          args: [{ intervalMs }],
+          args: [{ intervalMs, telegramChatId }],
           workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
           workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
           memo: { runtime: "crm", source: "gbrain_reconciliation" },
@@ -118,6 +130,27 @@ export class CrmTemporalClient {
       );
     } catch (error) {
       if (error instanceof WorkflowExecutionAlreadyStartedError) return;
+      classifyTemporalClientFailure(error);
+    }
+  }
+
+  async executeTelegramReviewMessage(
+    input: TelegramReviewInput,
+  ): Promise<ReviewUpdateResult> {
+    const handle = this.client.workflow.getHandle("crm:reconciliation");
+    try {
+      const parsed = reviewUpdateResultSchema.parse(
+        await this.withRunDeadline(async () =>
+          await handle.executeUpdate(CRM_REVIEW_MESSAGE_UPDATE, {
+            args: [input],
+            updateId: `crm:review:${input.chatId}:${input.messageId}`,
+          }),
+        ),
+      );
+      return parsed.message === undefined
+        ? { handled: parsed.handled }
+        : { handled: parsed.handled, message: parsed.message };
+    } catch (error) {
       classifyTemporalClientFailure(error);
     }
   }

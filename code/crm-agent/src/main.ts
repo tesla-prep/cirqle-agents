@@ -38,6 +38,7 @@ async function run(): Promise<void> {
   );
   await temporal.ensureReconciliationStarted(
     configuration.limits.reconciliationIntervalMs,
+    configuration.telegramChatId,
   );
   const application = new CrmApplication(
     configuration,
