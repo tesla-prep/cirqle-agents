@@ -8,6 +8,8 @@ import {
 import type { CrmAgentConfiguration } from "./config.js";
 import { HubSpotOAuthProvider } from "./hubspot-oauth.js";
 
+export const CONVERSATIONAL_HUBSPOT_AGENT_NAME = "CIRQLE HubSpot Agent";
+
 const READ_ONLY_TOOL_PREFIX =
   /^(get|list|search|find|fetch|read|retrieve|lookup|query|describe|count|inspect)[_-]/i;
 
@@ -35,7 +37,8 @@ export class OfficialHubSpotMcpConnection {
       cacheToolsList: true,
       timeout: this.timeoutMs,
       authProvider: new HubSpotOAuthProvider(configuration.officialHubSpot),
-      toolFilter: async (_context, tool) =>
+      toolFilter: async ({ agent }, tool) =>
+        agent.name === CONVERSATIONAL_HUBSPOT_AGENT_NAME ||
         isReadOnlyOfficialHubSpotTool(tool.name),
       useStructuredContent: false,
       errorFunction: null,
