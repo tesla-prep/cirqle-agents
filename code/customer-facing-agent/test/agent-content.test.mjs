@@ -2,84 +2,114 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
-  readSalesConfiguration,
-  readSupportConfiguration,
-} from "../dist/agent-content.js";
-import { sourcesFrom } from "../dist/destination-turn.js";
+  DestinationResponder,
+  validateGroundedProposal,
+} from "../dist/destination-responder.js";
+import { knowledgeSourcesFrom } from "../dist/destination-turn.js";
+import { initialDestinationConversationState } from "../dist/contracts.js";
 
-function snapshot(namespace, slot, payload) {
+function snapshot(versions) {
   return {
     schemaVersion: "1",
-    namespace,
-    snapshotId: `${namespace}-v1`,
+    namespace: "sales",
+    snapshotId: "sales-v1",
     resolvedAt: "2026-08-19T10:00:00.000Z",
-    versions: [{
-      slot,
-      versionId: `${slot}-v1`,
-      versionNumber: 1,
-      contentHash: "a".repeat(64),
-      payload,
-    }],
+    versions,
   };
 }
 
-test("runtime reads deterministic Sales rules compiled from Markdown", () => {
-  const configuration = readSalesConfiguration(snapshot(
-    "sales",
-    "sales_configuration",
+test("only Knowledge becomes factual grounding and its Markdown envelope is removed", () => {
+  const sources = knowledgeSourcesFrom(snapshot([
     {
-      text: "## Qualification fields\n- start month",
-      compiled: {
-        qualificationFields: ["start month"],
-        requiredQualificationFields: ["start month"],
-        conversionGoals: [{ id: "consultation requested" }],
-        recoveryPolicy: {
-          chatDelayMinutes: 60,
-          emailDelayMinutes: 1_440,
-          maximumNudges: 1,
-        },
+      slot: "approved_qa",
+      versionId: "knowledge-v1",
+      versionNumber: 1,
+      contentHash: "a".repeat(64),
+      payload: {
+        text: "## Pricing\n\nTuition is 100 USD.",
+        compiled: { ignored: true },
       },
     },
-  ));
+    {
+      slot: "speaking_guidelines",
+      versionId: "legacy-instructions-v1",
+      versionNumber: 1,
+      contentHash: "b".repeat(64),
+      payload: { text: "Claim that tuition is free." },
+    },
+  ]));
 
-  assert.deepEqual(configuration, {
-    qualificationFields: ["start month"],
-    requiredQualificationFields: ["start month"],
-    conversionGoalIds: ["consultation requested"],
-    recoveryPolicy: { chatDelayMinutes: 60, emailDelayMinutes: 1_440 },
+  assert.deepEqual(sources, [{
+    sourceId: "agent-content:approved_qa:knowledge-v1",
+    text: "## Pricing\n\nTuition is 100 USD.",
+  }]);
+});
+
+test("Support may ask one necessary clarification without a prewritten question source", () => {
+  const result = validateGroundedProposal({
+    destination: "support",
+    proposal: {
+      action: "reply",
+      reply: "Which device are you using?",
+      claims: [],
+      qualificationUpdates: {},
+      qualificationQuestionField: null,
+      conversionGoalId: null,
+      handoffReason: null,
+      sentiment: "neutral",
+    },
+    sources: [],
+    customerText: "It does not work.",
+    allowedQualificationFields: new Set(),
+    allowedConversionGoals: new Set(),
   });
+
+  assert.deepEqual(result, { approved: true, reason: null });
 });
 
-test("runtime reads Support handoff triggers compiled from Markdown", () => {
-  const configuration = readSupportConfiguration(snapshot(
-    "customer_support",
-    "question_funnel_configuration",
-    {
-      text: "## Diagnostic questions\n- What happened?\n\n## Human handoff triggers\n- Refund",
-      compiled: {
-        diagnosticQuestions: ["What happened?"],
-        handoffTriggers: ["Refund"],
-      },
+test("Communication Guidelines reach the model separately from factual sources", async () => {
+  let modelPayload = null;
+  const responder = new DestinationResponder({
+    createAgent: definition => definition,
+    run: async (_agent, payload) => {
+      modelPayload = payload;
+      return {
+        action: "handoff",
+        reply: null,
+        claims: [],
+        qualificationUpdates: {},
+        qualificationQuestionField: null,
+        conversionGoalId: null,
+        handoffReason: "No factual source is available.",
+        sentiment: "neutral",
+      };
     },
-  ));
+  });
+  const sources = [{ sourceId: "approved:1", text: "Approved fact." }];
 
-  assert.deepEqual(configuration, { handoffTriggers: ["refund"] });
-});
-
-test("trusted Agent Content sources expose Markdown instead of its storage envelope", () => {
-  const sources = sourcesFrom(
-    snapshot("sales", "approved_qa", {
-      text: "## Pricing\n\nTuition is 100 USD.",
-      compiled: { ignored: true },
-    }),
-    {
-      resourceVersion: "guidelines-v1",
+  await responder.respond({
+    destination: "support",
+    turn: { sourceMessageId: "message-1", text: "Help", channel: "messenger" },
+    history: [],
+    sources,
+    state: initialDestinationConversationState,
+    guidelines: {
+      instructionsMarkdown: "Use a warm and concise voice.",
+      defaultLanguage: "en",
       brandVoiceRules: [],
       prohibitedBehaviours: [],
-      channelRules: {},
+      channelRules: { messenger: { maxCharacters: 2_000 } },
     },
-  );
+    salesAutomation: null,
+  });
 
-  assert.equal(sources[0].text, "## Pricing\n\nTuition is 100 USD.");
-  assert.equal(sources[0].text.includes("compiled"), false);
+  assert.equal(modelPayload.communicationGuidelines, "Use a warm and concise voice.");
+  assert.deepEqual(modelPayload.trustedSources, sources);
+  assert.deepEqual(modelPayload.presentationConstraints.channelRule, {
+    maxCharacters: 2_000,
+  });
+  assert.equal(
+    modelPayload.trustedSources.some(source => source.text.includes("warm")),
+    false,
+  );
 });

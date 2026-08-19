@@ -68,24 +68,15 @@ export function contentNamespace(
   return destination === "sales" ? "sales" : "customer_support";
 }
 
-export function sourcesFrom(
+export function knowledgeSourcesFrom(
   content: AgentContentSnapshot,
-  guidelines: CommunicationGuidelinesSnapshot,
 ): GroundingSource[] {
-  return [
-    ...content.versions.map(version => ({
+  return content.versions
+    .filter(version => version.slot === "approved_qa")
+    .map(version => ({
       sourceId: `agent-content:${version.slot}:${version.versionId}`,
       text: contentText(version.payload),
-    })),
-    {
-      sourceId: `communication-guidelines:${guidelines.resourceVersion}`,
-      text: JSON.stringify({
-        brandVoiceRules: guidelines.brandVoiceRules,
-        prohibitedBehaviours: guidelines.prohibitedBehaviours,
-        channelRules: guidelines.channelRules,
-      }),
-    },
-  ];
+    }));
 }
 
 function contentText(payload: unknown): string {
