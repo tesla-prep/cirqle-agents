@@ -209,6 +209,58 @@ test("Learning Center MCP schemas satisfy the agent preflight", () => {
   );
 });
 
+test("customer knowledge accepts the exact integer result-limit schema", () => {
+  const tool = {
+    name: "search_customer_knowledge",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: [
+        "query",
+        "provider_contact_reference",
+        "conversation_generation_id",
+        "customer_record_id",
+        "identity_binding_confirmed_at",
+        "cursor",
+        "max_results",
+      ],
+      properties: {
+        query: { type: "string" },
+        provider_contact_reference: { type: "string" },
+        conversation_generation_id: { type: "string" },
+        customer_record_id: { type: "string" },
+        identity_binding_confirmed_at: { type: "string" },
+        cursor: { anyOf: [{ type: "string" }, { type: "null" }] },
+        max_results: { type: "integer" },
+      },
+    },
+  };
+  const contract = TOOL_CONTRACTS.filter(
+    candidate => candidate.name === tool.name,
+  );
+
+  assert.doesNotThrow(() => requireExactToolContracts([tool], contract));
+  assert.throws(
+    () =>
+      requireExactToolContracts(
+        [
+          {
+            ...tool,
+            inputSchema: {
+              ...tool.inputSchema,
+              properties: {
+                ...tool.inputSchema.properties,
+                max_results: { type: "number" },
+              },
+            },
+          },
+        ],
+        contract,
+      ),
+    CustomerCapabilityError,
+  );
+});
+
 test("every remote tool is granted by exactly one capability server", () => {
   const granted = CAPABILITY_SERVERS.flatMap(server => server.tools);
   assert.equal(

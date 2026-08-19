@@ -121,7 +121,7 @@ export const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
       customer_record_id: ["string"],
       identity_binding_confirmed_at: ["string"],
       cursor: ["string", "null"],
-      max_results: ["number"],
+      max_results: ["integer"],
     },
   },
   {
