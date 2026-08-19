@@ -14,14 +14,6 @@ export function commercialOrAccountAction(text: string): boolean {
   );
 }
 
-export function configuredSupportHandoff(
-  text: string,
-  triggers: readonly string[],
-): boolean {
-  const normalized = normalizeText(text);
-  return triggers.some(trigger => normalized.includes(trigger));
-}
-
 export function salesRequiresHuman(text: string): boolean {
   return (
     /\b(?:human|person|someone|representative|advisor|agent)\b/i.test(text) ||

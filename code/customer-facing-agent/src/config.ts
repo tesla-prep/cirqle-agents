@@ -11,6 +11,23 @@ const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
 const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.:[\]-]+:[0-9]+$/);
 const absolutePath = z.string().trim().min(1).refine(isAbsolute);
 
+function inspectConfigurationList(value: string | undefined): {
+  items: string[];
+  valid: boolean;
+} {
+  if (value == null || value.trim().length === 0) {
+    return { items: [], valid: true };
+  }
+  const items = value.split(",").map(item => item.trim());
+  return {
+    items,
+    valid:
+      items.length <= 100 &&
+      items.every(item => item.length > 0 && item.length <= 200) &&
+      new Set(items).size === items.length,
+  };
+}
+
 const serviceUrl = z.url().refine(value => {
   const url = new URL(value);
   return (
@@ -80,6 +97,15 @@ const environmentSchema = z
       .enum(["true", "false"])
       .default("false")
       .transform(value => value === "true"),
+    CUSTOMER_FACING_SALES_QUALIFICATION_FIELDS: z.string().max(20_000).optional(),
+    CUSTOMER_FACING_SALES_REQUIRED_QUALIFICATION_FIELDS: z.string().max(20_000).optional(),
+    CUSTOMER_FACING_SALES_CONVERSION_GOAL_IDS: z.string().max(20_000).optional(),
+    CUSTOMER_FACING_SALES_CHAT_FOLLOW_UP_MINUTES: positiveInteger
+      .max(525_600)
+      .default(60),
+    CUSTOMER_FACING_SALES_EMAIL_FOLLOW_UP_MINUTES: positiveInteger
+      .max(525_600)
+      .default(1_440),
     CUSTOMER_FACING_RESPOND_IO_WEBHOOK_PATH: webhookPath.default(
       "/v1/respond-io/webhook",
     ),
@@ -188,6 +214,44 @@ const environmentSchema = z
     TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.max(4_000).default(3_000),
   })
   .superRefine((value, context) => {
+    const qualificationFields = inspectConfigurationList(
+      value.CUSTOMER_FACING_SALES_QUALIFICATION_FIELDS,
+    );
+    const requiredQualificationFields = inspectConfigurationList(
+      value.CUSTOMER_FACING_SALES_REQUIRED_QUALIFICATION_FIELDS,
+    );
+    const conversionGoalIds = inspectConfigurationList(
+      value.CUSTOMER_FACING_SALES_CONVERSION_GOAL_IDS,
+    );
+    if (
+      !qualificationFields.valid ||
+      !requiredQualificationFields.valid ||
+      !conversionGoalIds.valid
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Sales configuration lists must contain unique, non-empty comma-separated values.",
+      });
+    }
+    if (
+      value.CUSTOMER_FACING_SALES_ENABLED &&
+      qualificationFields.items.length === 0
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Sales qualification fields are required when Sales is enabled.",
+      });
+    }
+    if (
+      requiredQualificationFields.items.some(
+        field => !qualificationFields.items.includes(field),
+      )
+    ) {
+      context.addIssue({
+        code: "custom",
+        message: "Required Sales qualification fields must be included in all qualification fields.",
+      });
+    }
     const automatedAssigneeIds = [
       value.CUSTOMER_FACING_RESPOND_IO_RECEPTION_ASSIGNEE_ID,
       value.CUSTOMER_FACING_RESPOND_IO_SALES_ASSIGNEE_ID,
@@ -264,6 +328,16 @@ export type RespondIoAssigneeConfiguration = {
   humanByChannel: Readonly<Record<CommunicationChannel, number>>;
 };
 
+export type SalesAutomationConfiguration = {
+  qualificationFields: readonly string[];
+  requiredQualificationFields: readonly string[];
+  conversionGoalIds: readonly string[];
+  recoveryPolicy: {
+    chatDelayMinutes: number;
+    emailDelayMinutes: number;
+  };
+};
+
 export type CustomerFacingConfiguration = {
   temporal: CustomerFacingTemporalConfiguration;
   model: {
@@ -292,6 +366,7 @@ export type CustomerFacingConfiguration = {
     knowledge: CapabilityConfiguration | null;
   };
   guidelinesResourceId: string;
+  salesAutomation: SalesAutomationConfiguration;
   host: string;
   port: number;
   workerHealthFile?: string;
@@ -494,6 +569,23 @@ export function readCustomerFacingConfiguration(
             : null,
       },
       guidelinesResourceId: value.CUSTOMER_FACING_GUIDELINES_RESOURCE_ID,
+      salesAutomation: {
+        qualificationFields: inspectConfigurationList(
+          value.CUSTOMER_FACING_SALES_QUALIFICATION_FIELDS,
+        ).items,
+        requiredQualificationFields: inspectConfigurationList(
+          value.CUSTOMER_FACING_SALES_REQUIRED_QUALIFICATION_FIELDS,
+        ).items,
+        conversionGoalIds: inspectConfigurationList(
+          value.CUSTOMER_FACING_SALES_CONVERSION_GOAL_IDS,
+        ).items,
+        recoveryPolicy: {
+          chatDelayMinutes:
+            value.CUSTOMER_FACING_SALES_CHAT_FOLLOW_UP_MINUTES,
+          emailDelayMinutes:
+            value.CUSTOMER_FACING_SALES_EMAIL_FOLLOW_UP_MINUTES,
+        },
+      },
       host: value.CUSTOMER_FACING_HOST,
       port: value.CUSTOMER_FACING_PORT,
       ...(value.CUSTOMER_FACING_WORKER_HEALTH_FILE

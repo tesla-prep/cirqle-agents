@@ -25,6 +25,7 @@ const snapshot = {
   resourceId: "0f260cd7-17a6-4f1b-9f26-e780035820e7",
   resourceVersion: "v7",
   loadedAt: "2026-08-18T10:00:00.000Z",
+  instructionsMarkdown: "Use clear, calm language.",
   defaultLanguage: "en",
   brandVoiceRules: [
     { ruleId: "voice.clear", instruction: "Be clear", prohibitedPhrases: [] },
@@ -277,7 +278,7 @@ test("every remote tool is granted by exactly one capability server", () => {
   );
 });
 
-test("Sales Agent Content requires exactly the three consolidated documents", () => {
+test("Agent Content enforces required Sales Knowledge and optional Support Knowledge", () => {
   const version = slot => {
     const payload = slot;
     return {
@@ -295,19 +296,26 @@ test("Sales Agent Content requires exactly the three consolidated documents", ()
     namespace: "sales",
     snapshotId: "sales-v1",
     resolvedAt: "2026-08-19T10:00:00.000Z",
-    versions: [
-      version("speaking_guidelines"),
-      version("approved_qa"),
-      version("sales_configuration"),
-    ],
+    versions: [version("approved_qa")],
   };
 
   assert.equal(validateAgentContentSnapshot(snapshot, "sales"), snapshot);
   assert.throws(
     () => validateAgentContentSnapshot({
       ...snapshot,
-      versions: [...snapshot.versions, version("offering_context")],
+      versions: [...snapshot.versions, version("sales_configuration")],
     }, "sales"),
     CustomerCapabilityError,
   );
+  assert.doesNotThrow(() => validateAgentContentSnapshot({
+    ...snapshot,
+    namespace: "customer_support",
+    snapshotId: "support-empty-v1",
+    versions: [],
+  }, "customer_support"));
+  assert.doesNotThrow(() => validateAgentContentSnapshot({
+    ...snapshot,
+    namespace: "customer_support",
+    snapshotId: "support-knowledge-v1",
+  }, "customer_support"));
 });

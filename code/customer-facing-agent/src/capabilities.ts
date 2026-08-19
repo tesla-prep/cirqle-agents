@@ -232,7 +232,6 @@ const agentContentSnapshotSchema = z
           })
           .strict(),
       )
-      .min(1)
       .max(20),
   })
   .strict();
@@ -319,17 +318,20 @@ const recordResultSchema = z
   })
   .strict();
 
-const REQUIRED_AGENT_CONTENT_SLOTS = {
-  sales: new Set([
-    "speaking_guidelines",
-    "approved_qa",
-    "sales_configuration",
-  ]),
-  customer_support: new Set([
-    "wording_guidelines",
-    "approved_qa",
-    "question_funnel_configuration",
-  ]),
+const AGENT_CONTENT_SLOT_POLICY: Readonly<
+  Record<
+    AgentContentSnapshot["namespace"],
+    { required: ReadonlySet<string>; allowed: ReadonlySet<string> }
+  >
+> = {
+  sales: {
+    required: new Set(["approved_qa"]),
+    allowed: new Set(["approved_qa"]),
+  },
+  customer_support: {
+    required: new Set(),
+    allowed: new Set(["approved_qa"]),
+  },
 } as const;
 
 function stableJson(value: unknown): string {
@@ -348,18 +350,18 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-/** @public Contract-test seam for complete, exact Agent Content snapshots. */
+/** @public Contract-test seam for capability-specific Agent Content snapshots. */
 export function validateAgentContentSnapshot(
   snapshot: AgentContentSnapshot,
   namespace: AgentContentSnapshot["namespace"],
 ): AgentContentSnapshot {
-  const expectedSlots = REQUIRED_AGENT_CONTENT_SLOTS[namespace];
+  const policy = AGENT_CONTENT_SLOT_POLICY[namespace];
   const actualSlots = new Set(snapshot.versions.map(version => version.slot));
   if (
     snapshot.namespace !== namespace ||
     actualSlots.size !== snapshot.versions.length ||
-    actualSlots.size !== expectedSlots.size ||
-    [...expectedSlots].some(slot => !actualSlots.has(slot)) ||
+    [...actualSlots].some(slot => !policy.allowed.has(slot)) ||
+    [...policy.required].some(slot => !actualSlots.has(slot)) ||
     snapshot.versions.some(
       version => sha256(stableJson(version.payload)) !== version.contentHash,
     )

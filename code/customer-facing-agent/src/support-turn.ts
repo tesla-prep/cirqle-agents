@@ -1,4 +1,3 @@
-import { readSupportConfiguration } from "./agent-content.js";
 import { deescalationCopy, identityChallengeCopy } from "./channel-copy.js";
 import type { CommunicationGuidelinesSnapshot } from "./communication-guidelines.js";
 import type {
@@ -11,7 +10,6 @@ import type {
 import { supportOutcome } from "./conversation-outcomes.js";
 import {
   commercialOrAccountAction,
-  configuredSupportHandoff,
   negativeCustomerSentiment,
 } from "./customer-guardrails.js";
 import {
@@ -24,7 +22,7 @@ import type { GroundingSource } from "./destination-responder.js";
 import {
   approvePresentation,
   handoffTurn,
-  sourcesFrom,
+  knowledgeSourcesFrom,
   type DestinationTurnContext,
   type DestinationTurnInput,
 } from "./destination-turn.js";
@@ -213,10 +211,6 @@ export async function prepareSupportTurn(
   content: AgentContentSnapshot,
   guidelines: CommunicationGuidelinesSnapshot,
 ): Promise<DestinationTurnResult> {
-  const configuration = readSupportConfiguration(content);
-  if (configuration == null) {
-    return handoffTurn(input, decisionId, "content_not_ready", content.snapshotId);
-  }
   const support = supportStateForGeneration(
     input.state.support,
     input.conversationGenerationId,
@@ -232,10 +226,7 @@ export async function prepareSupportTurn(
       guidelines,
     );
   }
-  if (
-    commercialOrAccountAction(customerText) ||
-    configuredSupportHandoff(customerText, configuration.handoffTriggers)
-  ) {
+  if (commercialOrAccountAction(customerText)) {
     return handoffTurn(
       active,
       decisionId,
@@ -282,7 +273,7 @@ export async function prepareSupportTurn(
   }
 
   const turn = identity.turn;
-  const sources = sourcesFrom(content, guidelines);
+  const sources = knowledgeSourcesFrom(content);
   if (identity.record != null) {
     sources.push(customerRecordSource(identity.record));
   }
@@ -306,6 +297,8 @@ export async function prepareSupportTurn(
     history: input.history,
     sources,
     state: active.state,
+    guidelines,
+    salesAutomation: null,
   });
   if (proposal.sentiment === "negative" || proposal.sentiment === "uncertain") {
     return deescalationHandoff(

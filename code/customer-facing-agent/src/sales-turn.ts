@@ -1,9 +1,6 @@
-import {
-  readSalesConfiguration,
-  type SalesConfiguration,
-} from "./agent-content.js";
 import { recoveryNudgeCopy } from "./channel-copy.js";
 import type { CommunicationGuidelinesSnapshot } from "./communication-guidelines.js";
+import type { SalesAutomationConfiguration } from "./config.js";
 import type {
   AgentContentSnapshot,
   DestinationConversationState,
@@ -21,7 +18,7 @@ import { validateGroundedProposal } from "./destination-responder.js";
 import {
   approvePresentation,
   handoffTurn,
-  sourcesFrom,
+  knowledgeSourcesFrom,
   type DestinationTurnContext,
   type DestinationTurnInput,
 } from "./destination-turn.js";
@@ -48,7 +45,7 @@ function salesStateForGeneration(
 function scheduleRecoveryNudge(
   context: DestinationTurnContext,
   input: DestinationTurnInput,
-  configuration: SalesConfiguration,
+  configuration: SalesAutomationConfiguration,
   guidelines: CommunicationGuidelinesSnapshot,
 ): { dueAt: string; text: string } | null {
   const text = recoveryNudgeCopy(input.turn.channel);
@@ -74,10 +71,7 @@ export async function prepareSalesTurn(
   content: AgentContentSnapshot,
   guidelines: CommunicationGuidelinesSnapshot,
 ): Promise<DestinationTurnResult> {
-  const configuration = readSalesConfiguration(content);
-  if (configuration == null) {
-    return handoffTurn(input, decisionId, "content_not_ready", content.snapshotId);
-  }
+  const configuration = context.configuration.salesAutomation;
   const state = salesStateForGeneration(
     input.state,
     input.conversationGenerationId,
@@ -107,13 +101,15 @@ export async function prepareSalesTurn(
       },
     );
   }
-  const sources = sourcesFrom(content, guidelines);
+  const sources = knowledgeSourcesFrom(content);
   const proposal = await context.responder.respond({
     destination: "sales",
     turn: input.turn,
     history: input.history,
     sources,
     state,
+    guidelines,
+    salesAutomation: configuration,
   });
   if (proposal.sentiment === "negative" || proposal.sentiment === "uncertain") {
     return handoffTurn(

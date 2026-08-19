@@ -6,7 +6,7 @@ import { validateGroundedProposal } from "../dist/destination-responder.js";
 import { initialDestinationConversationState } from "../dist/contracts.js";
 
 const source = {
-  sourceId: "agent-content:offering_context:v1",
+  sourceId: "agent-content:approved_qa:v1",
   text: "Tuition is 100 USD. start_month",
 };
 
@@ -70,6 +70,7 @@ const guidelines = {
   resourceId: "0f260cd7-17a6-4f1b-9f26-e780035820e7",
   resourceVersion: "guidelines-v1",
   loadedAt: "2026-08-18T10:00:00.000Z",
+  instructionsMarkdown: "Use clear, calm language.",
   defaultLanguage: "en",
   brandVoiceRules: [
     { ruleId: "voice.clear", instruction: "Be clear", prohibitedPhrases: [] },
@@ -96,38 +97,7 @@ const content = {
   namespace: "customer_support",
   snapshotId: "support-snapshot-v1",
   resolvedAt: "2026-08-18T10:00:00.000Z",
-  versions: [
-    {
-      slot: "wording_guidelines",
-      versionId: "wording-v1",
-      versionNumber: 1,
-      contentHash: "a".repeat(64),
-      payload: { text: "Be concise." },
-    },
-    {
-      slot: "approved_qa",
-      versionId: "qa-v1",
-      versionNumber: 1,
-      contentHash: "b".repeat(64),
-      payload: {
-        entries: [
-          { id: "reset", question: "Where is reset?", answer: "The reset link is in Settings." },
-        ],
-      },
-    },
-    {
-      slot: "question_funnel_configuration",
-      versionId: "funnel-v1",
-      versionNumber: 1,
-      contentHash: "c".repeat(64),
-      payload: {
-        tiers: [{ id: "device", question: "Which device are you using?", priority: 1 }],
-        handoffTopics: [
-          { id: "account", route: "general_support", triggers: ["change my account"] },
-        ],
-      },
-    },
-  ],
+  versions: [],
 };
 
 const firstTurn = {
@@ -155,7 +125,7 @@ const firstTurn = {
   identifiers: { email: "parent@example.com", phone: null, crmIdentity: null },
 };
 
-test("Support never searches customer knowledge until identity is confirmed", async () => {
+test("Support can answer from a confirmed customer record without Support Knowledge", async () => {
   let bindingWrites = 0;
   let searches = 0;
   const capabilities = {
@@ -169,7 +139,10 @@ test("Support never searches customer knowledge until identity is confirmed", as
         source: "hubspot",
         recordId: "contact-1",
         lifecycleStage: "customer",
-        profile: { email: "parent@example.com" },
+        profile: {
+          email: "parent@example.com",
+          support_note: "The reset link is in Settings.",
+        },
       },
     }),
     recordCustomerIdentityBinding: async () => {
@@ -187,7 +160,7 @@ test("Support never searches customer knowledge until identity is confirmed", as
       claims: [
         {
           text: "The reset link is in Settings.",
-          sourceId: "agent-content:approved_qa:qa-v1",
+          sourceId: "customer-record:hubspot:contact-1:v3",
           quote: "The reset link is in Settings.",
         },
       ],
@@ -359,37 +332,11 @@ test("Sales qualification keeps source provenance and schedules only one grounde
     resolvedAt: "2026-08-18T10:00:00.000Z",
     versions: [
       {
-        slot: "speaking_guidelines",
-        versionId: "sales-speaking-v1",
-        versionNumber: 1,
-        contentHash: "a".repeat(64),
-        payload: { text: "Be helpful." },
-      },
-      {
-        slot: "offering_context",
-        versionId: "sales-offering-v1",
-        versionNumber: 1,
-        contentHash: "b".repeat(64),
-        payload: { facts: [{ id: "tuition", topic: "price", value: "Tuition is 100 USD." }] },
-      },
-      {
         slot: "approved_qa",
         versionId: "sales-qa-v1",
         versionNumber: 1,
         contentHash: "c".repeat(64),
-        payload: { entries: [{ id: "price", question: "Price?", answer: "Tuition is 100 USD." }] },
-      },
-      {
-        slot: "sales_configuration",
-        versionId: "sales-config-v1",
-        versionNumber: 1,
-        contentHash: "d".repeat(64),
-        payload: {
-          qualificationFields: ["start_month"],
-          requiredQualificationFields: ["start_month"],
-          conversionGoals: [{ id: "book_call", label: "Book a call" }],
-          recoveryPolicy: { chatDelayMinutes: 60, emailDelayMinutes: 1440, maximumNudges: 1 },
-        },
+        payload: { text: "Tuition is 100 USD." },
       },
     ],
   };
@@ -397,6 +344,12 @@ test("Sales qualification keeps source provenance and schedules only one grounde
   const agent = new DestinationAgent(
     {
       guidelinesResourceId: guidelines.resourceId,
+      salesAutomation: {
+        qualificationFields: ["start_month"],
+        requiredQualificationFields: ["start_month"],
+        conversionGoalIds: ["book_call"],
+        recoveryPolicy: { chatDelayMinutes: 60, emailDelayMinutes: 1_440 },
+      },
       limits: { guidelinesMaxAgeMs: 300_000 },
     },
     {
@@ -412,13 +365,8 @@ test("Sales qualification keeps source provenance and schedules only one grounde
               claims: [
                 {
                   text: "Tuition is 100 USD.",
-                  sourceId: "agent-content:offering_context:sales-offering-v1",
+                  sourceId: "agent-content:approved_qa:sales-qa-v1",
                   quote: "Tuition is 100 USD.",
-                },
-                {
-                  text: "Would you like to book a call?",
-                  sourceId: "agent-content:sales_configuration:sales-config-v1",
-                  quote: "Book a call",
                 },
               ],
               qualificationUpdates: { start_month: "October" },
@@ -427,13 +375,7 @@ test("Sales qualification keeps source provenance and schedules only one grounde
             })
           : proposal({
               reply: "What start month works for you?",
-              claims: [
-                {
-                  text: "What start month works for you?",
-                  sourceId: "agent-content:sales_configuration:sales-config-v1",
-                  quote: "start_month",
-                },
-              ],
+              claims: [],
             });
       },
     },

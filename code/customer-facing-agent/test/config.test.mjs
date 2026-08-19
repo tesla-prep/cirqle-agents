@@ -102,3 +102,34 @@ test("Agent Content and Customer Records require separate OAuth clients", () => 
     CustomerFacingConfigurationError,
   );
 });
+
+test("Sales automation settings are deployment-owned and validated before enablement", () => {
+  const configuration = readCustomerFacingConfiguration(
+    environment({
+      CUSTOMER_FACING_SALES_ENABLED: "true",
+      CUSTOMER_FACING_SALES_QUALIFICATION_FIELDS: "start_month,study_goal",
+      CUSTOMER_FACING_SALES_REQUIRED_QUALIFICATION_FIELDS: "start_month",
+      CUSTOMER_FACING_SALES_CONVERSION_GOAL_IDS: "book_call",
+      CUSTOMER_FACING_SALES_CHAT_FOLLOW_UP_MINUTES: "90",
+      CUSTOMER_FACING_CRM_OUTCOMES_MCP_URL: "https://hubspot.example.com/mcp",
+      CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_ID: "outcomes-client",
+      CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_SECRET: "outcomes-secret",
+    }),
+  );
+  assert.deepEqual(configuration.salesAutomation, {
+    qualificationFields: ["start_month", "study_goal"],
+    requiredQualificationFields: ["start_month"],
+    conversionGoalIds: ["book_call"],
+    recoveryPolicy: { chatDelayMinutes: 90, emailDelayMinutes: 1_440 },
+  });
+
+  assert.throws(
+    () => readCustomerFacingConfiguration(environment({
+      CUSTOMER_FACING_SALES_ENABLED: "true",
+      CUSTOMER_FACING_CRM_OUTCOMES_MCP_URL: "https://hubspot.example.com/mcp",
+      CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_ID: "outcomes-client",
+      CUSTOMER_FACING_CRM_OUTCOMES_MCP_CLIENT_SECRET: "outcomes-secret",
+    })),
+    CustomerFacingConfigurationError,
+  );
+});

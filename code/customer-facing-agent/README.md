@@ -24,7 +24,7 @@
 
 ### Sales
 
-- На каждый ответ загружает один точный опубликованный Sales Agent Content
+- На каждый ответ загружает опубликованный и проиндексированный Sales Knowledge
   snapshot и текущие общие Communication Guidelines.
 - Модель работает без tools. Цены, программы, сроки, наличие и другие факты
   проходят проверку exact source/quote; неподтверждённые утверждения закрываются.
@@ -48,8 +48,9 @@
 - G-Brain вызывается только после действующего binding. Knowledge capability
   получает binding coordinates, возвращает один immutable snapshot постранично,
   а runtime проверяет одинаковый snapshot ID и SHA-256 каждого source chunk.
-- Current Customer Record добавляется как приоритетный источник; ответ и один
-  возможный funnel question должны быть дословно поддержаны допустимыми sources.
+- Current Customer Record добавляется как приоритетный источник. Факты ответа
+  должны быть дословно поддержаны допустимыми sources; один необходимый
+  уточняющий вопрос агент может сформулировать сам без заранее заданного списка.
 - Refund, cancellation, payment, purchase и другие account/commercial actions
   всегда идут человеку.
 - Negative/uncertain sentiment блокирует обычный ответ, latch сохраняется на всю
@@ -74,18 +75,25 @@ HubSpot write credential: они отправляют только typed outcome
 ## Agent Content
 
 Source of truth находится в PostgreSQL Learning Center и редактируется в разделе
-`Agent Content` админки. Для Sales предусмотрены Agent Instructions, Sales
-Knowledge и Sales Automation Rules; для Support — Agent Instructions, Support
-Knowledge и Diagnostic and Handoff Rules. Оператор пишет Markdown, а Learning
-Center компилирует проверяемые qualification и handoff rules. Draft, validation,
-direct publish, retirement, rollback и audit выполняются в админке.
+`Agent Content` админки. Клиент видит ровно три свободных Markdown-документа:
+общие Communication Guidelines, Sales Knowledge и необязательный Support
+Knowledge. Draft, direct publish, retirement, rollback и audit выполняются в
+админке. Старые Agent Instructions, Sales Automation Rules и Diagnostic and
+Handoff Rules сохраняются в истории базы, но больше не редактируются и не входят
+в runtime snapshots.
 
 Агенты не читают GitHub напрямую. Sales/Support Knowledge публикуется в
 `learning-center-brain` как disposable Markdown projection для индексации
-G-Brain. Snapshot получает статус Ready только после успешных sync, embedding и
-index receipt; любой missing, invalid или not-yet-indexed документ закрывает
-ответ. Safety, identity binding, human takeover и rollout flags не управляются
-пользовательским Markdown.
+G-Brain. Sales Knowledge получает статус Ready только после успешных sync,
+embedding и index receipt. Неиндексированный Support Knowledge не используется,
+но Support может ответить из подтверждённого Customer Record или identity-bound
+G-Brain. Communication Guidelines управляют только стилем и не считаются
+фактическим источником.
+
+Qualification fields, required fields, conversion goals и follow-up delays для
+Sales задаются переменными деплоя `CUSTOMER_FACING_SALES_*`. Safety, identity
+binding, обязательный human handoff, takeover, assignment и rollout flags
+остаются в коде и deployment configuration и не управляются клиентским Markdown.
 
 ## Remote capabilities
 
@@ -126,8 +134,10 @@ ingress в одном процессе.
 2. Создать уникальные Reception, Sales, Support и human assignee IDs в Respond.io;
    настроить входящие, исходящие и assignment webhooks.
 3. Оставить все флаги выключенными, проверить startup preflight и health.
-4. Опубликовать и проиндексировать обязательный Agent Content; создать
-   `customer_agent_*` properties в HubSpot.
+4. Опубликовать Communication Guidelines и Sales Knowledge, проиндексировать
+   Sales Knowledge, задать `CUSTOMER_FACING_SALES_*` и создать
+   `customer_agent_*` properties в HubSpot. Support Knowledge публикуется и
+   индексируется, когда нужен общий Support-контент.
 5. Провести sandbox smoke по каждому каналу: duplicate event, restart между
    intent/receipt, unknown provider result, одновременный human reply, identity
    challenge, stale content, sentiment handoff и recovery cancellation.

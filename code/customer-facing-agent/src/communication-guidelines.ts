@@ -27,6 +27,7 @@ export const communicationGuidelinesSnapshotSchema = z
     resourceId: z.string().uuid(),
     resourceVersion: z.string().trim().min(1).max(200),
     loadedAt: z.iso.datetime({ offset: true }),
+    instructionsMarkdown: z.string().trim().min(1).max(50_000),
     defaultLanguage: z.string().trim().min(2).max(20),
     brandVoiceRules: z.array(guidelineRuleSchema).min(1).max(100),
     prohibitedBehaviours: z.array(guidelineRuleSchema).min(1).max(100),
