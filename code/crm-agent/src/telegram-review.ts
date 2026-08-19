@@ -40,6 +40,19 @@ function plain(value: string): string {
     .replaceAll("[", "\\[");
 }
 
+function recordLabel(label: string, recordUrl?: string | null): string {
+  if (!recordUrl) return plain(label);
+  try {
+    const url = new URL(recordUrl);
+    if (url.protocol !== "https:" || url.hostname !== "app.hubspot.com") {
+      return plain(label);
+    }
+    return `[${plain(label).replaceAll("]", "\\]")}](${url.toString()})`;
+  } catch {
+    return plain(label);
+  }
+}
+
 function formatDateTime(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return plain(value);
@@ -54,10 +67,6 @@ function formatDateTime(value: string): string {
     .format(date);
 }
 
-function proposalCount(value: number): string {
-  return `${value} ${value === 1 ? "proposal" : "proposals"}`;
-}
-
 function shortProposalId(proposalId: string): string {
   const initial = /^crm_proposal_([a-f0-9]{64})$/i.exec(proposalId);
   if (initial?.[1]) return `CRM-${initial[1].slice(0, 12)}`;
@@ -68,7 +77,8 @@ function shortProposalId(proposalId: string): string {
 }
 
 function propertyName(value: string): string {
-  return FIELD_NAMES[value] ?? value.replaceAll("_", " ");
+  const readable = value.replaceAll("_", " ");
+  return FIELD_NAMES[value] ?? readable.charAt(0).toUpperCase() + readable.slice(1);
 }
 
 function renderProperties(
@@ -104,19 +114,33 @@ function renderTitle(proposal: CrmProposal): string {
 
 function renderMatch(proposal: CrmProposal): string[] {
   if (proposal.match.status === "matched") {
+    const candidate = proposal.match.candidates[0];
+    if (!candidate) return [];
     return [
-      `**Record:** ${plain(OBJECT_NAMES[proposal.match.objectType])} ${plain(
-        proposal.match.candidates[0]?.recordId ?? "—",
+      `**${plain(propertyName(OBJECT_NAMES[proposal.match.objectType]))}:** ${recordLabel(
+        candidate.displayLabel ?? candidate.matchedValue,
+        candidate.recordUrl,
       )}`,
+      ...(candidate.displayProperties ?? []).map(
+        property =>
+          `**${plain(property.label)}:** ${plain(bounded(property.value, 300))}`,
+      ),
     ];
   }
   if (proposal.match.status === "ambiguous") {
     return [
-      `**Matches:** ${plain(
-        proposal.match.candidates
-          .map(candidate => candidate.recordId)
-          .join(", "),
-      )}`,
+      `**Possible ${plain(OBJECT_NAMES[proposal.match.objectType])} matches:**`,
+      ...proposal.match.candidates.map(candidate => {
+        const details = (candidate.displayProperties ?? [])
+          .map(property => `${property.label}: ${property.value}`)
+          .join(" · ");
+        return `- ${recordLabel(
+          candidate.displayLabel ?? candidate.matchedValue,
+          candidate.recordUrl,
+        )}${
+          details ? ` · ${plain(details)}` : ""
+        }`;
+      }),
     ];
   }
   if (proposal.match.status === "incomplete") {
@@ -148,27 +172,23 @@ function renderOperation(proposal: CrmProposal): string[] {
   if (operation.kind === "upsert_task") {
     return [
       `**Task:** ${plain(bounded(operation.subject, 500))}`,
-      `**Owner:** ${plain(operation.ownerId)}`,
+      `**Owner:** ${plain(
+        proposal.presentation?.ownerName ??
+          (/^\d+$/.test(operation.ownerId)
+            ? "Assigned HubSpot owner"
+            : operation.ownerId),
+      )}`,
       `**Channel:** ${plain(operation.channel)}`,
       `**Due:** ${formatDateTime(operation.dueAt)} MSK`,
-      `**Status:** ${plain(operation.status)}`,
+      `**Status:** ${plain(propertyName(operation.status.toLowerCase()))}`,
       ...(operation.taskId
         ? [
-            `**Current task:** ${plain(operation.taskId)}`,
             ...renderProperties(operation.currentValues),
           ]
         : []),
     ];
   }
   return renderProperties(operation.properties);
-}
-
-function renderProposalBatchSummary(batch: CrmProposalBatch): string {
-  return [
-    "🔎 **CRM scan**",
-    `Result: ${proposalCount(batch.proposals.length)}`,
-    `Window: ${formatDateTime(batch.checkpoint)} — ${formatDateTime(batch.cutoff)} MSK`,
-  ].join("\n");
 }
 
 function renderProposalReview(proposal: CrmProposal): string {
@@ -179,7 +199,7 @@ function renderProposalReview(proposal: CrmProposal): string {
     ...renderOperation(proposal),
     "",
     `**Why:** ${plain(bounded(proposal.reason, 320))}`,
-    `**Source:** GBrain · ${plain(proposal.sourceEvidence.sourceId)}`,
+    `**Source:** GBrain · ${plain(proposal.sourceEvidence.slug)}`,
   ];
   if (proposal.reviewConflicts.length > 0) {
     lines.push(
@@ -245,11 +265,7 @@ export class TelegramReviewPublisher {
   }
 
   async publish(batch: CrmProposalBatch): Promise<PublishedProposalBatch> {
-    const proposalIds = batch.proposals.map(proposal => proposal.proposalId);
-    const mappings = await this.publishMessage(
-      renderProposalBatchSummary(batch),
-      proposalIds,
-    );
+    const mappings: ProposalMessageMapping[] = [];
     for (const proposal of batch.proposals) {
       mappings.push(
         ...(await this.publishMessage(

@@ -15,7 +15,9 @@ async function run(): Promise<void> {
   const configuration = readCrmAgentConfiguration();
   const worker = await startCrmWorker(configuration);
   console.info("crm_worker_started", {
-    taskQueue: configuration.temporal.crmTaskQueue,
+    interactiveTaskQueue: configuration.temporal.crmTaskQueue,
+    reconciliationTaskQueue:
+      configuration.temporal.crmReconciliationTaskQueue,
     officialToolCount: worker.officialToolCount,
   });
 

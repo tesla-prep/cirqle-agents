@@ -2,6 +2,7 @@ import type { ConversationOutcome, CrmResult } from "../contracts.js";
 import type {
   CrmReconciliationBatch,
   CrmReconciliationInput,
+  GBrainReconciliationDelta,
 } from "../reconciliation.js";
 import type {
   CrmProposal,
@@ -72,9 +73,26 @@ export interface CrmMcpConversationWorkflowInput {
   conversation: CrmConversationTurn[];
 }
 
+export interface CrmPendingReconciliationDelta {
+  reconciliationBatchId: string;
+  checkpoint: string;
+  cutoff: string;
+  delta: GBrainReconciliationDelta;
+}
+
+export interface CrmReconciliationDeltaFailure {
+  deltaId: string;
+  sourceId: string;
+  slug: string;
+  versionId: string;
+  stage: "proposal_build" | "publication";
+  failedAt: string;
+}
+
 export interface CrmReconciliationWorkflowInput {
   intervalMs: number;
   telegramChatId: number;
+  reconciliationTaskQueue?: string;
   checkpoint?: string;
   sourceFingerprints?: Record<string, string>;
   completedScans?: number;
@@ -87,6 +105,10 @@ export interface CrmReconciliationWorkflowInput {
   reviewConversation?: ReviewConversationTurn[];
   lastProposalBatch?: CrmProposalBatch;
   mutationOutcomes?: CrmMutationOutcome[];
+  pendingDeltas?: CrmPendingReconciliationDelta[];
+  processedDeltaCount?: number;
+  failedDeltaCount?: number;
+  recentDeltaFailures?: CrmReconciliationDeltaFailure[];
 }
 
 export interface CrmReconciliationWorkflowState {
@@ -100,6 +122,10 @@ export interface CrmReconciliationWorkflowState {
   reviewDecisionCount: number;
   mutationOutcomeCount: number;
   recentMutationOutcomes: CrmMutationOutcome[];
+  pendingDeltaCount: number;
+  processedDeltaCount: number;
+  failedDeltaCount: number;
+  recentDeltaFailures: CrmReconciliationDeltaFailure[];
 }
 
 interface CrmProposalBuildInput {

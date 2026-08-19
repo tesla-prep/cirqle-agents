@@ -288,6 +288,7 @@ jobs:
             printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_CRM_RECONCILIATION_TASK_QUEUE=crm-reconciliation-v1\n'
           } > "$crm_env"
           {
             printf 'GBRAIN_URL=%s\n' "$GBRAIN_URL"

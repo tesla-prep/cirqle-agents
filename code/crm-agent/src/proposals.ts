@@ -23,11 +23,37 @@ const matchedBy = z.enum([
   "approved_association",
 ]);
 
+const candidateDisplayPropertySchema = z
+  .object({
+    label: z.string().trim().min(1).max(100),
+    value: z.string().trim().min(1).max(500),
+  })
+  .strict();
+
+const matchCandidateFields = {
+  recordId: z.string().trim().min(1).max(200),
+  matchedBy,
+  matchedValue: z.string().trim().min(1).max(500),
+};
+
 const matchCandidateSchema = z
   .object({
-    recordId: z.string().trim().min(1).max(200),
-    matchedBy,
-    matchedValue: z.string().trim().min(1).max(500),
+    ...matchCandidateFields,
+    displayLabel: z.string().trim().min(1).max(500).optional(),
+    displayProperties: z
+      .array(candidateDisplayPropertySchema)
+      .max(2)
+      .optional(),
+    recordUrl: z.string().trim().max(2_000).nullable().optional(),
+  })
+  .strict();
+
+const proposalBuilderMatchCandidateSchema = z
+  .object({
+    ...matchCandidateFields,
+    displayLabel: z.string().trim().min(1).max(500),
+    displayProperties: z.array(candidateDisplayPropertySchema).max(2),
+    recordUrl: z.string().trim().max(2_000).nullable(),
   })
   .strict();
 
@@ -40,10 +66,26 @@ const proposalMatchSchema = z
   })
   .strict();
 
+const proposalBuilderMatchSchema = z
+  .object({
+    status: z.enum(["matched", "ambiguous", "incomplete", "create"]),
+    objectType: recordType,
+    candidates: z.array(proposalBuilderMatchCandidateSchema).max(20),
+    missingInformation: z.array(z.string().trim().min(1).max(500)).max(20),
+  })
+  .strict();
+
+const proposalPresentationSchema = z
+  .object({
+    ownerName: z.string().trim().min(1).max(500).nullable(),
+  })
+  .strict();
+
 const proposalDraftSchema = z
   .object({
-    match: proposalMatchSchema,
+    match: proposalBuilderMatchSchema,
     operation: crmProposalOperationSchema,
+    presentation: proposalPresentationSchema,
     reason: boundedText,
     evidenceExcerpt: boundedText,
     sourceType: z.string().trim().min(1).max(200),
@@ -59,7 +101,6 @@ export const proposalBuilderOutputSchema = z
 
 export type ProposalBuilderOutput = z.infer<typeof proposalBuilderOutputSchema>;
 type ProposalDraft = z.infer<typeof proposalDraftSchema>;
-type ProposalMatch = z.infer<typeof proposalMatchSchema>;
 
 export interface ReviewPreference {
   decisionId: string;
@@ -91,6 +132,7 @@ export const crmProposalSchema = z
     createdAt: z.iso.datetime({ offset: true }),
     match: proposalMatchSchema,
     operation: crmProposalOperationSchema,
+    presentation: proposalPresentationSchema.optional(),
     reason: boundedText,
     sourceType: z.string().min(1).max(200),
     matchingPattern: z.string().min(1).max(200),
@@ -140,7 +182,10 @@ function proposalField(operation: CrmProposalOperation): string | undefined {
     : undefined;
 }
 
-function validateMatch(match: ProposalMatch, operation: CrmProposalOperation): void {
+function validateMatch(
+  match: ProposalDraft["match"],
+  operation: CrmProposalOperation,
+): void {
   if (match.status === "matched" && match.candidates.length !== 1) {
     throw new Error("A matched CRM proposal requires exactly one candidate.");
   }
@@ -244,6 +289,7 @@ export function materializeProposalBatch(input: {
         createdAt: input.reconciliation.cutoff,
         match: draft.match,
         operation: draft.operation,
+        presentation: draft.presentation,
         reason: draft.reason,
         sourceType: draft.sourceType,
         matchingPattern: draft.matchingPattern,
