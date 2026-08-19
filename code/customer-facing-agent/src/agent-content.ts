@@ -32,6 +32,25 @@ const questionFunnelConfigurationSchema = z
   })
   .loose();
 
+const salesMarkdownConfigurationSchema = z
+  .object({
+    text: z.string().trim().min(1),
+    compiled: salesConfigurationSchema,
+  })
+  .loose();
+
+const supportMarkdownConfigurationSchema = z
+  .object({
+    text: z.string().trim().min(1),
+    compiled: z
+      .object({
+        diagnosticQuestions: z.array(z.string().trim().min(1)).min(1),
+        handoffTriggers: z.array(z.string().trim().min(1)).min(1),
+      })
+      .loose(),
+  })
+  .loose();
+
 export type SalesConfiguration = {
   qualificationFields: string[];
   requiredQualificationFields: string[];
@@ -53,8 +72,10 @@ function slotPayload(
 export function readSalesConfiguration(
   snapshot: AgentContentSnapshot,
 ): SalesConfiguration | null {
+  const payload = slotPayload(snapshot, "sales_configuration");
+  const markdown = salesMarkdownConfigurationSchema.safeParse(payload);
   const parsed = salesConfigurationSchema.safeParse(
-    slotPayload(snapshot, "sales_configuration"),
+    markdown.success ? markdown.data.compiled : payload,
   );
   if (!parsed.success) return null;
   return {
@@ -71,12 +92,16 @@ export function readSalesConfiguration(
 export function readSupportConfiguration(
   snapshot: AgentContentSnapshot,
 ): SupportConfiguration | null {
-  const parsed = questionFunnelConfigurationSchema.safeParse(
-    slotPayload(snapshot, "question_funnel_configuration"),
-  );
-  if (!parsed.success) return null;
-  const handoffTriggers = parsed.data.handoffTopics
-    .flatMap(topic => topic.triggers)
+  const payload = slotPayload(snapshot, "question_funnel_configuration");
+  const markdown = supportMarkdownConfigurationSchema.safeParse(payload);
+  const legacy = questionFunnelConfigurationSchema.safeParse(payload);
+  const configured = markdown.success
+    ? markdown.data.compiled.handoffTriggers
+    : legacy.success
+      ? legacy.data.handoffTopics.flatMap(topic => topic.triggers)
+      : null;
+  if (configured == null) return null;
+  const handoffTriggers = configured
     .map(trigger => trigger.trim().toLocaleLowerCase())
     .filter(trigger => trigger.length > 0);
   return handoffTriggers.length > 0 ? { handoffTriggers } : null;

@@ -322,7 +322,6 @@ const recordResultSchema = z
 const REQUIRED_AGENT_CONTENT_SLOTS = {
   sales: new Set([
     "speaking_guidelines",
-    "offering_context",
     "approved_qa",
     "sales_configuration",
   ]),
@@ -349,7 +348,8 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function validateAgentContentSnapshot(
+/** @public Contract-test seam for complete, exact Agent Content snapshots. */
+export function validateAgentContentSnapshot(
   snapshot: AgentContentSnapshot,
   namespace: AgentContentSnapshot["namespace"],
 ): AgentContentSnapshot {
