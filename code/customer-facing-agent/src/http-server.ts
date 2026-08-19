@@ -29,7 +29,6 @@ export function createCustomerFacingHttpServer(options: {
   temporal: CustomerConversationTemporalClient;
   logger: CustomerFacingLogger;
 }): Server {
-  let ready = true;
   const server = createServer(
     {
       headersTimeout: 5_000,
@@ -43,8 +42,12 @@ export function createCustomerFacingHttpServer(options: {
           json(response, 200, { status: "alive" });
           return;
         }
+        // The listener opens only after the worker and Temporal client are up,
+        // so serving at all is the readiness signal. A failing admission is
+        // reported per request, not by dropping the whole replica out of
+        // rotation while the shared dependency recovers.
         if (request.method === "GET" && path === "/readyz") {
-          json(response, ready ? 200 : 503, { ready });
+          json(response, 200, { ready: true });
           return;
         }
         if (
@@ -104,7 +107,6 @@ export function createCustomerFacingHttpServer(options: {
         }
         try {
           await options.temporal.admit(normalized.event);
-          ready = true;
           options.logger.write({
             event: "webhook_accepted",
             eventId: normalized.event.eventId,
@@ -115,7 +117,6 @@ export function createCustomerFacingHttpServer(options: {
             event_id: normalized.event.eventId,
           });
         } catch {
-          ready = false;
           options.logger.write({
             event: "webhook_unavailable",
             eventId: normalized.event.eventId,

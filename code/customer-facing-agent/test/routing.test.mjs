@@ -17,6 +17,8 @@ const baseTurn = {
     chatGenerationIdleMs: 1_800_000,
     humanTakeoverIdleMs: 1_800_000,
     receptionEnabled: true,
+    salesEnabled: true,
+    supportEnabled: true,
   },
   turnId: "42:100",
   sourceMessageId: "100",
@@ -155,13 +157,12 @@ test("routing evidence is bound to a referenced customer history message", () =>
 });
 
 test("exclusive dispatch resolves zero or one automated owner", () => {
-  assert.equal(resolveAutomatedOwner("unassigned", true), "reception");
-  assert.equal(resolveAutomatedOwner("reception", true), "reception");
-  assert.equal(resolveAutomatedOwner("sales", true), "sales");
-  assert.equal(resolveAutomatedOwner("support", true), "support");
-  assert.equal(resolveAutomatedOwner("human", true), null);
-  assert.equal(resolveAutomatedOwner("unrecognized", true), null);
-  assert.equal(resolveAutomatedOwner("sales", false), null);
+  assert.equal(resolveAutomatedOwner("unassigned"), "reception");
+  assert.equal(resolveAutomatedOwner("reception"), "reception");
+  assert.equal(resolveAutomatedOwner("sales"), "sales");
+  assert.equal(resolveAutomatedOwner("support"), "support");
+  assert.equal(resolveAutomatedOwner("human"), null);
+  assert.equal(resolveAutomatedOwner("unrecognized"), null);
 });
 
 test("durable transition carries the original turn exactly once", () => {
@@ -172,6 +173,7 @@ test("durable transition carries the original turn exactly once", () => {
     kind: "assignment",
     status: "confirmed",
     providerReference: "12",
+    guidelinesResourceVersion: null,
     recordedAt: decision.createdAt,
   };
   const activation = createReceptionRoutingTransition({

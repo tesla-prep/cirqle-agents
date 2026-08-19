@@ -1,9 +1,15 @@
+import type { Server } from "node:http";
+
 import {
   assertTemporalConnectionConfiguration,
   connectTemporalClient,
+  type TemporalClientConnection,
 } from "@cirqle/orchestration";
 
-import { readCustomerFacingConfiguration } from "./config.js";
+import {
+  readCustomerFacingConfiguration,
+  type CustomerFacingConfiguration,
+} from "./config.js";
 import {
   closeCustomerFacingHttpServer,
   createCustomerFacingHttpServer,
@@ -16,26 +22,42 @@ import {
 import { CustomerConversationTemporalClient } from "./temporal/client.js";
 import { startCustomerFacingWorker } from "./temporal/worker.js";
 
+async function startIngress(
+  configuration: CustomerFacingConfiguration,
+  logger: CustomerFacingLogger,
+): Promise<{ server: Server; connection: TemporalClientConnection }> {
+  const connection = await connectTemporalClient(configuration.temporal);
+  try {
+    const server = createCustomerFacingHttpServer({
+      configuration,
+      temporal: new CustomerConversationTemporalClient(
+        connection.client,
+        configuration.temporal,
+      ),
+      logger,
+    });
+    await listenCustomerFacingHttpServer(server, configuration);
+    return { server, connection };
+  } catch (error) {
+    await connection.close();
+    throw error;
+  }
+}
+
 async function main(): Promise<void> {
   const logger = new CustomerFacingLogger();
   const configuration = readCustomerFacingConfiguration();
   assertTemporalConnectionConfiguration(configuration.temporal);
   const worker = await startCustomerFacingWorker(configuration);
-  const temporalConnection = await connectTemporalClient(configuration.temporal);
-  const temporal = new CustomerConversationTemporalClient(
-    temporalConnection.client,
-    configuration.temporal,
-  );
-  const server = createCustomerFacingHttpServer({
-    configuration,
-    temporal,
-    logger,
-  });
+  let server: Server;
+  let temporalConnection: TemporalClientConnection;
   try {
-    await listenCustomerFacingHttpServer(server, configuration);
+    ({ server, connection: temporalConnection } = await startIngress(
+      configuration,
+      logger,
+    ));
   } catch (error) {
     await worker.shutdown();
-    await temporalConnection.close();
     throw error;
   }
   logger.write({ event: "service_started" });

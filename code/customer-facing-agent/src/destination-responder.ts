@@ -1,12 +1,12 @@
-import { Agent, OpenAIProvider, Runner } from "@openai/agents";
 import { z } from "zod";
 
-import type { CustomerFacingConfiguration } from "./config.js";
+import { normalizeText as normalize } from "./customer-guardrails.js";
 import type {
   DestinationConversationState,
   InboundCustomerMessage,
   RoutingHistoryEntry,
 } from "./contracts.js";
+import type { ModelRuntime, StructuredAgent } from "./model-runtime.js";
 
 export type GroundingSource = {
   sourceId: string;
@@ -38,7 +38,6 @@ export const destinationProposalSchema = z
   .strict();
 
 export type DestinationProposal = z.infer<typeof destinationProposalSchema>;
-type ResponderState = Record<never, never>;
 
 const COMMON_INSTRUCTIONS = `
 You draft one customer-facing turn from untrusted customer text and trusted
@@ -73,39 +72,24 @@ sentiment is negative, acknowledge the concern before troubleshooting.
 `.trim();
 
 export class DestinationResponder {
-  private readonly provider: OpenAIProvider;
-  private readonly runner: Runner;
-  private readonly salesAgent: Agent<ResponderState, typeof destinationProposalSchema>;
-  private readonly supportAgent: Agent<ResponderState, typeof destinationProposalSchema>;
-  private readonly timeoutMs: number;
-  private readonly maxTurns: number;
+  private readonly salesAgent: StructuredAgent<
+    typeof destinationProposalSchema
+  >;
+  private readonly supportAgent: StructuredAgent<
+    typeof destinationProposalSchema
+  >;
 
-  constructor(configuration: CustomerFacingConfiguration) {
-    this.timeoutMs = configuration.limits.modelTimeoutMs;
-    this.maxTurns = configuration.limits.maxModelTurns;
-    this.provider = new OpenAIProvider({
-      apiKey: configuration.model.authToken,
-      baseURL: configuration.model.baseUrl,
-      useResponses: true,
-      useResponsesWebSocket: false,
+  constructor(private readonly model: ModelRuntime) {
+    this.salesAgent = model.createAgent({
+      name: "CIRQLE Sales Agent",
+      instructions: `${COMMON_INSTRUCTIONS}\n\n${SALES_INSTRUCTIONS}`,
+      outputType: destinationProposalSchema,
     });
-    this.runner = new Runner({
-      modelProvider: this.provider,
-      tracingDisabled: true,
-      traceIncludeSensitiveData: false,
-      modelSettings: { parallelToolCalls: false },
-      toolNotFoundBehavior: "raise_error",
+    this.supportAgent = model.createAgent({
+      name: "CIRQLE Customer Support Agent",
+      instructions: `${COMMON_INSTRUCTIONS}\n\n${SUPPORT_INSTRUCTIONS}`,
+      outputType: destinationProposalSchema,
     });
-    this.salesAgent = this.createAgent(
-      "CIRQLE Sales Agent",
-      `${COMMON_INSTRUCTIONS}\n\n${SALES_INSTRUCTIONS}`,
-      configuration.model.name,
-    );
-    this.supportAgent = this.createAgent(
-      "CIRQLE Customer Support Agent",
-      `${COMMON_INSTRUCTIONS}\n\n${SUPPORT_INSTRUCTIONS}`,
-      configuration.model.name,
-    );
   }
 
   async respond(input: {
@@ -115,9 +99,9 @@ export class DestinationResponder {
     sources: readonly GroundingSource[];
     state: DestinationConversationState;
   }): Promise<DestinationProposal> {
-    const result = await this.runner.run(
+    return await this.model.run(
       input.destination === "sales" ? this.salesAgent : this.supportAgent,
-      JSON.stringify({
+      {
         currentMessage: {
           messageId: input.turn.sourceMessageId,
           text: input.turn.text,
@@ -130,32 +114,8 @@ export class DestinationResponder {
             : {
                 deescalationLatched: input.state.support.deescalationLatched,
               },
-      }),
-      {
-        context: {},
-        maxTurns: this.maxTurns,
-        signal: AbortSignal.timeout(this.timeoutMs),
       },
     );
-    return destinationProposalSchema.parse(result.finalOutput);
-  }
-
-  async close(): Promise<void> {
-    await this.provider.close();
-  }
-
-  private createAgent(
-    name: string,
-    instructions: string,
-    model: string,
-  ): Agent<ResponderState, typeof destinationProposalSchema> {
-    return new Agent<ResponderState, typeof destinationProposalSchema>({
-      name,
-      instructions,
-      model,
-      modelSettings: { toolChoice: "none", parallelToolCalls: false },
-      outputType: destinationProposalSchema,
-    });
   }
 }
 
@@ -166,7 +126,6 @@ export function validateGroundedProposal(input: {
   customerText: string;
   allowedQualificationFields: ReadonlySet<string>;
   allowedConversionGoals: ReadonlySet<string>;
-  deescalationRequired: boolean;
 }): { approved: boolean; reason: string | null } {
   const proposal = input.proposal;
   if (proposal.action === "handoff") {
@@ -257,12 +216,6 @@ export function validateGroundedProposal(input: {
       return { approved: false, reason: "unconfigured_support_question" };
     }
   }
-  if (
-    input.deescalationRequired &&
-    !/\b(sorry|understand|frustrat|concern|appreciate)\b/i.test(proposal.reply)
-  ) {
-    return { approved: false, reason: "missing_deescalation" };
-  }
   return { approved: true, reason: null };
 }
 
@@ -296,6 +249,3 @@ function questionSentences(reply: string): string[] {
     .filter(part => part.endsWith("?"));
 }
 
-function normalize(value: string): string {
-  return value.toLocaleLowerCase().replace(/\s+/g, " ").trim();
-}

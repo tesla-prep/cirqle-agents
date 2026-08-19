@@ -45,7 +45,8 @@ export type InboundCustomerMessage = CustomerEventBase & {
   channel: CommunicationChannel;
   threadKey: string;
   contentType: string;
-  text: string | null;
+  /** Admission drops messages without text, so an admitted turn always has some. */
+  text: string;
   customerUsedEmoji: boolean;
   emailReplyToMessageId: number | null;
   identifiers: ContactIdentifiers;
@@ -169,6 +170,44 @@ export type ProviderEffectReceipt = {
   guidelinesResourceVersion: string | null;
   recordedAt: string;
 };
+
+/**
+ * The one place provider effect identities are minted. Reconciliation matches a
+ * replayed effect to its receipt by id, so every producer must agree on it.
+ */
+export function providerEffectIntent(input: {
+  decisionId: string;
+  kind: ProviderEffectIntent["kind"];
+  guidelinesResourceVersion?: string | null;
+  createdAt: string;
+}): ProviderEffectIntent {
+  return {
+    intentId: `intent:${input.decisionId}:${input.kind}`,
+    decisionId: input.decisionId,
+    kind: input.kind,
+    guidelinesResourceVersion: input.guidelinesResourceVersion ?? null,
+    createdAt: input.createdAt,
+  };
+}
+
+export function providerEffectReceipt(input: {
+  decisionId: string;
+  kind: ProviderEffectReceipt["kind"];
+  status: ProviderEffectStatus;
+  providerReference?: string | null;
+  guidelinesResourceVersion?: string | null;
+  recordedAt: string;
+}): ProviderEffectReceipt {
+  return {
+    receiptId: `receipt:${input.decisionId}:${input.kind}`,
+    decisionId: input.decisionId,
+    kind: input.kind,
+    status: input.status,
+    providerReference: input.providerReference ?? null,
+    guidelinesResourceVersion: input.guidelinesResourceVersion ?? null,
+    recordedAt: input.recordedAt,
+  };
+}
 
 export type DestinationActivation = {
   activationId: string;

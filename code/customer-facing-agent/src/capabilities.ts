@@ -60,7 +60,8 @@ type ExpectedToolContract = {
   required?: readonly string[];
 };
 
-const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
+/** @public Contract-test seam for the exact remote tool surface. */
+export const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
   {
     name: GUIDELINES_TOOL,
     properties: {
@@ -487,79 +488,92 @@ function classifyFailure(error: unknown): never {
   throw new CustomerCapabilityError("unavailable");
 }
 
+type CapabilityServer = {
+  server: MCPServerStreamableHttp;
+  tools: readonly string[];
+};
+
+/**
+ * @public Contract-test seam. Each tool is granted by exactly one server, and
+ * calls are routed from this same table, so a tool can never be sent to a
+ * server that does not hold its OAuth scope.
+ */
+export const CAPABILITY_SERVERS: readonly {
+  name: string;
+  capability: keyof CustomerFacingConfiguration["capabilities"];
+  tools: readonly string[];
+}[] = [
+  {
+    name: "communication-guidelines",
+    capability: "guidelines",
+    tools: [GUIDELINES_TOOL],
+  },
+  {
+    name: "agent-content",
+    capability: "agentContent",
+    tools: [AGENT_CONTENT_SNAPSHOT_TOOL],
+  },
+  {
+    name: "customer-context",
+    capability: "customerRecords",
+    tools: [CUSTOMER_ROUTING_STATUS_TOOL, CUSTOMER_RECORD_TOOL],
+  },
+  {
+    name: "customer-conversation-state",
+    capability: "conversationState",
+    tools: [
+      ROUTING_DECISION_TOOL,
+      AUTOMATION_PERMISSION_TOOL,
+      EFFECT_INTENT_TOOL,
+      EFFECT_RECEIPT_TOOL,
+      DESTINATION_ACTIVATION_TOOL,
+    ],
+  },
+  { name: "crm-outcomes", capability: "crmOutcomes", tools: [CRM_OUTCOME_TOOL] },
+  {
+    name: "customer-knowledge",
+    capability: "knowledge",
+    tools: [CUSTOMER_KNOWLEDGE_TOOL],
+  },
+];
+
+function toolContract(name: string): ExpectedToolContract {
+  const contract = TOOL_CONTRACTS.find(candidate => candidate.name === name);
+  if (!contract) throw new CustomerCapabilityError("contract");
+  return contract;
+}
+
 export class CustomerCapabilities {
-  private readonly guidelines: MCPServerStreamableHttp;
-  private readonly agentContent: MCPServerStreamableHttp;
-  private readonly customerRecords: MCPServerStreamableHttp;
-  private readonly conversationState: MCPServerStreamableHttp;
-  private readonly crmOutcomes: MCPServerStreamableHttp | null;
-  private readonly knowledge: MCPServerStreamableHttp | null;
+  private readonly servers: readonly CapabilityServer[];
+  private readonly serverByTool: ReadonlyMap<string, MCPServerStreamableHttp>;
   private managedServers: MCPServers | undefined;
   private readonly guidelinesResourceId: string;
 
   constructor(configuration: CustomerFacingConfiguration) {
     const timeoutMs = configuration.limits.remoteTimeoutMs;
     this.guidelinesResourceId = configuration.guidelinesResourceId;
-    this.guidelines = createServer({
-      name: "communication-guidelines",
-      capability: configuration.capabilities.guidelines,
-      allowedTools: [GUIDELINES_TOOL],
-      timeoutMs,
-    });
-    this.agentContent = createServer({
-      name: "agent-content",
-      capability: configuration.capabilities.agentContent,
-      allowedTools: [AGENT_CONTENT_SNAPSHOT_TOOL],
-      timeoutMs,
-    });
-    this.customerRecords = createServer({
-      name: "customer-context",
-      capability: configuration.capabilities.customerRecords,
-      allowedTools: [CUSTOMER_ROUTING_STATUS_TOOL, CUSTOMER_RECORD_TOOL],
-      timeoutMs,
-    });
-    this.conversationState = createServer({
-      name: "customer-conversation-state",
-      capability: configuration.capabilities.conversationState,
-      allowedTools: [
-        ROUTING_DECISION_TOOL,
-        AUTOMATION_PERMISSION_TOOL,
-        EFFECT_INTENT_TOOL,
-        EFFECT_RECEIPT_TOOL,
-        DESTINATION_ACTIVATION_TOOL,
-      ],
-      timeoutMs,
-    });
-    this.crmOutcomes = configuration.capabilities.crmOutcomes
-      ? createServer({
-          name: "crm-outcomes",
-          capability: configuration.capabilities.crmOutcomes,
-          allowedTools: [CRM_OUTCOME_TOOL],
-          timeoutMs,
-        })
-      : null;
-    this.knowledge = configuration.capabilities.knowledge
-      ? createServer({
-          name: "customer-knowledge",
-          capability: configuration.capabilities.knowledge,
-          allowedTools: [CUSTOMER_KNOWLEDGE_TOOL],
-          timeoutMs,
-        })
-      : null;
+    const servers: CapabilityServer[] = [];
+    const serverByTool = new Map<string, MCPServerStreamableHttp>();
+    for (const declaration of CAPABILITY_SERVERS) {
+      const capability = configuration.capabilities[declaration.capability];
+      if (!capability) continue;
+      const server = createServer({
+        name: declaration.name,
+        capability,
+        allowedTools: declaration.tools,
+        timeoutMs,
+      });
+      servers.push({ server, tools: declaration.tools });
+      for (const tool of declaration.tools) serverByTool.set(tool, server);
+    }
+    this.servers = servers;
+    this.serverByTool = serverByTool;
   }
 
   async connectAndPreflight(): Promise<void> {
     try {
-      const servers = [
-        this.guidelines,
-        this.agentContent,
-        this.customerRecords,
-        this.conversationState,
-        ...(this.crmOutcomes ? [this.crmOutcomes] : []),
-        ...(this.knowledge ? [this.knowledge] : []),
-      ];
       this.managedServers = await connectMcpServers(
-        servers,
+        this.servers.map(entry => entry.server),
         {
           connectTimeoutMs: 20_000,
           closeTimeoutMs: 20_000,
@@ -567,36 +581,27 @@ export class CustomerCapabilities {
           strict: true,
         },
       );
-      const [
-        guidelines,
-        agentContent,
-        customerRecords,
-        conversationState,
-        crmOutcomes,
-        knowledge,
-      ] =
-        await Promise.all([
-          this.guidelines.listTools(),
-          this.agentContent.listTools(),
-          this.customerRecords.listTools(),
-          this.conversationState.listTools(),
-          this.crmOutcomes?.listTools(),
-          this.knowledge?.listTools(),
-        ]);
-      requireExactToolContracts(guidelines, [TOOL_CONTRACTS[0]!]);
-      requireExactToolContracts(agentContent, [TOOL_CONTRACTS[3]!]);
-      requireExactToolContracts(customerRecords, TOOL_CONTRACTS.slice(1, 3));
-      requireExactToolContracts(conversationState, TOOL_CONTRACTS.slice(6));
-      if (crmOutcomes) {
-        requireExactToolContracts(crmOutcomes, [TOOL_CONTRACTS[4]!]);
-      }
-      if (knowledge) {
-        requireExactToolContracts(knowledge, [TOOL_CONTRACTS[5]!]);
-      }
+      await Promise.all(
+        this.servers.map(async entry => {
+          requireExactToolContracts(
+            await entry.server.listTools(),
+            entry.tools.map(toolContract),
+          );
+        }),
+      );
     } catch (error) {
       await this.close();
       classifyFailure(error);
     }
+  }
+
+  private async callTool(
+    toolName: string,
+    args: Record<string, unknown>,
+  ): Promise<JsonValue> {
+    const server = this.serverByTool.get(toolName);
+    if (!server) throw new CustomerCapabilityError("unavailable");
+    return parseTextResult(await server.callToolResult(toolName, args, null));
   }
 
   async getCommunicationGuidelines(
@@ -604,16 +609,13 @@ export class CustomerCapabilities {
     evaluatedAt: string,
   ): Promise<CommunicationGuidelinesSnapshot> {
     try {
-      const result = await this.guidelines.callToolResult(
-        GUIDELINES_TOOL,
-        {
+      return communicationGuidelinesSnapshotSchema.parse(
+        await this.callTool(GUIDELINES_TOOL, {
           resource_id: this.guidelinesResourceId,
           channel,
           evaluated_at: evaluatedAt,
-        },
-        null,
+        }),
       );
-      return communicationGuidelinesSnapshotSchema.parse(parseTextResult(result));
     } catch (error) {
       classifyFailure(error);
     }
@@ -626,17 +628,14 @@ export class CustomerCapabilities {
     crmIdentity: string | null;
   }): Promise<CustomerRoutingStatusResult> {
     try {
-      const result = await this.agentContent.callToolResult(
-        CUSTOMER_ROUTING_STATUS_TOOL,
-        {
+      const parsed = customerRoutingStatusSchema.parse(
+        await this.callTool(CUSTOMER_ROUTING_STATUS_TOOL, {
           provider_contact_reference: String(input.contactId),
           email: input.email,
           phone: input.phone,
           crm_identity: input.crmIdentity,
-        },
-        null,
+        }),
       );
-      const parsed = customerRoutingStatusSchema.parse(parseTextResult(result));
       if (parsed.outcome === "matched" && parsed.status) {
         return { status: parsed.status, sourceVersion: parsed.sourceVersion };
       }
@@ -654,12 +653,12 @@ export class CustomerCapabilities {
     evaluatedAt: string,
   ): Promise<AgentContentSnapshot | null> {
     try {
-      const result = await this.customerRecords.callToolResult(
-        AGENT_CONTENT_SNAPSHOT_TOOL,
-        { namespace, evaluated_at: evaluatedAt },
-        null,
+      const parsed = agentContentResultSchema.parse(
+        await this.callTool(AGENT_CONTENT_SNAPSHOT_TOOL, {
+          namespace,
+          evaluated_at: evaluatedAt,
+        }),
       );
-      const parsed = agentContentResultSchema.parse(parseTextResult(result));
       if (parsed.status !== "ready" || parsed.snapshot == null) return null;
       return validateAgentContentSnapshot(
         parsed.snapshot as AgentContentSnapshot,
@@ -677,18 +676,13 @@ export class CustomerCapabilities {
     crmIdentity: string | null;
   }): Promise<CustomerRecordLookup> {
     try {
-      const result = await this.customerRecords.callToolResult(
-        CUSTOMER_RECORD_TOOL,
-        {
+      return customerRecordResultSchema.parse(
+        await this.callTool(CUSTOMER_RECORD_TOOL, {
           provider_contact_reference: String(input.contactId),
           email: input.email,
           phone: input.phone,
           crm_identity: input.crmIdentity,
-        },
-        null,
-      );
-      return customerRecordResultSchema.parse(
-        parseTextResult(result),
+        }),
       ) as CustomerRecordLookup;
     } catch (error) {
       classifyFailure(error);
@@ -698,7 +692,6 @@ export class CustomerCapabilities {
   async recordConversationOutcome(
     outcome: ConversationOutcome,
   ): Promise<"recorded" | "review_required"> {
-    if (!this.crmOutcomes) throw new CustomerCapabilityError("unavailable");
     const customer = {
       ...(outcome.customer.hubspotRecordId
         ? { hubspotRecordId: outcome.customer.hubspotRecordId }
@@ -707,19 +700,16 @@ export class CustomerCapabilities {
       ...(outcome.customer.phone ? { phone: outcome.customer.phone } : {}),
     };
     try {
-      const result = await this.crmOutcomes.callToolResult(
-        CRM_OUTCOME_TOOL,
-        {
+      const parsed = crmOutcomeResultSchema.parse(
+        await this.callTool(CRM_OUTCOME_TOOL, {
           schemaVersion: outcome.schemaVersion,
           outcomeId: outcome.outcomeId,
           producer: outcome.producer,
           customer,
           properties: outcome.properties,
           ...(outcome.followUp ? { followUp: outcome.followUp } : {}),
-        },
-        null,
+        }),
       );
-      const parsed = crmOutcomeResultSchema.parse(parseTextResult(result));
       return parsed.status === "review_required"
         ? "review_required"
         : "recorded";
@@ -735,16 +725,14 @@ export class CustomerCapabilities {
     customerRecordId: string;
     identityBindingConfirmedAt: string;
   }): Promise<CustomerKnowledgeSnapshot> {
-    if (!this.knowledge) throw new CustomerCapabilityError("unavailable");
     try {
       const results: CustomerKnowledgeSnapshot["results"][number][] = [];
       const seenCursors = new Set<string>();
       let cursor: string | null = null;
       let snapshotId: string | null = null;
       for (let page = 0; page < 25; page += 1) {
-        const result = await this.knowledge.callToolResult(
-          CUSTOMER_KNOWLEDGE_TOOL,
-          {
+        const parsed = customerKnowledgeResultSchema.parse(
+          await this.callTool(CUSTOMER_KNOWLEDGE_TOOL, {
             query: input.query,
             provider_contact_reference: String(input.contactId),
             conversation_generation_id: input.conversationGenerationId,
@@ -752,11 +740,7 @@ export class CustomerCapabilities {
             identity_binding_confirmed_at: input.identityBindingConfirmedAt,
             cursor,
             max_results: 20,
-          },
-          null,
-        );
-        const parsed = customerKnowledgeResultSchema.parse(
-          parseTextResult(result),
+          }),
         );
         if (snapshotId != null && parsed.snapshotId !== snapshotId) {
           throw new CustomerCapabilityError("contract");
@@ -858,12 +842,7 @@ export class CustomerCapabilities {
     payload: Readonly<Record<string, JsonPrimitive>>,
   ): Promise<void> {
     try {
-      const result = await this.conversationState.callToolResult(
-        toolName,
-        payload,
-        null,
-      );
-      recordResultSchema.parse(parseTextResult(result));
+      recordResultSchema.parse(await this.callTool(toolName, payload));
     } catch (error) {
       classifyFailure(error);
     }

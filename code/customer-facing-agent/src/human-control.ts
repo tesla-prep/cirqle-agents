@@ -89,7 +89,7 @@ export function evaluateAutomationPermission(
   }
   const lastOperatorActivityAt = state.lastOperatorActivityAt ?? state.takenAt;
   if (
-    lastOperatorActivityAt &&
+    lastOperatorActivityAt === null ||
     milliseconds(evaluatedAt) - milliseconds(lastOperatorActivityAt) < inactivityMs
   ) {
     return { state, allowed: false, reason: "operator_takeover_window" };

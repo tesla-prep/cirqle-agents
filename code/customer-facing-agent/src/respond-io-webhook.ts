@@ -13,6 +13,7 @@ import type {
   OperatorMessage,
   ProviderOwner,
 } from "./contracts.js";
+import { respondIoMessageText } from "./respond-io-message.js";
 
 type JsonPrimitive = string | number | boolean | null;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
@@ -211,39 +212,12 @@ function messageText(
   content: z.infer<typeof messageContentSchema>,
   maxCharacters: number,
 ): string | null {
-  if (content.type === "text" && content.text) {
-    return boundedText(content.text, maxCharacters);
-  }
-  if (content.type === "email") {
-    return boundedText(
-      [content.subject, content.message].filter(Boolean).join("\n\n"),
-      maxCharacters,
-    );
-  }
-  if (content.type === "quick_reply" && content.title) {
-    return boundedText(content.title, maxCharacters);
-  }
-  if (content.type === "location" && content.address) {
-    return boundedText(content.address, maxCharacters);
-  }
-  if (content.type === "whatsapp_interactive") {
-    return boundedText(
-      [
-        content.interactive?.body?.text,
-        content.interactive?.action?.name,
-        content.interactive?.action?.description,
-        content.interactive?.action?.short_description,
-      ]
-        .filter((part): part is string => typeof part === "string")
-        .join("\n"),
-      maxCharacters,
-    );
-  }
-  return null;
+  const text = respondIoMessageText(content);
+  return text === null ? null : boundedText(text, maxCharacters);
 }
 
-function hasEmoji(text: string | null): boolean {
-  return text ? /\p{Extended_Pictographic}/u.test(text) : false;
+function hasEmoji(text: string): boolean {
+  return /\p{Extended_Pictographic}/u.test(text);
 }
 
 function threadKey(

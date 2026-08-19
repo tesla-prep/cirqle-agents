@@ -1,18 +1,19 @@
 import {
   RespondIO,
   type GetMessageResponse,
-  type Message,
   type SendMessageRequest,
 } from "@respond-io/typescript-sdk";
 import { z } from "zod";
 
 import type { CustomerFacingConfiguration } from "./config.js";
-import type {
-  InboundCustomerMessage,
-  ProviderEffectReceipt,
-  ReceptionDestination,
-  RoutingHistoryEntry,
+import {
+  providerEffectReceipt,
+  type InboundCustomerMessage,
+  type ProviderEffectReceipt,
+  type ReceptionDestination,
+  type RoutingHistoryEntry,
 } from "./contracts.js";
+import { respondIoMessageText } from "./respond-io-message.js";
 
 class RespondIoGatewayError extends Error {
   constructor(readonly code: "auth" | "contract" | "unavailable") {
@@ -23,11 +24,6 @@ class RespondIoGatewayError extends Error {
 
 function contactIdentifier(contactId: number): `id:${number}` {
   return `id:${contactId}`;
-}
-
-function textFromMessage(message: Message): string | null {
-  if (message.type === "text" || message.type === "email") return message.text;
-  return null;
 }
 
 const sendMessageResponseSchema = z
@@ -208,7 +204,7 @@ export class RespondIoGateway {
           String(message.messageId) !== turn.sourceMessageId,
       )
       .map(message => {
-        const text = textFromMessage(message.message)?.trim();
+        const text = respondIoMessageText(message.message)?.trim();
         if (!text) return null;
         return {
           messageId: String(message.messageId),
@@ -315,7 +311,7 @@ export class RespondIoGateway {
       message.traffic === "outgoing" &&
       message.channelId === channelId &&
       message.sender?.source === "api" &&
-      textFromMessage(message.message) === text &&
+      respondIoMessageText(message.message) === text &&
       Number.isSafeInteger(sourceMessageId) &&
       message.messageId > sourceMessageId
     );
@@ -363,15 +359,13 @@ export class RespondIoGateway {
     status: ProviderEffectReceipt["status"],
     providerReference: string | null,
   ): ProviderEffectReceipt {
-    return {
-      receiptId: `receipt:${input.decisionId}:assignment`,
+    return providerEffectReceipt({
       decisionId: input.decisionId,
       kind: "assignment",
       status,
       providerReference,
-      guidelinesResourceVersion: null,
       recordedAt: input.recordedAt,
-    };
+    });
   }
 
   private replyReceipt(
@@ -384,14 +378,13 @@ export class RespondIoGateway {
     status: ProviderEffectReceipt["status"],
     providerReference: string | null,
   ): ProviderEffectReceipt {
-    return {
-      receiptId: `receipt:${input.decisionId}:${kind}`,
+    return providerEffectReceipt({
       decisionId: input.decisionId,
       kind,
       status,
       providerReference,
       guidelinesResourceVersion: input.guidelinesResourceVersion,
       recordedAt: input.recordedAt,
-    };
+    });
   }
 }

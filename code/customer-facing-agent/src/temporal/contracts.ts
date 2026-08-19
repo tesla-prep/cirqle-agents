@@ -23,11 +23,6 @@ export const CUSTOMER_CONVERSATION_WORKFLOW =
 export const ADMIT_CUSTOMER_EVENT_UPDATE = "admitCustomerEvent";
 export const CUSTOMER_CONVERSATION_STATE_QUERY = "customerConversationState";
 
-export type CustomerEventAdmission = {
-  accepted: boolean;
-  duplicate: boolean;
-};
-
 export type PendingRecoveryNudge = {
   decisionId: string;
   conversationGenerationId: string;
@@ -36,7 +31,7 @@ export type PendingRecoveryNudge = {
   text: string;
 };
 
-type CustomerConversationWorkflowCarry = {
+export type CustomerConversationWorkflowCarry = {
   humanControl: HumanControlState;
   generation: ConversationGenerationState | null;
   automatedOwner: "sales" | "support" | null;

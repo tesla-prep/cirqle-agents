@@ -11,6 +11,7 @@ import type {
   ReceptionReason,
   ReceptionRoutingDecision,
 } from "./contracts.js";
+import { normalizeText as normalized } from "./customer-guardrails.js";
 
 type RoutingInput = {
   turn: InboundCustomerMessage;
@@ -21,16 +22,11 @@ type RoutingInput = {
   decidedAt: string;
 };
 
-function normalized(value: string): string {
-  return value.toLocaleLowerCase().replace(/\s+/g, " ").trim();
-}
-
 function evidenceIsBound(
   assessment: PurposeAssessment,
   turn: InboundCustomerMessage,
   history: readonly RoutingHistoryEntry[],
 ): boolean {
-  if (!turn.text) return false;
   const customerMessages = new Map<string, string>([
     [turn.sourceMessageId, normalized(turn.text)],
     ...history
@@ -115,9 +111,7 @@ export function decideReceptionRoute(
 
 export function resolveAutomatedOwner(
   providerOwner: ProviderOwner,
-  automationAllowed: boolean,
 ): "reception" | "sales" | "support" | null {
-  if (!automationAllowed) return null;
   if (providerOwner === "sales" || providerOwner === "support") {
     return providerOwner;
   }

@@ -8,6 +8,7 @@ import { CustomerCapabilities } from "../capabilities.js";
 import type { CustomerFacingConfiguration } from "../config.js";
 import { DestinationAgent } from "../destination-agent.js";
 import { DestinationResponder } from "../destination-responder.js";
+import { ModelRuntime } from "../model-runtime.js";
 import { ReceptionClassifier } from "../reception-classifier.js";
 import { RespondIoGateway } from "../respond-io-gateway.js";
 import { createCustomerFacingActivities } from "./activities.js";
@@ -20,16 +21,16 @@ export type CustomerFacingWorkerHandle = {
 type WorkerResources = {
   connection?: NativeConnection;
   capabilities: CustomerCapabilities;
-  classifier: ReceptionClassifier;
-  responder: DestinationResponder;
+  model: ModelRuntime;
 };
 
 export async function startCustomerFacingWorker(
   configuration: CustomerFacingConfiguration,
 ): Promise<CustomerFacingWorkerHandle> {
   const capabilities = new CustomerCapabilities(configuration);
-  const classifier = new ReceptionClassifier(configuration);
-  const responder = new DestinationResponder(configuration);
+  const model = new ModelRuntime(configuration);
+  const classifier = new ReceptionClassifier(model);
+  const responder = new DestinationResponder(model);
   const destinationAgent = new DestinationAgent(
     configuration,
     capabilities,
@@ -64,8 +65,7 @@ export async function startCustomerFacingWorker(
     const resources: WorkerResources = {
       connection: connected,
       capabilities,
-      classifier,
-      responder,
+      model,
     };
     let stopping = false;
     const completion = worker.run().finally(async () => {
@@ -86,8 +86,7 @@ export async function startCustomerFacingWorker(
     await closeResources({
       ...(connection ? { connection } : {}),
       capabilities,
-      classifier,
-      responder,
+      model,
     });
     throw error;
   }
@@ -110,8 +109,10 @@ function startHealthHeartbeat(path: string | undefined): NodeJS.Timeout | undefi
 }
 
 async function closeResources(resources: WorkerResources): Promise<void> {
-  await resources.capabilities.close();
-  await resources.classifier.close();
-  await resources.responder.close();
-  await resources.connection?.close();
+  // One failing close must not strand the remaining connections.
+  await Promise.allSettled([
+    resources.capabilities.close(),
+    resources.model.close(),
+    resources.connection?.close(),
+  ]);
 }

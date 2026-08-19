@@ -6,8 +6,10 @@ import {
   validateReplyPresentation,
 } from "../dist/communication-guidelines.js";
 import {
+  CAPABILITY_SERVERS,
   CustomerCapabilityError,
   requireExactToolContracts,
+  TOOL_CONTRACTS,
 } from "../dist/capabilities.js";
 
 const channelRule = {
@@ -135,5 +137,19 @@ test("capability startup rejects any structured tool contract drift", () => {
         expected,
       ),
     CustomerCapabilityError,
+  );
+});
+
+test("every remote tool is granted by exactly one capability server", () => {
+  const granted = CAPABILITY_SERVERS.flatMap(server => server.tools);
+  assert.equal(
+    new Set(granted).size,
+    granted.length,
+    "a tool granted twice would let one server borrow another's OAuth scope",
+  );
+  assert.deepEqual(
+    [...granted].sort(),
+    TOOL_CONTRACTS.map(contract => contract.name).sort(),
+    "every declared tool needs a contract, and every contract an owning server",
   );
 });

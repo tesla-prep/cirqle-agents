@@ -20,6 +20,8 @@ const turn = {
     chatGenerationIdleMs: 1_800_000,
     humanTakeoverIdleMs: 1_800_000,
     receptionEnabled: true,
+    salesEnabled: true,
+    supportEnabled: true,
   },
   turnId: "42:100",
   sourceMessageId: "100",
