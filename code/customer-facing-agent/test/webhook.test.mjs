@@ -22,6 +22,7 @@ const options = {
     },
   },
   smsChannelIds: new Set(),
+  allowedChannelIds: new Set(),
   enabledChannels: new Set(["instagram", "messenger", "whatsapp", "sms", "email"]),
   maxMessageCharacters: 20_000,
   policy: {
@@ -122,6 +123,70 @@ test("unsupported customer channels are ignored", () => {
     status: "ignored",
     reason: "unsupported_channel",
   });
+});
+
+test("an allowlist keeps every channel outside it out of scope", () => {
+  // Piloting on one test inbox must not put the production inbox in scope,
+  // even though both are the same enabled channel type.
+  const piloted = { ...options, allowedChannelIds: new Set([544301]) };
+
+  const production = normalizeRespondIoWebhook(
+    {
+      ...incoming,
+      message: { ...incoming.message, channelId: 527403 },
+      channel: { id: 527403, source: "gmail" },
+    },
+    piloted,
+  );
+  assert.deepEqual(production, {
+    status: "ignored",
+    reason: "channel_not_allowlisted",
+  });
+
+  const operator = normalizeRespondIoWebhook(
+    {
+      ...incoming,
+      event_type: "message.sent",
+      event_id: "out-production",
+      message: {
+        ...incoming.message,
+        channelId: 527403,
+        traffic: "outgoing",
+      },
+      sender: { source: "user", userId: 99 },
+      user: { id: 99 },
+      channel: { id: 527403, source: "gmail" },
+    },
+    piloted,
+  );
+  assert.deepEqual(operator, {
+    status: "ignored",
+    reason: "channel_not_allowlisted",
+  });
+
+  const pilot = normalizeRespondIoWebhook(
+    {
+      ...incoming,
+      message: { ...incoming.message, channelId: 544301 },
+      channel: { id: 544301, source: "gmail" },
+    },
+    piloted,
+  );
+  assert.equal(pilot.status, "admitted");
+  assert.equal(pilot.event.providerChannelId, 544301);
+});
+
+test("an empty allowlist leaves every enabled channel in scope", () => {
+  const result = normalizeRespondIoWebhook(
+    {
+      ...incoming,
+      message: { ...incoming.message, channelId: 527403 },
+      channel: { id: 527403, source: "gmail" },
+    },
+    options,
+  );
+  assert.equal(result.status, "admitted");
+  assert.equal(result.event.providerChannelId, 527403);
 });
 
 test("unsupported non-text content never enters Reception reasoning", () => {

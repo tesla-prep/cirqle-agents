@@ -84,6 +84,10 @@ const environmentSchema = z
     CUSTOMER_FACING_RESPOND_IO_HUMAN_SMS_ASSIGNEE_ID: providerId,
     CUSTOMER_FACING_RESPOND_IO_HUMAN_EMAIL_ASSIGNEE_ID: providerId,
     CUSTOMER_FACING_RESPOND_IO_SMS_CHANNEL_IDS: z.string().trim().optional(),
+    CUSTOMER_FACING_RESPOND_IO_ALLOWED_CHANNEL_IDS: z
+      .string()
+      .trim()
+      .optional(),
     CUSTOMER_FACING_ENABLED_CHANNELS: z.string().trim().min(1),
     CUSTOMER_FACING_RECEPTION_ENABLED: z
       .enum(["true", "false"])
@@ -353,6 +357,8 @@ export type CustomerFacingConfiguration = {
     assignees: RespondIoAssigneeConfiguration;
     smsChannelIds: ReadonlySet<number>;
     enabledChannels: ReadonlySet<CommunicationChannel>;
+    /** Empty means every channel of an enabled type is in scope. */
+    allowedChannelIds: ReadonlySet<number>;
     receptionEnabled: boolean;
     salesEnabled: boolean;
     supportEnabled: boolean;
@@ -511,6 +517,9 @@ export function readCustomerFacingConfiguration(
         ),
         enabledChannels: parseEnabledChannels(
           value.CUSTOMER_FACING_ENABLED_CHANNELS,
+        ),
+        allowedChannelIds: parseChannelIds(
+          value.CUSTOMER_FACING_RESPOND_IO_ALLOWED_CHANNEL_IDS,
         ),
         receptionEnabled: value.CUSTOMER_FACING_RECEPTION_ENABLED,
         salesEnabled: value.CUSTOMER_FACING_SALES_ENABLED,

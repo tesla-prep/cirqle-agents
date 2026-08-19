@@ -113,6 +113,7 @@ export type WebhookNormalizationResult =
         | "unsupported_event"
         | "unsupported_channel"
         | "disabled_channel"
+        | "channel_not_allowlisted"
         | "unsupported_content"
         | "non_customer_incoming"
         | "non_operator_outgoing";
@@ -260,9 +261,18 @@ export type NormalizeWebhookOptions = {
   assignees: RespondIoAssigneeConfiguration;
   smsChannelIds: ReadonlySet<number>;
   enabledChannels: ReadonlySet<CommunicationChannel>;
+  /** Empty means every channel of an enabled type is in scope. */
+  allowedChannelIds: ReadonlySet<number>;
   maxMessageCharacters: number;
   policy: EventPolicySnapshot;
 };
+
+function channelAllowlisted(
+  channelId: number,
+  allowedChannelIds: ReadonlySet<number>,
+): boolean {
+  return allowedChannelIds.size === 0 || allowedChannelIds.has(channelId);
+}
 
 /** @public Contract-test seam for provider-event normalization. */
 export function normalizeRespondIoWebhook(
@@ -287,6 +297,9 @@ export function normalizeRespondIoWebhook(
     const operatorId = payload.user?.id ?? payload.sender?.userId;
     if (payload.sender?.source !== "user" || !operatorId) {
       return { status: "ignored", reason: "non_operator_outgoing" };
+    }
+    if (!channelAllowlisted(message.channelId, options.allowedChannelIds)) {
+      return { status: "ignored", reason: "channel_not_allowlisted" };
     }
     const event: OperatorMessage = {
       kind: "operator_message",
@@ -317,6 +330,9 @@ export function normalizeRespondIoWebhook(
   if (!channel) return { status: "ignored", reason: "unsupported_channel" };
   if (!options.enabledChannels.has(channel)) {
     return { status: "ignored", reason: "disabled_channel" };
+  }
+  if (!channelAllowlisted(providerChannel.id, options.allowedChannelIds)) {
+    return { status: "ignored", reason: "channel_not_allowlisted" };
   }
   const text = messageText(message.message, options.maxMessageCharacters);
   if (!text) return { status: "ignored", reason: "unsupported_content" };
