@@ -4,10 +4,8 @@ import test from "node:test";
 import {
   paymentLinkInterpretationSchema,
 } from "../dist/domain.js";
-import {
-  parseAmountToMinorUnits,
-  resolvePaymentLinkTurn,
-} from "../dist/request-validation.js";
+import { parseAmountToMinorUnits } from "../dist/money.js";
+import { resolvePaymentLinkTurn } from "../dist/request-validation.js";
 import { renderPaymentLinkTurnResult } from "../dist/reply-renderer.js";
 
 const currencies = { EUR: 2, JPY: 0 };
