@@ -156,6 +156,7 @@ const firstTurn = {
 };
 
 test("Support never searches customer knowledge until identity is confirmed", async () => {
+  let bindingWrites = 0;
   let searches = 0;
   const capabilities = {
     getAgentContentSnapshot: async () => content,
@@ -171,6 +172,9 @@ test("Support never searches customer knowledge until identity is confirmed", as
         profile: { email: "parent@example.com" },
       },
     }),
+    recordCustomerIdentityBinding: async () => {
+      bindingWrites += 1;
+    },
     searchCustomerKnowledge: async () => {
       searches += 1;
       return { snapshotId: "gbrain-snapshot-v1", results: [] };
@@ -209,6 +213,7 @@ test("Support never searches customer knowledge until identity is confirmed", as
   });
   assert.equal(challenged.plan.status, "reply");
   assert.equal(challenged.plan.reason, "identity_confirmation");
+  assert.equal(bindingWrites, 0);
   assert.equal(searches, 0);
 
   const confirmed = await agent.prepare({
@@ -227,6 +232,7 @@ test("Support never searches customer knowledge until identity is confirmed", as
   });
   assert.equal(confirmed.plan.status, "reply");
   assert.equal(confirmed.plan.reason, "grounded_answer");
+  assert.equal(bindingWrites, 1);
   assert.equal(searches, 1);
   assert.equal(
     confirmed.state.support.identityBinding.customerRecordId,

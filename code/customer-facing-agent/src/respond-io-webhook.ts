@@ -139,11 +139,18 @@ function safeSignatureEquals(actualBase64: string, expected: Buffer): boolean {
 export function verifyRespondIoWebhookSignature(
   rawBody: Buffer,
   signature: string | undefined,
-  signingKey: string,
+  signingKeys: string | readonly string[],
 ): void {
   if (!signature) throw new RespondIoWebhookValidationError("authentication");
-  const expected = createHmac("sha256", signingKey).update(rawBody).digest();
-  if (!safeSignatureEquals(signature, expected)) {
+  const keys = typeof signingKeys === "string" ? [signingKeys] : signingKeys;
+  if (
+    !keys.some(signingKey =>
+      safeSignatureEquals(
+        signature,
+        createHmac("sha256", signingKey).update(rawBody).digest(),
+      ),
+    )
+  ) {
     throw new RespondIoWebhookValidationError("authentication");
   }
 }
@@ -355,7 +362,7 @@ async function readBody(request: IncomingMessage, maxBytes: number): Promise<Buf
 export async function readRespondIoWebhook(
   request: IncomingMessage,
   options: NormalizeWebhookOptions & {
-    signingKey: string;
+    signingKeys: readonly string[];
     maxWebhookBytes: number;
   },
 ): Promise<WebhookNormalizationResult> {
@@ -364,7 +371,7 @@ export async function readRespondIoWebhook(
   verifyRespondIoWebhookSignature(
     rawBody,
     typeof signature === "string" ? signature : undefined,
-    options.signingKey,
+    options.signingKeys,
   );
   try {
     const value = JSON.parse(rawBody.toString("utf8")) as JsonValue;

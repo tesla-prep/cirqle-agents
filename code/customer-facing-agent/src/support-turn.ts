@@ -286,6 +286,7 @@ export async function prepareSupportTurn(
   if (identity.record != null) {
     sources.push(customerRecordSource(identity.record));
   }
+  await context.capabilities.recordCustomerIdentityBinding(identity.binding);
   const knowledge = await context.capabilities.searchCustomerKnowledge({
     query: turn.text,
     contactId: turn.contactId,
