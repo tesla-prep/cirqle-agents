@@ -60,7 +60,7 @@ export function createCustomerFacingHttpServer(options: {
         let normalized;
         try {
           normalized = await readRespondIoWebhook(request, {
-            signingKey: options.configuration.respondIo.signingKey,
+            signingKeys: options.configuration.respondIo.signingKeys,
             maxWebhookBytes: options.configuration.limits.maxWebhookBytes,
             assignees: options.configuration.respondIo.assignees,
             smsChannelIds: options.configuration.respondIo.smsChannelIds,

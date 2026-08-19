@@ -61,6 +61,9 @@ test("Respond.io HMAC-SHA256 base64 signature is verified over raw JSON", () => 
   assert.doesNotThrow(() =>
     verifyRespondIoWebhookSignature(body, signature, "signing-key"),
   );
+  assert.doesNotThrow(() =>
+    verifyRespondIoWebhookSignature(body, signature, ["old-key", "signing-key"]),
+  );
   assert.throws(
     () => verifyRespondIoWebhookSignature(body, signature, "wrong-key"),
     RespondIoWebhookValidationError,

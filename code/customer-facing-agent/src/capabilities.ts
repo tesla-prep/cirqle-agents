@@ -41,6 +41,7 @@ const AUTOMATION_PERMISSION_TOOL = "record_automation_permission";
 const EFFECT_INTENT_TOOL = "record_customer_effect_intent";
 const EFFECT_RECEIPT_TOOL = "record_customer_effect_receipt";
 const DESTINATION_ACTIVATION_TOOL = "record_destination_activation";
+const IDENTITY_BINDING_TOOL = "record_customer_identity_binding";
 const MAX_MCP_OUTPUT_CHARACTERS = 64 * 1024;
 
 type McpToolDefinition = Awaited<
@@ -184,6 +185,17 @@ export const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
       conversation_generation_id: ["string"],
       source_turn_json: ["string"],
       created_at: ["string"],
+    },
+  },
+  {
+    name: IDENTITY_BINDING_TOOL,
+    properties: {
+      binding_id: ["string"],
+      provider_contact_reference: ["string"],
+      conversation_generation_id: ["string"],
+      customer_record_id: ["string"],
+      source_version: ["string"],
+      confirmed_at: ["string"],
     },
   },
 ];
@@ -527,6 +539,7 @@ export const CAPABILITY_SERVERS: readonly {
       EFFECT_INTENT_TOOL,
       EFFECT_RECEIPT_TOOL,
       DESTINATION_ACTIVATION_TOOL,
+      IDENTITY_BINDING_TOOL,
     ],
   },
   { name: "crm-outcomes", capability: "crmOutcomes", tools: [CRM_OUTCOME_TOOL] },
@@ -828,6 +841,24 @@ export class CustomerCapabilities {
       conversation_generation_id: activation.conversationGenerationId,
       source_turn_json: JSON.stringify(activation.originalTurn),
       created_at: activation.createdAt,
+    });
+  }
+
+  async recordCustomerIdentityBinding(binding: {
+    providerContactReference: string;
+    conversationGenerationId: string;
+    customerRecordId: string;
+    sourceVersion: string;
+    confirmedAt: string;
+  }): Promise<void> {
+    const bindingId = `identity:${sha256(stableJson(binding))}`;
+    await this.record(IDENTITY_BINDING_TOOL, {
+      binding_id: bindingId,
+      provider_contact_reference: binding.providerContactReference,
+      conversation_generation_id: binding.conversationGenerationId,
+      customer_record_id: binding.customerRecordId,
+      source_version: binding.sourceVersion,
+      confirmed_at: binding.confirmedAt,
     });
   }
 

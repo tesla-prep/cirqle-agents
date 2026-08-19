@@ -11,7 +11,7 @@ function environment(overrides = {}) {
     CUSTOMER_FACING_MODEL_BASE_URL: "https://gbrain.example.com/v1",
     CUSTOMER_FACING_MODEL_AUTH_TOKEN: "model-secret",
     CUSTOMER_FACING_RESPOND_IO_API_TOKEN: "respond-secret",
-    CUSTOMER_FACING_RESPOND_IO_SIGNING_KEY: "webhook-secret",
+    CUSTOMER_FACING_RESPOND_IO_SIGNING_KEY: "webhook-secret-value",
     CUSTOMER_FACING_RESPOND_IO_RECEPTION_ASSIGNEE_ID: "101",
     CUSTOMER_FACING_RESPOND_IO_SALES_ASSIGNEE_ID: "102",
     CUSTOMER_FACING_RESPOND_IO_SUPPORT_ASSIGNEE_ID: "103",
@@ -52,7 +52,21 @@ test("deployment starts with Reception effects disabled and explicit channels", 
     [...configuration.respondIo.enabledChannels],
     ["messenger", "email"],
   );
+  assert.deepEqual(configuration.respondIo.signingKeys, ["webhook-secret-value"]);
   assert.equal(configuration.respondIo.assignees.humanByChannel.email, 201);
+});
+
+test("multiple Respond.io webhook signing keys support separate event subscriptions", () => {
+  const configuration = readCustomerFacingConfiguration(
+    environment({
+      CUSTOMER_FACING_RESPOND_IO_SIGNING_KEY:
+        "incoming-webhook-secret,outgoing-webhook-secret",
+    }),
+  );
+  assert.deepEqual(configuration.respondIo.signingKeys, [
+    "incoming-webhook-secret",
+    "outgoing-webhook-secret",
+  ]);
 });
 
 test("automated and human Respond.io assignees cannot overlap", () => {

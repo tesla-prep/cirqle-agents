@@ -274,7 +274,7 @@ export type CustomerFacingConfiguration = {
   respondIo: {
     baseUrl: string;
     apiToken: string;
-    signingKey: string;
+    signingKeys: readonly string[];
     webhookPath: string;
     assignees: RespondIoAssigneeConfiguration;
     smsChannelIds: ReadonlySet<number>;
@@ -350,6 +350,18 @@ function parseEnabledChannels(value: string): ReadonlySet<CommunicationChannel> 
   return new Set(channels as CommunicationChannel[]);
 }
 
+function parseSigningKeys(value: string): readonly string[] {
+  const keys = value.split(",").map(item => item.trim());
+  if (
+    keys.length > 10 ||
+    keys.some(key => key.length < 16) ||
+    new Set(keys).size !== keys.length
+  ) {
+    throw new CustomerFacingConfigurationError();
+  }
+  return keys;
+}
+
 function capability(
   environment: NodeJS.ProcessEnv,
   values: {
@@ -396,9 +408,11 @@ export function readCustomerFacingConfiguration(
           environment,
           value.CUSTOMER_FACING_RESPOND_IO_API_TOKEN_ENV,
         ),
-        signingKey: readSecret(
-          environment,
-          value.CUSTOMER_FACING_RESPOND_IO_SIGNING_KEY_ENV,
+        signingKeys: parseSigningKeys(
+          readSecret(
+            environment,
+            value.CUSTOMER_FACING_RESPOND_IO_SIGNING_KEY_ENV,
+          ),
         ),
         webhookPath: value.CUSTOMER_FACING_RESPOND_IO_WEBHOOK_PATH,
         assignees: {
