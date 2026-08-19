@@ -81,6 +81,35 @@ test("automated and human Respond.io assignees cannot overlap", () => {
   );
 });
 
+test("an unset channel allowlist leaves every enabled channel in scope", () => {
+  const configuration = readCustomerFacingConfiguration(environment());
+  assert.equal(configuration.respondIo.allowedChannelIds.size, 0);
+});
+
+test("a channel allowlist narrows the runtime to the listed channels", () => {
+  const configuration = readCustomerFacingConfiguration(
+    environment({
+      CUSTOMER_FACING_RESPOND_IO_ALLOWED_CHANNEL_IDS: "544301, 527398",
+    }),
+  );
+  assert.deepEqual(
+    [...configuration.respondIo.allowedChannelIds].sort((a, b) => a - b),
+    [527398, 544301],
+  );
+});
+
+test("a malformed channel allowlist fails closed", () => {
+  assert.throws(
+    () =>
+      readCustomerFacingConfiguration(
+        environment({
+          CUSTOMER_FACING_RESPOND_IO_ALLOWED_CHANNEL_IDS: "544301,not-an-id",
+        }),
+      ),
+    CustomerFacingConfigurationError,
+  );
+});
+
 test("unknown enabled channels fail closed", () => {
   assert.throws(
     () =>

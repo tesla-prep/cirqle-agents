@@ -65,6 +65,8 @@ export function createCustomerFacingHttpServer(options: {
             assignees: options.configuration.respondIo.assignees,
             smsChannelIds: options.configuration.respondIo.smsChannelIds,
             enabledChannels: options.configuration.respondIo.enabledChannels,
+            allowedChannelIds:
+              options.configuration.respondIo.allowedChannelIds,
             maxMessageCharacters:
               options.configuration.limits.maxMessageCharacters,
             policy: {
