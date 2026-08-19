@@ -1,11 +1,16 @@
 import { z } from "zod";
 
 const boundedText = z.string().trim().min(1).max(10_000);
+export const crmPropertyNameSchema = z
+  .string()
+  .trim()
+  .regex(/^[A-Za-z0-9_]+$/)
+  .max(200);
 
 const setPropertyOperationSchema = z
   .object({
     kind: z.literal("set_property"),
-    propertyName: z.string().trim().regex(/^[A-Za-z0-9_]+$/).max(200),
+    propertyName: crmPropertyNameSchema,
     currentValue: z.string().max(10_000).nullable(),
     proposedValue: z.string().max(10_000),
   })
@@ -46,7 +51,7 @@ const createRecordOperationSchema = z
   .object({
     kind: z.literal("create_record"),
     properties: z.record(
-      z.string().trim().regex(/^[A-Za-z0-9_]+$/).max(200),
+      crmPropertyNameSchema,
       z.string().max(10_000),
     ),
   })

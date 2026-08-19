@@ -15,7 +15,6 @@ import {
 } from "@temporalio/common";
 import { classifyTemporalClientFailure } from "@cirqle/orchestration";
 import { z } from "zod";
-import { directRequestExecutionResultSchema } from "../direct-request.js";
 
 import type { CrmTemporalConfiguration } from "../config.js";
 import { crmResultSchema, type CrmResult } from "../contracts.js";
@@ -44,12 +43,6 @@ const crmRunResultSchema = z.discriminatedUnion("kind", [
       kind: z.literal("conversation"),
       message: z.string().min(1),
       workedMs: z.number().int().nonnegative(),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("direct"),
-      result: directRequestExecutionResultSchema,
     })
     .strict(),
 ]);
@@ -82,6 +75,10 @@ const reviewUpdateResultSchema = z
   .object({
     handled: z.boolean(),
     message: z.string().min(1).optional(),
+    finalizedTelegramMessageIds: z
+      .array(z.number().int().positive())
+      .max(100)
+      .optional(),
   })
   .strict();
 
@@ -128,7 +125,12 @@ export class CrmTemporalClient {
         await this.client.workflow.start(CRM_RECONCILIATION_WORKFLOW_NAME, {
           workflowId: "crm:reconciliation",
           taskQueue: this.configuration.crmTaskQueue,
-          args: [{ intervalMs, telegramChatId }],
+          args: [{
+            intervalMs,
+            telegramChatId,
+            reconciliationTaskQueue:
+              this.configuration.crmReconciliationTaskQueue,
+          }],
           workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
           workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
           memo: { runtime: "crm", source: "gbrain_reconciliation" },
@@ -154,9 +156,13 @@ export class CrmTemporalClient {
           }),
         ),
       );
-      return parsed.message === undefined
-        ? { handled: parsed.handled }
-        : { handled: parsed.handled, message: parsed.message };
+      const result: ReviewUpdateResult = { handled: parsed.handled };
+      if (parsed.message !== undefined) result.message = parsed.message;
+      if (parsed.finalizedTelegramMessageIds !== undefined) {
+        result.finalizedTelegramMessageIds =
+          parsed.finalizedTelegramMessageIds;
+      }
+      return result;
     } catch (error) {
       classifyTemporalClientFailure(error);
     }

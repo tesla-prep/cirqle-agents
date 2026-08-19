@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import {
-  crmProposalOperationSchema,
   crmProposalSchema,
   type CrmProposalOperation,
 } from "./proposals.js";
@@ -19,52 +18,8 @@ const approvedProposalAuthorizationSchema = z
   })
   .strict();
 
-const authorizedDirectRequestEnvelopeSchema = z
-  .object({
-    kind: z.literal("direct_request"),
-    authorizationId: z.string().trim().min(1).max(500),
-    source: z
-      .object({
-        channel: z.enum(["telegram", "mcp"]),
-        requesterId: z.string().trim().min(1).max(500),
-        requestId: z.string().trim().min(1).max(500),
-      })
-      .strict(),
-    statedOperation: z.string().trim().min(1).max(500),
-    statedValues: z.array(z.string().max(10_000)).max(100),
-    authorizationBasis: z.string().trim().min(1).max(2_000),
-    authorizedAt: z.iso.datetime({ offset: true }),
-    objectType: objectTypeSchema,
-    targetRecordId: z.string().trim().min(1).max(200).nullable(),
-    operation: crmProposalOperationSchema,
-  })
-  .strict()
-  .superRefine((value, context) => {
-    if (
-      (value.operation.kind === "create_record") !==
-      (value.targetRecordId === null)
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["targetRecordId"],
-        message: "Only create_record may omit targetRecordId.",
-      });
-    }
-  });
-
-const crmMutationAuthorizationSchema = z.discriminatedUnion("kind", [
-  approvedProposalAuthorizationSchema,
-  authorizedDirectRequestEnvelopeSchema,
-]);
-
 export type ApprovedProposalAuthorization = z.infer<
   typeof approvedProposalAuthorizationSchema
->;
-export type AuthorizedDirectRequestEnvelope = z.infer<
-  typeof authorizedDirectRequestEnvelopeSchema
->;
-export type CrmMutationAuthorization = z.infer<
-  typeof crmMutationAuthorizationSchema
 >;
 
 export interface HubSpotMutationReceipt {
@@ -122,20 +77,11 @@ export type CrmMutationOutcome =
       completedAt: string;
     };
 
-function resolveMutation(authorization: CrmMutationAuthorization): {
+function resolveMutation(authorization: ApprovedProposalAuthorization): {
   objectType: z.infer<typeof objectTypeSchema>;
   targetRecordId: string | null;
   operation: CrmProposalOperation;
-  scheduled: boolean;
 } {
-  if (authorization.kind === "direct_request") {
-    return {
-      objectType: authorization.objectType,
-      targetRecordId: authorization.targetRecordId,
-      operation: authorization.operation,
-      scheduled: false,
-    };
-  }
   const proposal = authorization.proposal;
   if (proposal.reviewStatus !== "pending") {
     throw new Error("A blocked proposal cannot authorize a CRM mutation.");
@@ -160,7 +106,6 @@ function resolveMutation(authorization: CrmMutationAuthorization): {
     objectType: proposal.match.objectType,
     targetRecordId,
     operation: proposal.operation,
-    scheduled: true,
   };
 }
 
@@ -168,28 +113,27 @@ export class CrmMutationGateway {
   constructor(private readonly hubSpot: HubSpotMutationPort) {}
 
   async apply(
-    rawAuthorization: CrmMutationAuthorization,
+    rawAuthorization: ApprovedProposalAuthorization,
     completedAt = new Date().toISOString(),
   ): Promise<CrmMutationOutcome> {
-    const authorization = crmMutationAuthorizationSchema.parse(rawAuthorization);
+    const authorization =
+      approvedProposalAuthorizationSchema.parse(rawAuthorization);
     const mutation = resolveMutation(authorization);
     let oldValues: Record<string, string | null> = {};
 
     try {
       if (mutation.operation.kind === "create_record") {
-        if (mutation.scheduled) {
-          const existing = await this.hubSpot.findExistingForCreate({
-            objectType: mutation.objectType,
-            properties: mutation.operation.properties,
-          });
-          if (existing.length > 0) {
-            return {
-              authorizationId: authorization.authorizationId,
-              status: "stale",
-              oldValues,
-              completedAt,
-            };
-          }
+        const existing = await this.hubSpot.findExistingForCreate({
+          objectType: mutation.objectType,
+          properties: mutation.operation.properties,
+        });
+        if (existing.length > 0) {
+          return {
+            authorizationId: authorization.authorizationId,
+            status: "stale",
+            oldValues,
+            completedAt,
+          };
         }
       } else {
         if (!mutation.targetRecordId) {
@@ -222,7 +166,6 @@ export class CrmMutationGateway {
             ),
           };
           if (
-            mutation.scheduled &&
             Object.entries(mutation.operation.currentValues).some(
               ([key, expected]) => taskValues[key] !== expected,
             )
@@ -236,7 +179,6 @@ export class CrmMutationGateway {
           }
         }
         if (
-          mutation.scheduled &&
           mutation.operation.kind === "set_property" &&
           oldValues[mutation.operation.propertyName] !==
             mutation.operation.currentValue

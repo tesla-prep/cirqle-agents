@@ -1,0 +1,36 @@
+[Unit]
+Description=CIRQLE customer-facing Respond.io agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=andrey
+Group=andrey
+WorkingDirectory=/opt/cirqle-agents/customer-facing/current
+EnvironmentFile=/opt/cirqle-agents/customer-facing/shared/customer-facing-agent.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node code/customer-facing-agent/dist/main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+RuntimeDirectory=cirqle-customer-facing-agent
+RuntimeDirectoryMode=0700
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target
