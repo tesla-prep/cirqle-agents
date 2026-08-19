@@ -151,6 +151,7 @@ const CRM_RECONCILIATION_ACTIVITY_QUEUE_PATCH =
 const CRM_DURABLE_RECONCILIATION_PATCH = "crm-durable-reconciliation-v1";
 const DEFAULT_CRM_RECONCILIATION_TASK_QUEUE = "crm-reconciliation-v1";
 const CRM_REVIEW_ALL_BATCHES_V4_PATCH = "crm-review-all-batches-v4";
+const CRM_REVIEW_CURRENT_VERSION_V5_PATCH = "crm-review-current-version-v5";
 const MAX_RECENT_DELTA_FAILURES = 100;
 
 type CrmBacklogProcessingEvent =
@@ -305,6 +306,9 @@ export async function crmReconciliationWorkflow(
       const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
       const reviewRoutingV3 = patched(CRM_REVIEW_ROUTING_V3_PATCH);
       const reviewAllBatchesV4 = patched(CRM_REVIEW_ALL_BATCHES_V4_PATCH);
+      const reviewCurrentVersionV5 = patched(
+        CRM_REVIEW_CURRENT_VERSION_V5_PATCH,
+      );
       const existingDecisions = reviewDecisions.filter(
         decision =>
           decision.telegramChatId === message.chatId &&
@@ -375,6 +379,7 @@ export async function crmReconciliationWorkflow(
         proposalIdsForChat,
         finallyDecidedProposalIds: finallyDecided,
       });
+      const currentUnresolved = new Set(allCurrentUnresolvedProposalIds);
       const latestBatchProposalIds = lastProposalBatch.proposals
         .filter(
           proposal =>
@@ -420,7 +425,11 @@ export async function crmReconciliationWorkflow(
       const explanationIntent =
         reviewFlowV2 && interpretation.intent === "explain";
       const actionableReferenced = reviewFlowV2
-        ? referenced.filter(proposalId => !finallyDecided.has(proposalId))
+        ? referenced.filter(
+            proposalId =>
+              !finallyDecided.has(proposalId) &&
+              (!reviewCurrentVersionV5 || currentUnresolved.has(proposalId)),
+          )
         : referenced;
       if (
         reviewFlowV2 &&
@@ -431,7 +440,9 @@ export async function crmReconciliationWorkflow(
       ) {
         return {
           handled: true,
-          message: "This proposal already has a final decision.",
+          message: reviewCurrentVersionV5
+            ? "This proposal is already finalized or superseded."
+            : "This proposal already has a final decision.",
           finalizedTelegramMessageIds: telegramMessageIdsForProposals(
             referenced,
             message.chatId,
@@ -505,18 +516,86 @@ export async function crmReconciliationWorkflow(
         decidedAt: now,
       });
 
+      const approveWithCorrection =
+        interpretation.intent === "approve_with_correction";
+      let decisionProposals = selected;
+      if (approveWithCorrection) {
+        const selectedProposalIds = new Set(
+          selected.map(proposal => proposal.proposalId),
+        );
+        const corrections = interpretation.corrections.filter(correction =>
+          selectedProposalIds.has(correction.proposalId)
+        );
+        if (
+          corrections.length !== selected.length ||
+          new Set(corrections.map(correction => correction.proposalId)).size !==
+            selected.length
+        ) {
+          return {
+            handled: true,
+            message:
+              "State the exact correction for every proposal you want to apply.",
+          };
+        }
+        try {
+          decisionProposals = selected.map(proposal =>
+            createCorrectedProposal(
+              proposal,
+              corrections.find(
+                correction => correction.proposalId === proposal.proposalId,
+              )!,
+              now,
+            )
+          );
+        } catch {
+          return {
+            handled: true,
+            message:
+              "That correction cannot be applied to this proposal type. State the exact field change or target record.",
+          };
+        }
+        if (
+          decisionProposals.some(
+            proposal => proposal.reviewStatus !== "pending",
+          )
+        ) {
+          return {
+            handled: true,
+            message:
+              "The correction still leaves an ambiguous or incomplete proposal.",
+          };
+        }
+        for (const [index, proposal] of selected.entries()) {
+          const corrected = decisionProposals[index]!;
+          auditRecords.push(recordDecision(proposal, "corrected", undefined));
+          for (const mapping of [...proposalMessageMappings]) {
+            if (!mapping.proposalIds.includes(proposal.proposalId)) continue;
+            proposalMessageMappings.push({
+              ...mapping,
+              proposalIds: [corrected.proposalId],
+            });
+          }
+        }
+        proposals.push(...decisionProposals);
+      }
+
       let reply: string;
       if (
         interpretation.intent === "approve" ||
+        interpretation.intent === "approve_with_correction" ||
         interpretation.intent === "batch_approve" ||
         interpretation.intent === "reject" ||
         interpretation.intent === "batch_reject"
       ) {
         const approved = interpretation.intent.includes("approve");
         const eligible = approved || !reviewFlowV2
-          ? selected.filter(proposal => proposal.reviewStatus === "pending")
-          : selected;
-        finalizedProposalIds = eligible.map(proposal => proposal.proposalId);
+          ? decisionProposals.filter(
+              proposal => proposal.reviewStatus === "pending",
+            )
+          : decisionProposals;
+        finalizedProposalIds = approveWithCorrection
+          ? selected.map(proposal => proposal.proposalId)
+          : eligible.map(proposal => proposal.proposalId);
         const applicationOutcomes: CrmMutationOutcome[] = [];
         const staleProposalVersions: CrmProposal[] = [];
         for (const proposal of eligible) {
@@ -614,7 +693,9 @@ export async function crmReconciliationWorkflow(
           proposalMessageMappings.push(...publication.mappings);
           lastProposalBatch = staleBatch;
         }
-        const blockedCount = approved ? selected.length - eligible.length : 0;
+        const blockedCount = approved
+          ? decisionProposals.length - eligible.length
+          : 0;
         const applied = applicationOutcomes.filter(
           outcome => outcome.status === "applied",
         ).length;
@@ -627,7 +708,12 @@ export async function crmReconciliationWorkflow(
         const unknown = applicationOutcomes.filter(
           outcome => outcome.status === "unknown",
         ).length;
-        reply = `${approved ? "Approved" : "Rejected"} ${eligible.length} proposal(s).${
+        const decisionLabel = approved
+          ? approveWithCorrection
+            ? "Approved with corrections"
+            : "Approved"
+          : "Rejected";
+        reply = `${decisionLabel} ${eligible.length} proposal(s).${
           approved
             ? ` Applied: ${applied}; stale: ${stale}; failed: ${failed}; unknown: ${unknown}.`
             : ""
@@ -692,7 +778,9 @@ export async function crmReconciliationWorkflow(
           if (!reviewFlowV2) {
             const instruction = correction.proposedValue !== null
               ? `Use corrected value: ${correction.proposedValue}`
-              : `Use reviewer-selected target: ${correction.targetRecordId}`;
+              : correction.targetRecordId !== null
+                ? `Use reviewer-selected target: ${correction.targetRecordId}`
+                : `Use corrected properties: ${JSON.stringify(correction.propertyChanges)}`;
             const preference = preferenceFor(proposal, record, instruction);
             if (preference) reviewHistory.push(preference);
           }

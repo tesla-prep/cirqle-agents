@@ -54,10 +54,6 @@ function formatDateTime(value: string): string {
     .format(date);
 }
 
-function proposalCount(value: number): string {
-  return `${value} ${value === 1 ? "proposal" : "proposals"}`;
-}
-
 function shortProposalId(proposalId: string): string {
   const initial = /^crm_proposal_([a-f0-9]{64})$/i.exec(proposalId);
   if (initial?.[1]) return `CRM-${initial[1].slice(0, 12)}`;
@@ -163,14 +159,6 @@ function renderOperation(proposal: CrmProposal): string[] {
   return renderProperties(operation.properties);
 }
 
-function renderProposalBatchSummary(batch: CrmProposalBatch): string {
-  return [
-    "🔎 **CRM scan**",
-    `Result: ${proposalCount(batch.proposals.length)}`,
-    `Window: ${formatDateTime(batch.checkpoint)} — ${formatDateTime(batch.cutoff)} MSK`,
-  ].join("\n");
-}
-
 function renderProposalReview(proposal: CrmProposal): string {
   const lines = [
     renderTitle(proposal),
@@ -245,11 +233,7 @@ export class TelegramReviewPublisher {
   }
 
   async publish(batch: CrmProposalBatch): Promise<PublishedProposalBatch> {
-    const proposalIds = batch.proposals.map(proposal => proposal.proposalId);
-    const mappings = await this.publishMessage(
-      renderProposalBatchSummary(batch),
-      proposalIds,
-    );
+    const mappings: ProposalMessageMapping[] = [];
     for (const proposal of batch.proposals) {
       mappings.push(
         ...(await this.publishMessage(

@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { crmPropertyNameSchema } from "./proposal-operations.js";
 import type { CrmProposal } from "./proposals.js";
 
 const correctionSchema = z
@@ -7,6 +8,9 @@ const correctionSchema = z
     proposalId: z.string().trim().min(1),
     proposedValue: z.string().max(10_000).nullable(),
     targetRecordId: z.string().trim().min(1).max(200).nullable(),
+    propertyChanges: z
+      .record(crmPropertyNameSchema, z.string().max(10_000).nullable())
+      .nullable(),
   })
   .strict();
 
@@ -14,6 +18,7 @@ export const reviewInterpreterOutputSchema = z
   .object({
     intent: z.enum([
       "approve",
+      "approve_with_correction",
       "reject",
       "correct",
       "explain",
@@ -183,6 +188,33 @@ export function createCorrectedProposal(
     }
     operation = { ...operation, proposedValue: correction.proposedValue };
   }
+  if (correction.propertyChanges != null) {
+    if (operation.kind !== "create_record") {
+      throw new Error("Only record creation supports property corrections.");
+    }
+    const changes = Object.entries(correction.propertyChanges);
+    if (changes.length === 0) {
+      throw new Error("A property correction cannot be empty.");
+    }
+    const properties = { ...operation.properties };
+    let changed = false;
+    for (const [name, value] of changes) {
+      if (value === null) {
+        changed ||= name in properties;
+        delete properties[name];
+      } else {
+        changed ||= properties[name] !== value;
+        properties[name] = value;
+      }
+    }
+    if (!changed) {
+      throw new Error("A property correction must change the proposal.");
+    }
+    if (Object.keys(properties).length === 0) {
+      throw new Error("A corrected record must retain at least one property.");
+    }
+    operation = { ...operation, properties };
+  }
   let match = proposal.match;
   if (correction.targetRecordId !== null) {
     match = {
@@ -200,7 +232,8 @@ export function createCorrectedProposal(
   }
   if (
     correction.proposedValue === null &&
-    correction.targetRecordId === null
+    correction.targetRecordId === null &&
+    correction.propertyChanges == null
   ) {
     throw new Error("A correction must change a value or choose a target.");
   }
