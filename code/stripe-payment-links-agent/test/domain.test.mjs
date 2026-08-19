@@ -1,0 +1,136 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  paymentLinkInterpretationSchema,
+} from "../dist/domain.js";
+import {
+  parseAmountToMinorUnits,
+  resolvePaymentLinkTurn,
+} from "../dist/request-validation.js";
+import { renderPaymentLinkTurnResult } from "../dist/reply-renderer.js";
+
+const currencies = { EUR: 2, JPY: 0 };
+
+test("resolves a complete plain-language request to canonical minor units", () => {
+  const result = resolvePaymentLinkTurn({
+    currentMessage:
+      "Create a link for September bootcamp for 1500 EUR",
+    messageId: 41,
+    currencies,
+    interpretation: {
+      productEvidence: "September bootcamp",
+      amountEvidence: "1500",
+      currencyEvidence: "EUR",
+      currency: "EUR",
+      ambiguousFields: [],
+    },
+  });
+
+  assert.equal(result.kind, "complete");
+  assert.deepEqual(result.details, {
+    product: "September bootcamp",
+    amountDecimal: "1500.00",
+    amountMinor: 150000,
+    currency: "EUR",
+  });
+  assert.equal(result.draft.firstMessageId, 41);
+});
+
+test("retains an incomplete draft and merges a later currency answer", () => {
+  const first = resolvePaymentLinkTurn({
+    currentMessage: "September bootcamp for 1500",
+    messageId: 51,
+    currencies,
+    interpretation: {
+      productEvidence: "September bootcamp",
+      amountEvidence: "1500",
+      currencyEvidence: null,
+      currency: null,
+      ambiguousFields: [],
+    },
+  });
+  assert.equal(first.kind, "clarification");
+  assert.match(first.message, /provide the currency/i);
+
+  const second = resolvePaymentLinkTurn({
+    currentMessage: "EUR",
+    messageId: 52,
+    currencies,
+    draft: first.draft,
+    interpretation: {
+      productEvidence: null,
+      amountEvidence: null,
+      currencyEvidence: "EUR",
+      currency: "EUR",
+      ambiguousFields: [],
+    },
+  });
+  assert.equal(second.kind, "complete");
+  assert.equal(second.draft.firstMessageId, 51);
+  assert.deepEqual(second.draft.sourceMessageIds, [51, 52]);
+});
+
+test("does not accept model evidence absent from the current message", () => {
+  const result = resolvePaymentLinkTurn({
+    currentMessage: "Create it for 1500 EUR",
+    messageId: 61,
+    currencies,
+    interpretation: {
+      productEvidence: "Invented course",
+      amountEvidence: "1500",
+      currencyEvidence: "EUR",
+      currency: "EUR",
+      ambiguousFields: [],
+    },
+  });
+  assert.equal(result.kind, "clarification");
+  assert.match(result.message, /clarify the product/i);
+});
+
+test("treats a single three-digit separator as ambiguous", () => {
+  assert.deepEqual(parseAmountToMinorUnits("1,500", 2), {
+    kind: "ambiguous",
+  });
+});
+
+test("supports decimal comma without floating-point arithmetic", () => {
+  assert.deepEqual(parseAmountToMinorUnits("1500,50", 2), {
+    kind: "valid",
+    amountDecimal: "1500.50",
+    amountMinor: 150050,
+  });
+});
+
+test("rejects unsupported precision and non-positive amounts", () => {
+  assert.deepEqual(parseAmountToMinorUnits("12.345", 3), {
+    kind: "valid",
+    amountDecimal: "12.345",
+    amountMinor: 12345,
+  });
+  assert.deepEqual(parseAmountToMinorUnits("12.3456", 3), {
+    kind: "invalid",
+  });
+  assert.deepEqual(parseAmountToMinorUnits("0", 2), { kind: "invalid" });
+});
+
+test("interpretation schema rejects currency without exact evidence", () => {
+  assert.throws(() =>
+    paymentLinkInterpretationSchema.parse({
+      productEvidence: null,
+      amountEvidence: null,
+      currencyEvidence: null,
+      currency: "EUR",
+      ambiguousFields: [],
+    }),
+  );
+});
+
+test("failure renderer never fabricates or returns a URL", () => {
+  const message = renderPaymentLinkTurnResult({
+    status: "failed",
+    reason: "unavailable",
+  });
+  assert.match(message, /No payment link is being returned/);
+  assert.doesNotMatch(message, /https?:\/\//);
+});

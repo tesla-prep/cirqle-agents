@@ -1,0 +1,34 @@
+[Unit]
+Description=CIRQLE Stripe Payment Links Telegram ingress
+After=network-online.target cirqle-stripe-payment-links-worker.service
+Wants=network-online.target cirqle-stripe-payment-links-worker.service
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=andrey
+Group=andrey
+WorkingDirectory=/opt/cirqle-agents/current
+EnvironmentFile=/opt/cirqle-agents/shared/stripe-payment-links-ingress.env
+Environment=NODE_ENV=production
+ExecStart=/usr/bin/node code/stripe-payment-links-agent/dist/main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+StandardOutput=journal
+StandardError=journal
+UMask=0077
+NoNewPrivileges=true
+PrivateDevices=true
+PrivateTmp=true
+ProtectControlGroups=true
+ProtectHome=true
+ProtectKernelModules=true
+ProtectKernelTunables=true
+ProtectSystem=strict
+RestrictRealtime=true
+RestrictSUIDSGID=true
+
+[Install]
+WantedBy=multi-user.target

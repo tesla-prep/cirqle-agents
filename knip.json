@@ -50,6 +50,18 @@
       "project": [
         "src/**/*.ts"
       ]
+    },
+    "code/stripe-payment-links-agent": {
+      "entry": [
+        "src/main.ts",
+        "src/worker-main.ts",
+        "src/config-check.ts",
+        "src/temporal/workflows.ts",
+        "test/*.test.mjs"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
     }
   }
 }

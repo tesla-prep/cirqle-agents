@@ -71,6 +71,7 @@ jobs:
           npm run check:all
           npm run build:invoice-agent
           npm run build:crm-agent
+          npm run build:stripe-payment-links-agent
 
       - name: Package release
         run: |
@@ -87,11 +88,15 @@ jobs:
             code/invoice-agent/dist \
             code/crm-agent/package.json \
             code/crm-agent/dist \
+            code/stripe-payment-links-agent/package.json \
+            code/stripe-payment-links-agent/dist \
             deploy/invoice-agent/cirqle-invoice-agent.service \
             deploy/invoice-agent/cirqle-invoice-worker.service \
             deploy/invoice-agent/cirqle-invoice-mcp.service \
             deploy/crm-agent/cirqle-crm-agent.service \
-            deploy/crm-agent/cirqle-crm-worker.service
+            deploy/crm-agent/cirqle-crm-worker.service \
+            deploy/stripe-payment-links-agent/cirqle-stripe-payment-links-agent.service \
+            deploy/stripe-payment-links-agent/cirqle-stripe-payment-links-worker.service
 
       - name: Configure SSH
         env:
