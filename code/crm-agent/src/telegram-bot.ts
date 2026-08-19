@@ -20,6 +20,7 @@ import {
   normalizeTelegramGuestText,
   normalizeTelegramText,
 } from "./telegram-text.js";
+import { TelegramGroupRequestActivity } from "./telegram-group-request-activity.js";
 import {
   TELEGRAM_REVIEW_CALLBACK_DATA,
   telegramReviewActionForCallback,
@@ -55,6 +56,10 @@ function isMessageAddressedToBot(context: Context): boolean {
     && text.slice(entity.offset, entity.offset + entity.length).toLowerCase()
       === mention
   );
+}
+
+function isGroupChat(chatType: string): boolean {
+  return chatType === "group" || chatType === "supergroup";
 }
 
 function taskSuffix(result: Extract<CrmResult, { status: "created" | "updated" }>): string {
@@ -272,15 +277,29 @@ export function createCrmTelegramBot(
       );
       return;
     }
-    const thinkingDraft = new TelegramThinkingDraft(
-      modelName,
-      async richMessage =>
-        await context.replyWithRichMessageDraft(richMessage, {
-          draft_id: message.messageId,
-        }),
-    );
+    const thinkingDraft = message.chatType === "private"
+      ? new TelegramThinkingDraft(
+          modelName,
+          async richMessage =>
+            await context.replyWithRichMessageDraft(richMessage, {
+              draft_id: message.messageId,
+            }),
+        )
+      : undefined;
+    const groupActivity = isGroupChat(message.chatType)
+      ? new TelegramGroupRequestActivity(
+          async () =>
+            await context.api.sendChatAction(message.chatId, "typing"),
+          async reaction =>
+            await context.api.setMessageReaction(
+              message.chatId,
+              message.messageId,
+              reaction ? [{ type: "emoji", emoji: reaction }] : [],
+            ),
+        )
+      : undefined;
     try {
-      await thinkingDraft.start();
+      await Promise.all([thinkingDraft?.start(), groupActivity?.start()]);
       const reviewAction = application.isTelegramReviewChat(message.chatId)
         ? telegramReviewActionForCommand(message.text, context.me.username)
         : undefined;
@@ -289,7 +308,9 @@ export function createCrmTelegramBot(
           ...message,
           ...(reviewAction === undefined ? {} : { reviewAction }),
         },
-        progress => thinkingDraft.update(progress),
+        thinkingDraft
+          ? progress => thinkingDraft.update(progress)
+          : undefined,
       );
       if (result.kind === "review") {
         await removeReviewKeyboards(
@@ -306,12 +327,14 @@ export function createCrmTelegramBot(
       const replies = splitTelegramRichHtml(
         renderTelegramRichHtml(renderedResult.message) + footer,
       );
-      await thinkingDraft.stop();
+      await thinkingDraft?.stop();
       for (const reply of replies) {
         await context.replyWithRichMessage({ html: reply });
       }
+      await groupActivity?.complete();
     } catch (error) {
-      await thinkingDraft.stop();
+      await thinkingDraft?.stop();
+      await groupActivity?.fail();
       console.error("crm_telegram_message_failed", {
         errorName: error instanceof Error ? error.name : "UnknownError",
         errorCode:
