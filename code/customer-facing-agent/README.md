@@ -77,12 +77,12 @@ Source of truth находится в PostgreSQL Learning Center и редакт
 `Agent Content` админки. Для Sales предусмотрены Speaking Guidelines, Offering
 Context, Approved Q&A и Sales Configuration; для Support — Wording Guidelines,
 Approved Q&A и Question Funnel Configuration. Draft, validation, approval,
-publish, effective windows, retirement, rollback и audit выполняются в админке.
+publish, retirement, rollback и audit выполняются в админке.
 
 Агенты не читают GitHub напрямую. Approved Q&A публикуется в
 `learning-center-brain` как disposable Markdown projection для индексации
 G-Brain. Snapshot получает статус Ready только после успешных sync, embedding и
-index receipt; любой missing, invalid, expired или not-yet-indexed slot закрывает
+index receipt; любой missing, invalid или not-yet-indexed slot закрывает
 ответ.
 
 ## Remote capabilities

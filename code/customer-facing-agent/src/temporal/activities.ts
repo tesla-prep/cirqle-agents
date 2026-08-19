@@ -24,7 +24,6 @@ export function createCustomerFacingActivities(input: {
       await input.classifier.assess(turn, history),
     getCustomerRoutingStatus: async turn =>
       await input.capabilities.getCustomerRoutingStatus({
-        contactId: turn.contactId,
         email: turn.identifiers.email,
         phone: turn.identifiers.phone,
         crmIdentity: turn.identifiers.crmIdentity,

@@ -140,6 +140,75 @@ test("capability startup rejects any structured tool contract drift", () => {
   );
 });
 
+test("Learning Center MCP schemas satisfy the agent preflight", () => {
+  const nullableString = {
+    anyOf: [{ type: "string" }, { type: "null" }],
+  };
+  const customerIdentitySchema = {
+    type: "object",
+    additionalProperties: false,
+    required: ["email", "phone", "crm_identity"],
+    properties: {
+      email: nullableString,
+      phone: nullableString,
+      crm_identity: nullableString,
+    },
+  };
+  const tools = [
+    {
+      name: "get_customer_routing_status",
+      inputSchema: customerIdentitySchema,
+    },
+    {
+      name: "get_customer_record",
+      inputSchema: customerIdentitySchema,
+    },
+    {
+      name: "get_agent_content_snapshot",
+      inputSchema: {
+        type: "object",
+        additionalProperties: false,
+        required: ["namespace"],
+        properties: { namespace: { type: "string" } },
+      },
+    },
+  ];
+
+  for (const serverTools of [tools.slice(0, 2), tools.slice(2)]) {
+    const names = new Set(serverTools.map(tool => tool.name));
+    assert.doesNotThrow(() =>
+      requireExactToolContracts(
+        serverTools,
+        TOOL_CONTRACTS.filter(contract => names.has(contract.name)),
+      ),
+    );
+  }
+
+  const invalidCustomerTools = [
+    {
+      ...tools[0],
+      inputSchema: {
+        ...customerIdentitySchema,
+        properties: {
+          ...customerIdentitySchema.properties,
+          email: { anyOf: [...nullableString.anyOf, { type: "number" }] },
+        },
+      },
+    },
+    tools[1],
+  ];
+  assert.throws(
+    () =>
+      requireExactToolContracts(
+        invalidCustomerTools,
+        TOOL_CONTRACTS.filter(contract =>
+          invalidCustomerTools.some(tool => tool.name === contract.name),
+        ),
+      ),
+    CustomerCapabilityError,
+  );
+});
+
 test("every remote tool is granted by exactly one capability server", () => {
   const granted = CAPABILITY_SERVERS.flatMap(server => server.tools);
   assert.equal(

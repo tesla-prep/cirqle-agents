@@ -248,4 +248,3 @@ function questionSentences(reply: string): string[] {
     .map(part => part.trim())
     .filter(part => part.endsWith("?"));
 }
-

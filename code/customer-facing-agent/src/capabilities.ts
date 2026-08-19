@@ -49,6 +49,7 @@ type McpToolDefinition = Awaited<
 
 type JsonSchemaNode = {
   type?: string | readonly string[];
+  anyOf?: readonly JsonSchemaNode[];
   properties?: Readonly<Record<string, JsonSchemaNode>>;
   required?: readonly string[];
   additionalProperties?: boolean;
@@ -73,7 +74,6 @@ export const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
   {
     name: CUSTOMER_ROUTING_STATUS_TOOL,
     properties: {
-      provider_contact_reference: ["string"],
       email: ["string", "null"],
       phone: ["string", "null"],
       crm_identity: ["string", "null"],
@@ -82,7 +82,6 @@ export const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
   {
     name: CUSTOMER_RECORD_TOOL,
     properties: {
-      provider_contact_reference: ["string"],
       email: ["string", "null"],
       phone: ["string", "null"],
       crm_identity: ["string", "null"],
@@ -92,7 +91,6 @@ export const TOOL_CONTRACTS: readonly ExpectedToolContract[] = [
     name: AGENT_CONTENT_SNAPSHOT_TOOL,
     properties: {
       namespace: ["string"],
-      evaluated_at: ["string"],
     },
   },
   {
@@ -418,8 +416,10 @@ function exactSet(
 }
 
 function schemaTypes(node: JsonSchemaNode | undefined): readonly string[] {
-  if (!node?.type) return [];
-  return typeof node.type === "string" ? [node.type] : node.type;
+  if (!node) return [];
+  const direct =
+    typeof node.type === "string" ? [node.type] : (node.type ?? []);
+  return [...new Set([...direct, ...(node.anyOf?.flatMap(schemaTypes) ?? [])])];
 }
 
 /** @public Contract-test seam for fail-closed MCP validation. */
@@ -622,7 +622,6 @@ export class CustomerCapabilities {
   }
 
   async getCustomerRoutingStatus(input: {
-    contactId: number;
     email: string | null;
     phone: string | null;
     crmIdentity: string | null;
@@ -630,7 +629,6 @@ export class CustomerCapabilities {
     try {
       const parsed = customerRoutingStatusSchema.parse(
         await this.callTool(CUSTOMER_ROUTING_STATUS_TOOL, {
-          provider_contact_reference: String(input.contactId),
           email: input.email,
           phone: input.phone,
           crm_identity: input.crmIdentity,
@@ -650,13 +648,11 @@ export class CustomerCapabilities {
 
   async getAgentContentSnapshot(
     namespace: "sales" | "customer_support",
-    evaluatedAt: string,
   ): Promise<AgentContentSnapshot | null> {
     try {
       const parsed = agentContentResultSchema.parse(
         await this.callTool(AGENT_CONTENT_SNAPSHOT_TOOL, {
           namespace,
-          evaluated_at: evaluatedAt,
         }),
       );
       if (parsed.status !== "ready" || parsed.snapshot == null) return null;
@@ -670,7 +666,6 @@ export class CustomerCapabilities {
   }
 
   async getCustomerRecord(input: {
-    contactId: number;
     email: string | null;
     phone: string | null;
     crmIdentity: string | null;
@@ -678,7 +673,6 @@ export class CustomerCapabilities {
     try {
       return customerRecordResultSchema.parse(
         await this.callTool(CUSTOMER_RECORD_TOOL, {
-          provider_contact_reference: String(input.contactId),
           email: input.email,
           phone: input.phone,
           crm_identity: input.crmIdentity,

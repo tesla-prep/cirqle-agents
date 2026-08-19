@@ -42,7 +42,6 @@ export class DestinationAgent {
       const [content, guidelines] = await Promise.all([
         this.context.capabilities.getAgentContentSnapshot(
           contentNamespace(input.destination),
-          input.evaluatedAt,
         ),
         this.context.capabilities.getCommunicationGuidelines(
           input.turn.channel,
@@ -83,10 +82,7 @@ export class DestinationAgent {
   } | null> {
     if (!input.turn.policy.salesEnabled) return null;
     const [content, guidelines] = await Promise.all([
-      this.context.capabilities.getAgentContentSnapshot(
-        "sales",
-        input.evaluatedAt,
-      ),
+      this.context.capabilities.getAgentContentSnapshot("sales"),
       this.context.capabilities.getCommunicationGuidelines(
         input.turn.channel,
         input.evaluatedAt,
@@ -130,7 +126,6 @@ export class DestinationAgent {
     const [content, guidelines] = await Promise.all([
       this.context.capabilities.getAgentContentSnapshot(
         contentNamespace(input.destination),
-        input.evaluatedAt,
       ),
       this.context.capabilities.getCommunicationGuidelines(
         input.turn.channel,

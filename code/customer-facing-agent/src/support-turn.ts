@@ -85,7 +85,6 @@ async function resolveIdentity(
     existing.providerContactReference === String(input.turn.contactId)
   ) {
     const record = await context.capabilities.getCustomerRecord({
-      contactId: input.turn.contactId,
       email: null,
       phone: null,
       crmIdentity: `hubspot:${existing.customerRecordId}`,
@@ -111,7 +110,6 @@ async function resolveIdentity(
       return { kind: "handoff", reason: "identity_unavailable" };
     }
     const record = await context.capabilities.getCustomerRecord({
-      contactId: input.turn.contactId,
       email: submitted.email,
       phone: submitted.phone,
       crmIdentity: null,
@@ -141,7 +139,6 @@ async function resolveIdentity(
 
   const extracted = identityFromText(input.turn.text);
   const record = await context.capabilities.getCustomerRecord({
-    contactId: input.turn.contactId,
     email: extracted.email ?? input.turn.identifiers.email,
     phone: extracted.phone ?? input.turn.identifiers.phone,
     crmIdentity: input.turn.identifiers.crmIdentity,
