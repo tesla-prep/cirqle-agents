@@ -12,7 +12,12 @@ import {
 } from "@temporalio/workflow";
 
 import type { CrmRunResult } from "../runtime.js";
-import type { CrmProposal, ReviewPreference } from "../proposals.js";
+import type {
+  CrmProposal,
+  CrmProposalBatch,
+  ReviewPreference,
+} from "../proposals.js";
+import type { CrmReconciliationBatch } from "../reconciliation.js";
 import {
   createCorrectedProposal,
   currentUnresolvedProposalIds,
@@ -27,6 +32,8 @@ import {
   type CrmApprovedOutcomeWorkflowInput,
   type CrmConversationTurn,
   type CrmMcpConversationWorkflowInput,
+  type CrmPendingReconciliationDelta,
+  type CrmReconciliationDeltaFailure,
   type CrmReconciliationWorkflowInput,
   type CrmReconciliationWorkflowState,
   type CrmTelegramConversationWorkflowInput,
@@ -39,6 +46,7 @@ import type {
   ApprovedProposalAuthorization,
   CrmMutationOutcome,
 } from "../mutation-gateway.js";
+import type { PublishedProposalBatch } from "../telegram-review.js";
 
 const { processApprovedOutcome } = proxyActivities<
   Pick<CrmWorkflowActivities, "processApprovedOutcome">
@@ -68,37 +76,52 @@ const { processMcpConversation } = proxyActivities<
   retry: { maximumAttempts: 1 },
 });
 
-const { reconcileGBrain } = proxyActivities<
-  Pick<CrmWorkflowActivities, "reconcileGBrain">
->({
-  startToCloseTimeout: "4 minutes",
-  scheduleToCloseTimeout: "12 minutes",
-  retry: {
-    maximumAttempts: 3,
-    initialInterval: "2 seconds",
-    maximumInterval: "30 seconds",
-  },
-});
+function createReconciliationActivityProxies(taskQueue?: string): Pick<
+  CrmWorkflowActivities,
+  "reconcileGBrain" | "buildProposalBatch" | "publishProposalBatch"
+> {
+  const taskQueueOption = taskQueue ? { taskQueue } : {};
+  const { reconcileGBrain: reconcile } = proxyActivities<
+    Pick<CrmWorkflowActivities, "reconcileGBrain">
+  >({
+    ...taskQueueOption,
+    startToCloseTimeout: "4 minutes",
+    scheduleToCloseTimeout: "12 minutes",
+    retry: {
+      maximumAttempts: 3,
+      initialInterval: "2 seconds",
+      maximumInterval: "30 seconds",
+    },
+  });
+  const { buildProposalBatch: build } = proxyActivities<
+    Pick<CrmWorkflowActivities, "buildProposalBatch">
+  >({
+    ...taskQueueOption,
+    startToCloseTimeout: "4 minutes",
+    scheduleToCloseTimeout: "12 minutes",
+    retry: {
+      maximumAttempts: 3,
+      initialInterval: "2 seconds",
+      maximumInterval: "30 seconds",
+    },
+  });
+  const { publishProposalBatch: publish } = proxyActivities<
+    Pick<CrmWorkflowActivities, "publishProposalBatch">
+  >({
+    ...taskQueueOption,
+    startToCloseTimeout: "1 minute",
+    scheduleToCloseTimeout: "2 minutes",
+    retry: { maximumAttempts: 1 },
+  });
+  return {
+    reconcileGBrain: reconcile,
+    buildProposalBatch: build,
+    publishProposalBatch: publish,
+  };
+}
 
-const { buildProposalBatch } = proxyActivities<
-  Pick<CrmWorkflowActivities, "buildProposalBatch">
->({
-  startToCloseTimeout: "4 minutes",
-  scheduleToCloseTimeout: "12 minutes",
-  retry: {
-    maximumAttempts: 3,
-    initialInterval: "2 seconds",
-    maximumInterval: "30 seconds",
-  },
-});
-
-const { publishProposalBatch } = proxyActivities<
-  Pick<CrmWorkflowActivities, "publishProposalBatch">
->({
-  startToCloseTimeout: "1 minute",
-  scheduleToCloseTimeout: "2 minutes",
-  retry: { maximumAttempts: 1 },
-});
+const { reconcileGBrain, buildProposalBatch, publishProposalBatch } =
+  createReconciliationActivityProxies();
 
 const { interpretReviewMessage } = proxyActivities<
   Pick<CrmWorkflowActivities, "interpretReviewMessage">
@@ -123,7 +146,39 @@ const reconciliationStateQuery =
 const MAX_SCANS_PER_WORKFLOW_RUN = 100;
 const CRM_REVIEW_FLOW_V2_PATCH = "crm-review-flow-v2";
 const CRM_REVIEW_ROUTING_V3_PATCH = "crm-review-routing-v3";
+const CRM_RECONCILIATION_ACTIVITY_QUEUE_PATCH =
+  "crm-reconciliation-activity-queue-v1";
+const CRM_DURABLE_RECONCILIATION_PATCH = "crm-durable-reconciliation-v1";
+const DEFAULT_CRM_RECONCILIATION_TASK_QUEUE = "crm-reconciliation-v1";
 const CRM_REVIEW_ALL_BATCHES_V4_PATCH = "crm-review-all-batches-v4";
+const MAX_RECENT_DELTA_FAILURES = 100;
+
+type CrmBacklogProcessingEvent =
+  | {
+      kind: "processed";
+      deltaId: string;
+      proposalBatch: CrmProposalBatch;
+      publication?: PublishedProposalBatch;
+    }
+  | {
+      kind: "failed";
+      deltaId: string;
+      stage: CrmReconciliationDeltaFailure["stage"];
+    };
+
+function singletonReconciliationBatch(
+  item: CrmPendingReconciliationDelta,
+): CrmReconciliationBatch {
+  return {
+    batchId: `${item.reconciliationBatchId}:${item.delta.deltaId}`,
+    checkpoint: item.checkpoint,
+    cutoff: item.cutoff,
+    outcome: "changes",
+    deltas: [item.delta],
+    deferredCandidates: [],
+    sourceFingerprints: {},
+  };
+}
 
 const telegramTurnUpdate = defineUpdate<
   CrmRunResult,
@@ -190,6 +245,12 @@ export async function crmReconciliationWorkflow(
   const reviewDecisions = [...(input.reviewDecisions ?? [])];
   const reviewConversation = [...(input.reviewConversation ?? [])];
   const mutationOutcomes = [...(input.mutationOutcomes ?? [])];
+  const pendingDeltas = [...(input.pendingDeltas ?? [])];
+  let processedDeltaCount = input.processedDeltaCount ?? 0;
+  let failedDeltaCount = input.failedDeltaCount ?? 0;
+  const recentDeltaFailures = (input.recentDeltaFailures ?? []).slice(
+    -MAX_RECENT_DELTA_FAILURES,
+  );
   let lastBatch: CrmReconciliationWorkflowState["lastBatch"];
   let lastProposalBatch: CrmReconciliationWorkflowState["lastProposalBatch"] =
     input.lastProposalBatch;
@@ -230,6 +291,10 @@ export async function crmReconciliationWorkflow(
     reviewDecisionCount: reviewDecisions.length,
     mutationOutcomeCount: mutationOutcomes.length,
     recentMutationOutcomes: mutationOutcomes.slice(-100),
+    pendingDeltaCount: pendingDeltas.length,
+    processedDeltaCount,
+    failedDeltaCount,
+    recentDeltaFailures: [...recentDeltaFailures],
     ...(lastBatch ? { lastBatch } : {}),
     ...(lastProposalBatch ? { lastProposalBatch } : {}),
   }));
@@ -702,21 +767,31 @@ export async function crmReconciliationWorkflow(
     },
   );
 
-  for (let scansInRun = 0; ; scansInRun += 1) {
+  let scansInRun = 0;
+  for (;; scansInRun += 1) {
+    if (patched(CRM_DURABLE_RECONCILIATION_PATCH)) break;
     const cutoff = new Date().toISOString();
     try {
       const reviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
-      const batch = await reconcileGBrain({
+      const reconciliationActivities = patched(
+        CRM_RECONCILIATION_ACTIVITY_QUEUE_PATCH,
+      )
+        ? createReconciliationActivityProxies(
+            input.reconciliationTaskQueue ??
+              DEFAULT_CRM_RECONCILIATION_TASK_QUEUE,
+          )
+        : { reconcileGBrain, buildProposalBatch, publishProposalBatch };
+      const batch = await reconciliationActivities.reconcileGBrain({
         checkpoint,
         cutoff,
         sourceFingerprints,
       });
-      const proposalBatch = await buildProposalBatch({
+      const proposalBatch = await reconciliationActivities.buildProposalBatch({
         reconciliation: batch,
         reviewHistory: reviewFlowV2 ? [] : reviewHistory,
       });
       const publication = proposalBatch.proposals.length > 0
-        ? await publishProposalBatch(proposalBatch)
+        ? await reconciliationActivities.publishProposalBatch(proposalBatch)
         : undefined;
       lastBatch = batch;
       proposals.push(...proposalBatch.proposals);
@@ -737,6 +812,9 @@ export async function crmReconciliationWorkflow(
       return await continueAsNew<typeof crmReconciliationWorkflow>({
         intervalMs: input.intervalMs,
         telegramChatId: input.telegramChatId,
+        ...(input.reconciliationTaskQueue
+          ? { reconciliationTaskQueue: input.reconciliationTaskQueue }
+          : {}),
         checkpoint,
         sourceFingerprints,
         completedScans,
@@ -751,6 +829,174 @@ export async function crmReconciliationWorkflow(
         ...(lastProposalBatch ? { lastProposalBatch } : {}),
       });
     }
+  }
+
+  const reconciliationActivities = patched(
+    CRM_RECONCILIATION_ACTIVITY_QUEUE_PATCH,
+  )
+    ? createReconciliationActivityProxies(
+        input.reconciliationTaskQueue ??
+          DEFAULT_CRM_RECONCILIATION_TASK_QUEUE,
+      )
+    : { reconcileGBrain, buildProposalBatch, publishProposalBatch };
+  const durableReviewFlowV2 = patched(CRM_REVIEW_FLOW_V2_PATCH);
+
+  const processPendingDelta = async (
+    item: CrmPendingReconciliationDelta,
+  ): Promise<CrmBacklogProcessingEvent> => {
+    let proposalBatch: CrmProposalBatch;
+    try {
+      proposalBatch = await reconciliationActivities.buildProposalBatch({
+        reconciliation: singletonReconciliationBatch(item),
+        reviewHistory: durableReviewFlowV2 ? [] : [...reviewHistory],
+      });
+    } catch {
+      return {
+        kind: "failed",
+        deltaId: item.delta.deltaId,
+        stage: "proposal_build",
+      };
+    }
+    if (proposalBatch.proposals.length === 0) {
+      return {
+        kind: "processed",
+        deltaId: item.delta.deltaId,
+        proposalBatch,
+      };
+    }
+    try {
+      return {
+        kind: "processed",
+        deltaId: item.delta.deltaId,
+        proposalBatch,
+        publication:
+          await reconciliationActivities.publishProposalBatch(proposalBatch),
+      };
+    } catch {
+      return {
+        kind: "failed",
+        deltaId: item.delta.deltaId,
+        stage: "publication",
+      };
+    }
+  };
+
+  const applyProcessingEvent = (event: CrmBacklogProcessingEvent): void => {
+    const index = pendingDeltas.findIndex(
+      item => item.delta.deltaId === event.deltaId,
+    );
+    const item = pendingDeltas[index];
+    if (index < 0 || !item) {
+      throw new Error("CRM reconciliation completed an unknown backlog item.");
+    }
+    pendingDeltas.splice(index, 1);
+    if (event.kind === "failed") {
+      failedDeltaCount += 1;
+      recentDeltaFailures.push({
+        deltaId: item.delta.deltaId,
+        sourceId: item.delta.sourceId,
+        slug: item.delta.slug,
+        versionId: item.delta.versionId,
+        stage: event.stage,
+        failedAt: new Date().toISOString(),
+      });
+      if (recentDeltaFailures.length > MAX_RECENT_DELTA_FAILURES) {
+        recentDeltaFailures.splice(
+          0,
+          recentDeltaFailures.length - MAX_RECENT_DELTA_FAILURES,
+        );
+      }
+      return;
+    }
+    processedDeltaCount += 1;
+    proposals.push(...event.proposalBatch.proposals);
+    if (event.publication) {
+      lastProposalBatch = event.proposalBatch;
+      proposalMessageMappings.push(...event.publication.mappings);
+    }
+  };
+
+  const scanAfterInterval = async (): Promise<{ kind: "scan_due" }> => {
+    await sleep(input.intervalMs);
+    return { kind: "scan_due" };
+  };
+  let scanTimer: Promise<{ kind: "scan_due" }> = Promise.resolve({
+    kind: "scan_due",
+  });
+  let processing: Promise<CrmBacklogProcessingEvent> | undefined;
+
+  for (;;) {
+    if (!processing && pendingDeltas.length > 0) {
+      processing = processPendingDelta(pendingDeltas[0]!);
+    }
+    const event = await Promise.race(
+      processing ? [scanTimer, processing] : [scanTimer],
+    );
+    if (event.kind !== "scan_due") {
+      processing = undefined;
+      applyProcessingEvent(event);
+      continue;
+    }
+
+    const cutoff = new Date().toISOString();
+    try {
+      const batch = await reconciliationActivities.reconcileGBrain({
+        checkpoint,
+        cutoff,
+        sourceFingerprints,
+      });
+      const knownDeltaIds = new Set(
+        pendingDeltas.map(item => item.delta.deltaId),
+      );
+      for (const delta of batch.deltas) {
+        if (knownDeltaIds.has(delta.deltaId)) continue;
+        pendingDeltas.push({
+          reconciliationBatchId: batch.batchId,
+          checkpoint: batch.checkpoint,
+          cutoff: batch.cutoff,
+          delta,
+        });
+        knownDeltaIds.add(delta.deltaId);
+      }
+      lastBatch = batch;
+      sourceFingerprints = batch.sourceFingerprints;
+      checkpoint = batch.cutoff;
+      completedScans += 1;
+    } catch {
+      failedScans += 1;
+    }
+    scansInRun += 1;
+
+    if (scansInRun >= MAX_SCANS_PER_WORKFLOW_RUN) {
+      if (processing) {
+        applyProcessingEvent(await processing);
+      }
+      await condition(allHandlersFinished);
+      return await continueAsNew<typeof crmReconciliationWorkflow>({
+        intervalMs: input.intervalMs,
+        telegramChatId: input.telegramChatId,
+        reconciliationTaskQueue:
+          input.reconciliationTaskQueue ??
+          DEFAULT_CRM_RECONCILIATION_TASK_QUEUE,
+        checkpoint,
+        sourceFingerprints,
+        completedScans,
+        failedScans,
+        reviewHistory: durableReviewFlowV2 ? [] : reviewHistory,
+        finalDecisions,
+        proposals,
+        proposalMessageMappings,
+        reviewDecisions,
+        reviewConversation,
+        mutationOutcomes,
+        pendingDeltas,
+        processedDeltaCount,
+        failedDeltaCount,
+        recentDeltaFailures,
+        ...(lastProposalBatch ? { lastProposalBatch } : {}),
+      });
+    }
+    scanTimer = scanAfterInterval();
   }
 }
 

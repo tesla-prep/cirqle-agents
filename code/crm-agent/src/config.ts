@@ -117,6 +117,9 @@ const environmentSchema = z
     TEMPORAL_NAMESPACE: temporalName,
     TEMPORAL_API_KEY: z.string().trim().min(1).optional(),
     TEMPORAL_CRM_TASK_QUEUE: temporalName.default("crm-v1"),
+    TEMPORAL_CRM_RECONCILIATION_TASK_QUEUE: temporalName.default(
+      "crm-reconciliation-v1",
+    ),
     TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
   })
   .extend(officialHubSpotEnvironmentSchema.shape)
@@ -158,6 +161,7 @@ type GBrainConfiguration = {
 export interface CrmTemporalConfiguration
   extends TemporalConnectionConfiguration {
   crmTaskQueue: string;
+  crmReconciliationTaskQueue: string;
 }
 
 export type CrmAgentConfiguration = {
@@ -293,6 +297,8 @@ export function readCrmAgentConfiguration(
           ? { apiKey: parsed.TEMPORAL_API_KEY }
           : {}),
         crmTaskQueue: parsed.TEMPORAL_CRM_TASK_QUEUE,
+        crmReconciliationTaskQueue:
+          parsed.TEMPORAL_CRM_RECONCILIATION_TASK_QUEUE,
         rpcTimeoutMs: parsed.TEMPORAL_RPC_TIMEOUT_MS,
       },
       modelBaseUrl: parsed.CRM_AGENT_MODEL_BASE_URL,

@@ -72,7 +72,7 @@ export async function startCrmWorker(
       gbrain,
       runtime,
     });
-    const worker = await Worker.create({
+    const interactiveWorker = await Worker.create({
       connection,
       namespace: configuration.temporal.namespace,
       taskQueue: configuration.temporal.crmTaskQueue,
@@ -82,6 +82,18 @@ export async function startCrmWorker(
         configuration.limits.maxConcurrentRuns,
       defaultHeartbeatThrottleInterval: "250ms",
     });
+    const reconciliationWorker = await Worker.create({
+      connection,
+      namespace: configuration.temporal.namespace,
+      taskQueue: configuration.temporal.crmReconciliationTaskQueue,
+      activities: {
+        reconcileGBrain: activities.reconcileGBrain,
+        buildProposalBatch: activities.buildProposalBatch,
+        publishProposalBatch: activities.publishProposalBatch,
+      },
+      maxConcurrentActivityTaskExecutions: 2,
+      defaultHeartbeatThrottleInterval: "250ms",
+    });
     const healthHeartbeat = startHealthHeartbeat(configuration.healthFilePath);
     const resources: WorkerResources = {
       connection,
@@ -89,11 +101,21 @@ export async function startCrmWorker(
       officialHubSpot,
       runtime,
     };
+    const workers = [interactiveWorker, reconciliationWorker];
+    const workerRuns = workers.map(async worker => await worker.run());
     let stopping = false;
-    const completion = worker.run().finally(async () => {
-      if (healthHeartbeat) clearInterval(healthHeartbeat);
-      await closeWorkerResources(resources);
-    });
+    const completion = (async () => {
+      try {
+        await Promise.race(workerRuns);
+      } finally {
+        for (const worker of workers) {
+          if (worker.getState() === "RUNNING") worker.shutdown();
+        }
+        await Promise.allSettled(workerRuns);
+        if (healthHeartbeat) clearInterval(healthHeartbeat);
+        await closeWorkerResources(resources);
+      }
+    })();
 
     return {
       completion,
@@ -101,7 +123,9 @@ export async function startCrmWorker(
       shutdown: async () => {
         if (!stopping) {
           stopping = true;
-          if (worker.getState() === "RUNNING") worker.shutdown();
+          for (const worker of workers) {
+            if (worker.getState() === "RUNNING") worker.shutdown();
+          }
         }
         await completion;
       },

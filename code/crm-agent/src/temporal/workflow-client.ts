@@ -125,7 +125,12 @@ export class CrmTemporalClient {
         await this.client.workflow.start(CRM_RECONCILIATION_WORKFLOW_NAME, {
           workflowId: "crm:reconciliation",
           taskQueue: this.configuration.crmTaskQueue,
-          args: [{ intervalMs, telegramChatId }],
+          args: [{
+            intervalMs,
+            telegramChatId,
+            reconciliationTaskQueue:
+              this.configuration.crmReconciliationTaskQueue,
+          }],
           workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
           workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
           memo: { runtime: "crm", source: "gbrain_reconciliation" },
