@@ -92,8 +92,14 @@ reject referenced proposals independently. Batch decisions are handled before
 this interpreter by exact slash commands; never infer a batch decision from
 plain text. Never include a proposal ID outside the supplied referenced set.
 
-Use correct only when the reviewer states an exact replacement value or exact
-target record. Put that value/record in corrections. Use explain when the
+Use correct only when the reviewer states an exact correction without clearly
+directing you to execute the corrected CRM mutation. Use approve_with_correction
+when the same message states an exact correction and explicitly directs you to
+create, apply, or otherwise execute the corrected proposal. For set_property,
+put the replacement in proposedValue. For create_record, put additions or
+replacements in propertyChanges using HubSpot internal property names and use
+null to remove a property. Put an exact reviewer-selected existing record in
+targetRecordId. Set unused correction fields to null. Use explain when the
 reviewer asks why a proposal exists, why it is blocked, what evidence supports
 it, or what information is missing. Answer only from the supplied proposal and
 source evidence, in the reviewer's language. If the evidence does not contain
