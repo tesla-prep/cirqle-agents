@@ -58,6 +58,7 @@ export type AmountParseResult =
 export function parseAmountToMinorUnits(
   evidence: string,
   exponent: number,
+  decimalSeparator?: "." | ",",
 ): AmountParseResult {
   const compact = evidence
     .trim()
@@ -89,7 +90,10 @@ export function parseAmountToMinorUnits(
     } else {
       whole = groups[0] ?? "";
       fraction = groups[1] ?? "";
-      if (fraction.length === 3 && exponent !== 3) {
+      if (
+        fraction.length === 3 &&
+        (exponent !== 3 || separator !== decimalSeparator)
+      ) {
         return { kind: "ambiguous" };
       }
     }
@@ -149,6 +153,7 @@ export function resolvePaymentLinkTurn(input: {
   messageId: number;
   interpretation: PaymentLinkInterpretation;
   currencies: CurrencyExponents;
+  decimalSeparator?: "." | ",";
   draft?: PaymentLinkDraft;
 }): PaymentLinkResolution {
   const draft: PaymentLinkDraft = input.draft
@@ -225,7 +230,11 @@ export function resolvePaymentLinkTurn(input: {
     if (exponent === undefined) {
       recordIssue(issues, "currency", "invalid");
     } else {
-      parsedAmount = parseAmountToMinorUnits(draft.amountEvidence, exponent);
+      parsedAmount = parseAmountToMinorUnits(
+        draft.amountEvidence,
+        exponent,
+        input.decimalSeparator,
+      );
       if (parsedAmount.kind !== "valid") {
         recordIssue(
           issues,

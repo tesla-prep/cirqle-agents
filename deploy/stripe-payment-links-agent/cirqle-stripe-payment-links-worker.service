@@ -9,8 +9,8 @@ StartLimitBurst=5
 Type=simple
 User=andrey
 Group=andrey
-WorkingDirectory=/opt/cirqle-agents/current
-EnvironmentFile=/opt/cirqle-agents/shared/stripe-payment-links-worker.env
+WorkingDirectory=/opt/cirqle-agents/stripe-payment-links/current
+EnvironmentFile=/opt/cirqle-agents/stripe-payment-links/shared/stripe-payment-links-worker.env
 Environment=NODE_ENV=production
 RuntimeDirectory=cirqle-stripe-payment-links-worker
 RuntimeDirectoryMode=0700

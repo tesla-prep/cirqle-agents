@@ -18,7 +18,6 @@ function configuration() {
       maxTextCharacters: 100,
       maxConcurrentRuns: 1,
       workflowIdleTimeoutMs: 1000,
-      runTimeoutMs: 1000,
     },
   };
 }
@@ -26,9 +25,8 @@ function configuration() {
 test("authorises the sender before starting durable work", async () => {
   let calls = 0;
   const temporal = {
-    async executeTurn() {
+    async submitTurn() {
       calls += 1;
-      return { status: "failed", reason: "unavailable" };
     },
   };
   const application = new StripePaymentLinksApplication(
@@ -51,9 +49,8 @@ test("authorises the sender before starting durable work", async () => {
 test("rejects oversized text before starting durable work", async () => {
   let calls = 0;
   const temporal = {
-    async executeTurn() {
+    async submitTurn() {
       calls += 1;
-      return { status: "failed", reason: "unavailable" };
     },
   };
   const application = new StripePaymentLinksApplication(
@@ -71,17 +68,16 @@ test("rejects oversized text before starting durable work", async () => {
   assert.equal(calls, 0);
 });
 
-test("allows one active run and releases admission on completion", async () => {
+test("allows one active submission and releases admission on acceptance", async () => {
   let release;
   const pending = new Promise(resolve => {
     release = resolve;
   });
   let calls = 0;
   const temporal = {
-    async executeTurn() {
+    async submitTurn() {
       calls += 1;
       if (calls === 1) await pending;
-      return { status: "failed", reason: "unavailable" };
     },
   };
   const application = new StripePaymentLinksApplication(
@@ -111,6 +107,6 @@ test("allows one active run and releases admission on completion", async () => {
     senderUserId: 7,
     text: "Another course 100 EUR",
   });
-  assert.deepEqual(after, { status: "failed", reason: "unavailable" });
+  assert.deepEqual(after, { status: "accepted" });
   assert.equal(calls, 2);
 });

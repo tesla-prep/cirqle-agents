@@ -10,10 +10,6 @@ import { classifyTemporalClientFailure } from "@cirqle/orchestration";
 
 import type { StripePaymentLinksIngressConfiguration } from "../config.js";
 import {
-  paymentLinkTurnResultSchema,
-  type PaymentLinkTurnResult,
-} from "../domain.js";
-import {
   STRIPE_PAYMENT_LINKS_TURN_UPDATE,
   STRIPE_PAYMENT_LINKS_WORKFLOW_NAME,
   type StripePaymentLinksTurnInput,
@@ -29,9 +25,9 @@ export class StripePaymentLinksTemporalClient {
     private readonly configuration: StripePaymentLinksIngressConfiguration,
   ) {}
 
-  async executeTurn(
+  async submitTurn(
     input: StripePaymentLinksTurnInput,
-  ): Promise<PaymentLinkTurnResult> {
+  ): Promise<void> {
     const startWorkflowOperation = new WithStartWorkflowOperation(
       STRIPE_PAYMENT_LINKS_WORKFLOW_NAME,
       {
@@ -52,7 +48,7 @@ export class StripePaymentLinksTemporalClient {
     );
 
     try {
-      const update = await this.withRpcDeadline(async () =>
+      await this.withRpcDeadline(async () =>
         await this.client.workflow.startUpdateWithStart(
           STRIPE_PAYMENT_LINKS_TURN_UPDATE,
           {
@@ -63,9 +59,6 @@ export class StripePaymentLinksTemporalClient {
           },
         ),
       );
-      return paymentLinkTurnResultSchema.parse(
-        await this.withRunDeadline(async () => await update.result()),
-      );
     } catch (error) {
       classifyTemporalClientFailure(error);
     }
@@ -74,15 +67,6 @@ export class StripePaymentLinksTemporalClient {
   private async withRpcDeadline<T>(operation: () => Promise<T>): Promise<T> {
     return await this.client.withDeadline(
       Date.now() + this.configuration.temporal.rpcTimeoutMs,
-      operation,
-    );
-  }
-
-  private async withRunDeadline<T>(operation: () => Promise<T>): Promise<T> {
-    return await this.client.withDeadline(
-      Date.now() +
-        this.configuration.limits.runTimeoutMs +
-        this.configuration.temporal.rpcTimeoutMs,
       operation,
     );
   }

@@ -61,18 +61,26 @@ export interface PaymentLinkDraft {
   currency?: string;
 }
 
-interface PaymentLinkDetails {
-  product: string;
-  amountDecimal: string;
-  amountMinor: number;
-  currency: string;
-}
+const paymentLinkDetailsSchema = z
+  .object({
+    product: z.string().trim().min(1).max(200),
+    amountDecimal: z.string().regex(/^\d+(?:\.\d+)?$/),
+    amountMinor: z.number().int().positive(),
+    currency: z.string().regex(/^[A-Z]{3}$/),
+  })
+  .strict();
 
-export interface PaymentLinkCommand {
-  operationId: string;
-  idempotencyKey: string;
-  details: PaymentLinkDetails;
-}
+type PaymentLinkDetails = z.infer<typeof paymentLinkDetailsSchema>;
+
+export const paymentLinkCommandSchema = z
+  .object({
+    operationId: z.string().trim().min(1).max(255),
+    idempotencyKey: z.string().trim().min(1).max(255),
+    details: paymentLinkDetailsSchema,
+  })
+  .strict();
+
+export type PaymentLinkCommand = z.infer<typeof paymentLinkCommandSchema>;
 
 export const paymentLinkReceiptSchema = z
   .object({
@@ -91,6 +99,7 @@ export const paymentLinkReceiptSchema = z
 const paymentLinkFailureReasonSchema = z.enum([
   "authentication",
   "invalid_request",
+  "operator_required",
   "rate_limited",
   "unavailable",
   "unverified",
@@ -144,8 +153,21 @@ export const paymentLinkTurnResultSchema = z.discriminatedUnion("status", [
     .object({
       status: z.literal("failed"),
       reason: paymentLinkFailureReasonSchema,
+      operationId: z.string().trim().min(1).max(255).optional(),
     })
-    .strict(),
+    .strict()
+    .superRefine((failure, context) => {
+      if (
+        failure.reason === "operator_required" &&
+        failure.operationId === undefined
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["operationId"],
+          message: "Operator-required failures must identify the operation.",
+        });
+      }
+    }),
 ]);
 
 export type PaymentLinkTurnResult = z.infer<

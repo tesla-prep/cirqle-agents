@@ -9,8 +9,8 @@ StartLimitBurst=5
 Type=simple
 User=andrey
 Group=andrey
-WorkingDirectory=/opt/cirqle-agents/current
-EnvironmentFile=/opt/cirqle-agents/shared/stripe-payment-links-ingress.env
+WorkingDirectory=/opt/cirqle-agents/stripe-payment-links/current
+EnvironmentFile=/opt/cirqle-agents/stripe-payment-links/shared/stripe-payment-links-ingress.env
 Environment=NODE_ENV=production
 ExecStart=/usr/bin/node code/stripe-payment-links-agent/dist/main.js
 Restart=on-failure

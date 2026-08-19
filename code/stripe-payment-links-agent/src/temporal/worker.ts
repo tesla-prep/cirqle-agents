@@ -5,12 +5,20 @@ import { connectTemporalWorker } from "@cirqle/orchestration";
 import { Worker, type NativeConnection } from "@temporalio/worker";
 
 import type { StripePaymentLinksWorkerConfiguration } from "../config.js";
+import { PaymentLinkOperationService } from "../payment-link-operation.js";
+import { PostgresStripeAgentDatabase } from "../postgres-database.js";
+import { PostgresPaymentLinkDeliveryStore } from "../postgres-delivery-store.js";
+import { PostgresPaymentLinkOperationStore } from "../postgres-operation-store.js";
 import { resolvePaymentLinkTurn } from "../request-validation.js";
 import { PaymentLinkRequestInterpreter } from "../interpreter.js";
 import {
   StripePaymentLinkGateway,
   StripeSdkPaymentLinkPort,
 } from "../stripe-gateway.js";
+import {
+  GrammyTelegramPaymentLinkMessagePort,
+  TelegramPaymentLinkDeliveryService,
+} from "../telegram-delivery.js";
 import type { StripePaymentLinksActivities } from "./contracts.js";
 
 export interface StripePaymentLinksWorkerHandle {
@@ -21,7 +29,8 @@ export interface StripePaymentLinksWorkerHandle {
 function createActivities(
   configuration: StripePaymentLinksWorkerConfiguration,
   interpreter: PaymentLinkRequestInterpreter,
-  gateway: StripePaymentLinkGateway,
+  operations: PaymentLinkOperationService,
+  delivery: TelegramPaymentLinkDeliveryService,
 ): StripePaymentLinksActivities {
   return {
     interpretPaymentLinkRequest: async request => {
@@ -34,10 +43,12 @@ function createActivities(
         messageId: request.messageId,
         interpretation,
         currencies: configuration.currencies,
+        decimalSeparator: configuration.decimalSeparator,
         ...(request.draft ? { draft: request.draft } : {}),
       });
     },
-    createStripePaymentLink: async command => await gateway.create(command),
+    createStripePaymentLink: async command => await operations.create(command),
+    deliverPaymentLinkResult: async input => await delivery.deliver(input),
   };
 }
 
@@ -48,8 +59,16 @@ export async function startStripePaymentLinksWorker(
   const gateway = new StripePaymentLinkGateway(
     new StripeSdkPaymentLinkPort(configuration),
   );
+  const database = new PostgresStripeAgentDatabase(configuration.databaseUrl);
+  const operationStore = new PostgresPaymentLinkOperationStore(database);
+  const operations = new PaymentLinkOperationService(operationStore, gateway);
+  const delivery = new TelegramPaymentLinkDeliveryService(
+    new PostgresPaymentLinkDeliveryStore(database),
+    new GrammyTelegramPaymentLinkMessagePort(configuration.telegramBotToken),
+  );
   let connection: NativeConnection | undefined;
   try {
+    await database.initialize();
     await gateway.verifyContract();
     connection = await connectTemporalWorker(configuration.temporal);
     const worker = await Worker.create({
@@ -57,7 +76,12 @@ export async function startStripePaymentLinksWorker(
       namespace: configuration.temporal.namespace,
       taskQueue: configuration.temporal.taskQueue,
       workflowsPath: resolveWorkflowsPath(),
-      activities: createActivities(configuration, interpreter, gateway),
+      activities: createActivities(
+        configuration,
+        interpreter,
+        operations,
+        delivery,
+      ),
       maxConcurrentActivityTaskExecutions: 2,
     });
     const healthHeartbeat = startHealthHeartbeat(configuration.healthFilePath);
@@ -65,6 +89,7 @@ export async function startStripePaymentLinksWorker(
     const completion = worker.run().finally(async () => {
       if (healthHeartbeat) clearInterval(healthHeartbeat);
       await interpreter.close();
+      await database.close();
       await connection?.close();
     });
     return {
@@ -79,6 +104,7 @@ export async function startStripePaymentLinksWorker(
     };
   } catch (error) {
     await interpreter.close();
+    await database.close().catch(() => undefined);
     await connection?.close();
     throw error;
   }

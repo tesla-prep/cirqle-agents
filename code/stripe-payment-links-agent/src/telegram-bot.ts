@@ -6,18 +6,12 @@ import {
   type Context,
 } from "grammy";
 
-import {
-  renderTelegramAgentRunFooter,
-  renderTelegramRichHtml,
-  splitTelegramRichHtml,
-  TelegramThinkingDraft,
-} from "@cirqle/telegram";
+import { TelegramThinkingDraft } from "@cirqle/telegram";
 
 import type {
   StripePaymentLinksApplication,
   StripePaymentLinksApplicationResult,
 } from "./application.js";
-import { renderPaymentLinkTurnResult } from "./reply-renderer.js";
 
 const ACCESS_DENIED = "This bot is restricted to authorised team members.";
 const BUSY = "This chat already has a request in progress. Please wait.";
@@ -28,27 +22,11 @@ const UNSUPPORTED = "Only text messages are supported.";
 
 function renderApplicationResult(
   result: StripePaymentLinksApplicationResult,
-): string {
+): string | undefined {
   if (result.status === "unauthorized") return ACCESS_DENIED;
   if (result.status === "busy") return BUSY;
   if (result.status === "invalid_text") return INVALID_TEXT;
-  return renderPaymentLinkTurnResult(result);
-}
-
-async function replyWithRichText(
-  context: Context,
-  message: string,
-  modelName: string,
-  workedMs?: number,
-): Promise<void> {
-  const rendered =
-    renderTelegramRichHtml(message) +
-    (workedMs === undefined
-      ? ""
-      : renderTelegramAgentRunFooter(modelName, workedMs));
-  for (const html of splitTelegramRichHtml(rendered)) {
-    await context.replyWithRichMessage({ html });
-  }
+  return undefined;
 }
 
 export function createStripePaymentLinksTelegramBot(
@@ -66,7 +44,6 @@ export function createStripePaymentLinksTelegramBot(
           draft_id: message.message_id,
         }),
     );
-    const startedAt = Date.now();
     try {
       await thinkingDraft.start();
       const result = await application.handleTelegramText({
@@ -76,12 +53,8 @@ export function createStripePaymentLinksTelegramBot(
         text: message.text,
       });
       await thinkingDraft.stop();
-      await replyWithRichText(
-        context,
-        renderApplicationResult(result),
-        modelName,
-        Date.now() - startedAt,
-      );
+      const immediateReply = renderApplicationResult(result);
+      if (immediateReply) await context.reply(immediateReply);
     } catch (error) {
       await thinkingDraft.stop();
       console.error("stripe_payment_links_message_failed", {

@@ -5,6 +5,10 @@ import type {
   PaymentLinkCreationOutcome,
   PaymentLinkTurnResult,
 } from "../domain.js";
+import type {
+  PaymentLinkDeliveryInput,
+  PaymentLinkDeliveryOutcome,
+} from "../telegram-delivery.js";
 
 export const STRIPE_PAYMENT_LINKS_WORKFLOW_NAME =
   "stripePaymentLinksTelegramWorkflow";
@@ -36,6 +40,9 @@ export interface StripePaymentLinksActivities {
   createStripePaymentLink(
     command: PaymentLinkCommand,
   ): Promise<PaymentLinkCreationOutcome>;
+  deliverPaymentLinkResult(
+    input: PaymentLinkDeliveryInput,
+  ): Promise<PaymentLinkDeliveryOutcome>;
 }
 
 export type { PaymentLinkTurnResult };

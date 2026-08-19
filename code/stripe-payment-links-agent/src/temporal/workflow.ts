@@ -3,6 +3,7 @@ import {
   ApplicationFailure,
   condition,
   defineUpdate,
+  log,
   proxyActivities,
   setHandler,
 } from "@temporalio/workflow";
@@ -27,8 +28,8 @@ const { interpretPaymentLinkRequest } = proxyActivities<
 const { createStripePaymentLink } = proxyActivities<
   Pick<StripePaymentLinksActivities, "createStripePaymentLink">
 >({
-  startToCloseTimeout: "1 minute",
-  scheduleToCloseTimeout: "4 minutes",
+  startToCloseTimeout: "4 minutes",
+  scheduleToCloseTimeout: "15 minutes",
   retry: {
     maximumAttempts: 3,
     initialInterval: "2 seconds",
@@ -36,20 +37,21 @@ const { createStripePaymentLink } = proxyActivities<
   },
 });
 
+const { deliverPaymentLinkResult } = proxyActivities<
+  Pick<StripePaymentLinksActivities, "deliverPaymentLinkResult">
+>({
+  startToCloseTimeout: "1 minute",
+  scheduleToCloseTimeout: "7 days",
+  retry: {
+    initialInterval: "2 seconds",
+    maximumInterval: "5 minutes",
+  },
+});
+
 const paymentLinkTurnUpdate = defineUpdate<
   PaymentLinkTurnResult,
   [StripePaymentLinksTurnInput]
 >(STRIPE_PAYMENT_LINKS_TURN_UPDATE);
-
-// Stripe may prune idempotency keys after 24 hours. Never replay an unknown
-// creation once it is close to that boundary, because the same key could then
-// create a second link instead of returning the first result.
-const IDEMPOTENCY_RETRY_WINDOW_MS = 23 * 60 * 60 * 1_000;
-
-interface UnresolvedOperation {
-  command: PaymentLinkCommand;
-  retryUntilMs: number;
-}
 
 function commandFor(
   chatId: number,
@@ -66,31 +68,65 @@ function commandFor(
 
 async function executeCommand(command: PaymentLinkCommand): Promise<{
   result: PaymentLinkTurnResult;
-  unresolved: boolean;
 }> {
   try {
     const outcome = await createStripePaymentLink(command);
     if (outcome.status === "created") {
       return {
         result: { status: "created", receipt: outcome.receipt },
-        unresolved: false,
       };
     }
     if (outcome.status === "unknown") {
       return {
-        result: { status: "failed", reason: "unverified" },
-        unresolved: true,
+        result: {
+          status: "failed",
+          reason: "operator_required",
+          operationId: command.operationId,
+        },
       };
     }
     return {
-      result: { status: "failed", reason: outcome.reason },
-      unresolved: false,
+      result: {
+        status: "failed",
+        reason: outcome.reason,
+        ...(outcome.reason === "operator_required"
+          ? { operationId: command.operationId }
+          : {}),
+      },
     };
   } catch {
     return {
       result: { status: "failed", reason: "unavailable" },
-      unresolved: true,
     };
+  }
+}
+
+function deliveryIdFor(
+  turn: StripePaymentLinksTurnInput,
+  result: PaymentLinkTurnResult,
+): string {
+  const outcome =
+    result.status === "failed"
+      ? `failed-${result.reason}`
+      : result.status;
+  return `telegram:${turn.chatId}:${turn.messageId}:${outcome}`;
+}
+
+async function deliverTurnResult(
+  turn: StripePaymentLinksTurnInput,
+  result: PaymentLinkTurnResult,
+): Promise<void> {
+  const delivery = await deliverPaymentLinkResult({
+    deliveryId: deliveryIdFor(turn, result),
+    chatId: turn.chatId,
+    replyToMessageId: turn.messageId,
+    result,
+  });
+  if (delivery.status !== "delivered") {
+    log.error("stripe_payment_link_delivery_requires_operator", {
+      deliveryId: deliveryIdFor(turn, result),
+      status: delivery.status,
+    });
   }
 }
 
@@ -98,7 +134,6 @@ export async function stripePaymentLinksTelegramWorkflow(
   input: StripePaymentLinksWorkflowInput,
 ): Promise<void> {
   let draft: PaymentLinkDraft | undefined;
-  let unresolvedOperation: UnresolvedOperation | undefined;
   let acceptedTurns = 0;
   let turnBarrier: Promise<void> = Promise.resolve();
 
@@ -113,15 +148,7 @@ export async function stripePaymentLinksTelegramWorkflow(
       });
       await precedingTurn;
       try {
-        if (unresolvedOperation) {
-          if (Date.now() >= unresolvedOperation.retryUntilMs) {
-            return { status: "failed", reason: "unverified" };
-          }
-          const retry = await executeCommand(unresolvedOperation.command);
-          if (!retry.unresolved) unresolvedOperation = undefined;
-          return retry.result;
-        }
-
+        let result: PaymentLinkTurnResult;
         let resolution;
         try {
           resolution = await interpretPaymentLinkRequest({
@@ -130,22 +157,23 @@ export async function stripePaymentLinksTelegramWorkflow(
             ...(draft ? { draft } : {}),
           });
         } catch {
-          return { status: "failed", reason: "unavailable" };
+          result = { status: "failed", reason: "unavailable" };
+          await deliverTurnResult(turn, result);
+          return result;
         }
         draft = resolution.draft;
         if (resolution.kind === "clarification") {
-          return { status: "clarification", message: resolution.message };
+          result = { status: "clarification", message: resolution.message };
+          await deliverTurnResult(turn, result);
+          return result;
         }
 
         const command = commandFor(input.chatId, draft, resolution.details);
-        unresolvedOperation = {
-          command,
-          retryUntilMs: Date.now() + IDEMPOTENCY_RETRY_WINDOW_MS,
-        };
         draft = undefined;
         const creation = await executeCommand(command);
-        if (!creation.unresolved) unresolvedOperation = undefined;
-        return creation.result;
+        result = creation.result;
+        await deliverTurnResult(turn, result);
+        return result;
       } finally {
         releaseTurn();
       }
@@ -171,17 +199,13 @@ export async function stripePaymentLinksTelegramWorkflow(
 
   while (true) {
     const observedAcceptedTurns = acceptedTurns;
-    if (unresolvedOperation) {
-      await condition(() => acceptedTurns !== observedAcceptedTurns);
-      continue;
-    }
     const turnAccepted = await condition(
       () => acceptedTurns !== observedAcceptedTurns,
       input.idleTimeoutMs,
     );
     if (turnAccepted) continue;
     await condition(allHandlersFinished);
-    if (acceptedTurns !== observedAcceptedTurns || unresolvedOperation) continue;
+    if (acceptedTurns !== observedAcceptedTurns) continue;
     return;
   }
 }

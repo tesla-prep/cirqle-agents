@@ -26,6 +26,16 @@ function successfulPort(overrides = {}) {
       return {
         id: "plink_test",
         url: overrides.url ?? "https://buy.stripe.com/test_123",
+        metadata: { cirqle_operation_id: command.operationId },
+      };
+    },
+    async list(parameters) {
+      calls.push({ kind: "listPaymentLinks", parameters });
+      return {
+        data: overrides.links ?? [],
+        has_more: false,
+        object: "list",
+        url: "/v1/payment_links",
       };
     },
     async listLineItems(paymentLinkId, parameters) {
@@ -102,6 +112,26 @@ test("withholds the URL when Stripe line items do not echo the amount", async ()
   ).create(command);
   assert.deepEqual(result, { status: "unknown", reason: "unverified" });
   assert.equal("receipt" in result, false);
+});
+
+test("reconciles a persisted operation from Stripe metadata", async () => {
+  const port = successfulPort({
+    links: [
+      {
+        id: "plink_test",
+        url: "https://buy.stripe.com/test_123",
+        metadata: { cirqle_operation_id: command.operationId },
+      },
+    ],
+  });
+  const result = await new StripePaymentLinkGateway(port).reconcile(command);
+
+  assert.equal(result.status, "created");
+  assert.equal(result.receipt.paymentLinkId, "plink_test");
+  assert.deepEqual(port.calls[0], {
+    kind: "listPaymentLinks",
+    parameters: { limit: 100 },
+  });
 });
 
 test("withholds a URL that is not hosted by Stripe", async () => {

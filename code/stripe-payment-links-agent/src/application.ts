@@ -1,9 +1,8 @@
 import type { StripePaymentLinksIngressConfiguration } from "./config.js";
-import type { PaymentLinkTurnResult } from "./domain.js";
 import type { StripePaymentLinksTemporalClient } from "./temporal/client.js";
 
 export type StripePaymentLinksApplicationResult =
-  | PaymentLinkTurnResult
+  | { status: "accepted" }
   | { status: "unauthorized" }
   | { status: "invalid_text" }
   | { status: "busy" };
@@ -50,12 +49,13 @@ export class StripePaymentLinksApplication {
 
     this.activeChats.add(input.chatId);
     try {
-      return await this.temporal.executeTurn({
+      await this.temporal.submitTurn({
         chatId: input.chatId,
         messageId: input.messageId,
         senderUserId,
         text,
       });
+      return { status: "accepted" };
     } finally {
       this.activeChats.delete(input.chatId);
     }

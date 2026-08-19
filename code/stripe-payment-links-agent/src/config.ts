@@ -19,6 +19,14 @@ const telegramUserId = z.coerce.number().int().positive();
 const temporalName = z.string().trim().min(1).regex(/^[A-Za-z0-9._-]+$/);
 const temporalAddress = z.string().trim().regex(/^[A-Za-z0-9.-]+:[0-9]+$/);
 const absolutePath = z.string().trim().min(1).refine(isAbsolute);
+const postgresUrl = z.string().trim().min(1).refine(value => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "postgres:" || url.protocol === "postgresql:";
+  } catch {
+    return false;
+  }
+});
 
 const temporalEnvironmentSchema = z.object({
   TEMPORAL_ADDRESS: temporalAddress,
@@ -45,7 +53,6 @@ const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
   STRIPE_PAYMENT_LINKS_WORKFLOW_IDLE_TIMEOUT_MS: positiveInteger.default(
     30 * 60 * 1_000,
   ),
-  STRIPE_PAYMENT_LINKS_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
 });
 
 const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
@@ -58,6 +65,12 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
   STRIPE_PAYMENT_LINKS_STRIPE_KEY_ENV: environmentName.default(
     "STRIPE_PAYMENT_LINKS_STRIPE_KEY",
   ),
+  STRIPE_PAYMENT_LINKS_DATABASE_URL_ENV: environmentName.default(
+    "STRIPE_PAYMENT_LINKS_DATABASE_URL",
+  ),
+  STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN_ENV: environmentName.default(
+    "STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN",
+  ),
   STRIPE_PAYMENT_LINKS_STRIPE_TIMEOUT_MS: positiveInteger.default(30_000),
   STRIPE_PAYMENT_LINKS_STRIPE_NETWORK_RETRIES: z.coerce
     .number()
@@ -66,6 +79,7 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     .max(5)
     .default(2),
   STRIPE_PAYMENT_LINKS_CURRENCIES: z.string().trim().min(1),
+  STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR: z.enum([".", ","]).default("."),
   STRIPE_PAYMENT_LINKS_WORKER_HEALTH_FILE: absolutePath.optional(),
 });
 
@@ -83,7 +97,6 @@ export interface StripePaymentLinksIngressConfiguration {
     maxTextCharacters: number;
     maxConcurrentRuns: number;
     workflowIdleTimeoutMs: number;
-    runTimeoutMs: number;
   };
 }
 
@@ -93,10 +106,13 @@ export interface StripePaymentLinksWorkerConfiguration {
   modelName: string;
   modelAuthToken: string;
   modelTimeoutMs: number;
+  databaseUrl: string;
+  telegramBotToken: string;
   stripeRestrictedKey: string;
   stripeTimeoutMs: number;
   stripeNetworkRetries: number;
   currencies: CurrencyExponents;
+  decimalSeparator: "." | ",";
   healthFilePath?: string;
 }
 
@@ -175,7 +191,6 @@ export function readStripePaymentLinksIngressConfiguration(
         maxConcurrentRuns: parsed.STRIPE_PAYMENT_LINKS_MAX_CONCURRENT_RUNS,
         workflowIdleTimeoutMs:
           parsed.STRIPE_PAYMENT_LINKS_WORKFLOW_IDLE_TIMEOUT_MS,
-        runTimeoutMs: parsed.STRIPE_PAYMENT_LINKS_RUN_TIMEOUT_MS,
       },
     };
   } catch (error) {
@@ -196,6 +211,12 @@ export function readStripePaymentLinksWorkerConfiguration(
     if (!/^rk_(?:test|live)_/.test(stripeRestrictedKey)) {
       throw new StripePaymentLinksConfigurationError();
     }
+    const databaseUrl = postgresUrl.parse(
+      readSecret(
+        environment,
+        parsed.STRIPE_PAYMENT_LINKS_DATABASE_URL_ENV,
+      ),
+    );
     return {
       temporal: temporalConfiguration(parsed),
       modelBaseUrl: parsed.STRIPE_PAYMENT_LINKS_MODEL_BASE_URL,
@@ -205,6 +226,11 @@ export function readStripePaymentLinksWorkerConfiguration(
         parsed.STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN_ENV,
       ),
       modelTimeoutMs: parsed.STRIPE_PAYMENT_LINKS_MODEL_TIMEOUT_MS,
+      databaseUrl,
+      telegramBotToken: readSecret(
+        environment,
+        parsed.STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN_ENV,
+      ),
       stripeRestrictedKey,
       stripeTimeoutMs: parsed.STRIPE_PAYMENT_LINKS_STRIPE_TIMEOUT_MS,
       stripeNetworkRetries:
@@ -212,6 +238,7 @@ export function readStripePaymentLinksWorkerConfiguration(
       currencies: parseCurrencyExponents(
         parsed.STRIPE_PAYMENT_LINKS_CURRENCIES,
       ),
+      decimalSeparator: parsed.STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR,
       ...(parsed.STRIPE_PAYMENT_LINKS_WORKER_HEALTH_FILE
         ? { healthFilePath: parsed.STRIPE_PAYMENT_LINKS_WORKER_HEALTH_FILE }
         : {}),

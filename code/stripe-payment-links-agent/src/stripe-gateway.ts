@@ -7,6 +7,7 @@ import {
   type PaymentLinkCommand,
   type PaymentLinkCreationOutcome,
 } from "./domain.js";
+import type { PaymentLinkReconciliationOutcome } from "./payment-link-operation.js";
 
 export interface StripePaymentLinkPort {
   verifyContract(): Promise<void>;
@@ -14,6 +15,9 @@ export interface StripePaymentLinkPort {
     parameters: Stripe.PaymentLinkCreateParams,
     options: Stripe.RequestOptions,
   ): Promise<Stripe.PaymentLink>;
+  list(
+    parameters: Stripe.PaymentLinkListParams,
+  ): Promise<Stripe.ApiList<Stripe.PaymentLink>>;
   listLineItems(
     paymentLinkId: string,
     parameters: Stripe.PaymentLinkListLineItemsParams,
@@ -50,6 +54,12 @@ export class StripeSdkPaymentLinkPort implements StripePaymentLinkPort {
     options: Stripe.RequestOptions,
   ): Promise<Stripe.PaymentLink> {
     return await this.stripe.paymentLinks.create(parameters, options);
+  }
+
+  async list(
+    parameters: Stripe.PaymentLinkListParams,
+  ): Promise<Stripe.ApiList<Stripe.PaymentLink>> {
+    return await this.stripe.paymentLinks.list(parameters);
   }
 
   async listLineItems(
@@ -140,37 +150,7 @@ export class StripePaymentLinkGateway {
         { idempotencyKey: command.idempotencyKey },
       );
       createReturned = true;
-      const lineItems = await this.stripe.listLineItems(link.id, {
-        limit: 2,
-        expand: ["data.price.product"],
-      });
-      const lineItem = lineItems.data[0];
-      const price = lineItem?.price;
-      const product = price ? productIdentity(price.product) : undefined;
-      if (
-        lineItems.data.length !== 1 ||
-        lineItem?.quantity !== 1 ||
-        !price ||
-        !product ||
-        product.name !== command.details.product ||
-        price.unit_amount !== command.details.amountMinor ||
-        price.currency.toUpperCase() !== command.details.currency ||
-        !link.url ||
-        !isStripeHostedPaymentLink(link.url)
-      ) {
-        return { status: "unknown", reason: "unverified" };
-      }
-      return paymentLinkCreationOutcomeSchema.parse({
-        status: "created",
-        receipt: paymentLinkReceiptSchema.parse({
-          operationId: command.operationId,
-          paymentLinkId: link.id,
-          priceId: price.id,
-          productId: product.id,
-          url: link.url,
-          ...command.details,
-        }),
-      });
+      return await this.verifyLink(command, link);
     } catch (error) {
       if (!(error instanceof Error)) {
         return { status: "unknown", reason: "unverified" };
@@ -185,6 +165,74 @@ export class StripePaymentLinkGateway {
         classifiedOutcome(error),
       );
     }
+  }
+
+  async reconcile(
+    command: PaymentLinkCommand,
+  ): Promise<PaymentLinkReconciliationOutcome> {
+    try {
+      let match: Stripe.PaymentLink | undefined;
+      let startingAfter: string | undefined;
+      while (true) {
+        const page = await this.stripe.list({
+          limit: 100,
+          ...(startingAfter ? { starting_after: startingAfter } : {}),
+        });
+        for (const link of page.data) {
+          if (link.metadata.cirqle_operation_id !== command.operationId) {
+            continue;
+          }
+          if (match) return { status: "unknown", reason: "unverified" };
+          match = link;
+        }
+        if (!page.has_more) break;
+        const lastLink = page.data.at(-1);
+        if (!lastLink) return { status: "unknown", reason: "unverified" };
+        startingAfter = lastLink.id;
+      }
+      if (!match) return { status: "not_found" };
+      return await this.verifyLink(command, match);
+    } catch {
+      return { status: "unknown", reason: "unverified" };
+    }
+  }
+
+  private async verifyLink(
+    command: PaymentLinkCommand,
+    link: Stripe.PaymentLink,
+  ): Promise<PaymentLinkCreationOutcome> {
+    const lineItems = await this.stripe.listLineItems(link.id, {
+      limit: 2,
+      expand: ["data.price.product"],
+    });
+    const lineItem = lineItems.data[0];
+    const price = lineItem?.price;
+    const product = price ? productIdentity(price.product) : undefined;
+    if (
+      lineItems.data.length !== 1 ||
+      lineItem?.quantity !== 1 ||
+      !price ||
+      !product ||
+      product.name !== command.details.product ||
+      price.unit_amount !== command.details.amountMinor ||
+      price.currency.toUpperCase() !== command.details.currency ||
+      link.metadata.cirqle_operation_id !== command.operationId ||
+      !link.url ||
+      !isStripeHostedPaymentLink(link.url)
+    ) {
+      return { status: "unknown", reason: "unverified" };
+    }
+    return paymentLinkCreationOutcomeSchema.parse({
+      status: "created",
+      receipt: paymentLinkReceiptSchema.parse({
+        operationId: command.operationId,
+        paymentLinkId: link.id,
+        priceId: price.id,
+        productId: product.id,
+        url: link.url,
+        ...command.details,
+      }),
+    });
   }
 }
 

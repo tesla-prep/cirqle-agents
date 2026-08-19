@@ -102,12 +102,18 @@ test("supports decimal comma without floating-point arithmetic", () => {
   });
 });
 
-test("rejects unsupported precision and non-positive amounts", () => {
-  assert.deepEqual(parseAmountToMinorUnits("12.345", 3), {
+test("requires an explicit decimal convention for three-digit separators", () => {
+  assert.deepEqual(parseAmountToMinorUnits("1,500", 3, "."), {
+    kind: "ambiguous",
+  });
+  assert.deepEqual(parseAmountToMinorUnits("12.345", 3, "."), {
     kind: "valid",
     amountDecimal: "12.345",
     amountMinor: 12345,
   });
+});
+
+test("rejects unsupported precision and non-positive amounts", () => {
   assert.deepEqual(parseAmountToMinorUnits("12.3456", 3), {
     kind: "invalid",
   });
@@ -132,5 +138,16 @@ test("failure renderer never fabricates or returns a URL", () => {
     reason: "unavailable",
   });
   assert.match(message, /No payment link is being returned/);
+  assert.doesNotMatch(message, /https?:\/\//);
+});
+
+test("operator-required reply identifies the durable operation", () => {
+  const message = renderPaymentLinkTurnResult({
+    status: "failed",
+    reason: "operator_required",
+    operationId: "telegram:100:200",
+  });
+  assert.match(message, /telegram:100:200/);
+  assert.match(message, /Check Stripe/);
   assert.doesNotMatch(message, /https?:\/\//);
 });
