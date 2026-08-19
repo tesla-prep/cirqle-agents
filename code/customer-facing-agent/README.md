@@ -74,16 +74,18 @@ HubSpot write credential: они отправляют только typed outcome
 ## Agent Content
 
 Source of truth находится в PostgreSQL Learning Center и редактируется в разделе
-`Agent Content` админки. Для Sales предусмотрены Speaking Guidelines, Offering
-Context, Approved Q&A и Sales Configuration; для Support — Wording Guidelines,
-Approved Q&A и Question Funnel Configuration. Draft, validation, approval,
-publish, retirement, rollback и audit выполняются в админке.
+`Agent Content` админки. Для Sales предусмотрены Agent Instructions, Sales
+Knowledge и Sales Automation Rules; для Support — Agent Instructions, Support
+Knowledge и Diagnostic and Handoff Rules. Оператор пишет Markdown, а Learning
+Center компилирует проверяемые qualification и handoff rules. Draft, validation,
+direct publish, retirement, rollback и audit выполняются в админке.
 
-Агенты не читают GitHub напрямую. Approved Q&A публикуется в
+Агенты не читают GitHub напрямую. Sales/Support Knowledge публикуется в
 `learning-center-brain` как disposable Markdown projection для индексации
 G-Brain. Snapshot получает статус Ready только после успешных sync, embedding и
-index receipt; любой missing, invalid или not-yet-indexed slot закрывает
-ответ.
+index receipt; любой missing, invalid или not-yet-indexed документ закрывает
+ответ. Safety, identity binding, human takeover и rollout flags не управляются
+пользовательским Markdown.
 
 ## Remote capabilities
 

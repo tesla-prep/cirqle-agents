@@ -75,10 +75,7 @@ export function sourcesFrom(
   return [
     ...content.versions.map(version => ({
       sourceId: `agent-content:${version.slot}:${version.versionId}`,
-      text:
-        typeof version.payload === "string"
-          ? version.payload
-          : JSON.stringify(version.payload),
+      text: contentText(version.payload),
     })),
     {
       sourceId: `communication-guidelines:${guidelines.resourceVersion}`,
@@ -89,6 +86,19 @@ export function sourcesFrom(
       }),
     },
   ];
+}
+
+function contentText(payload: unknown): string {
+  if (typeof payload === "string") return payload;
+  if (
+    payload != null &&
+    typeof payload === "object" &&
+    !Array.isArray(payload) &&
+    typeof (payload as { text?: unknown }).text === "string"
+  ) {
+    return (payload as { text: string }).text;
+  }
+  return JSON.stringify(payload);
 }
 
 /**

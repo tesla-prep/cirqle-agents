@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import {
@@ -10,6 +11,7 @@ import {
   CustomerCapabilityError,
   requireExactToolContracts,
   TOOL_CONTRACTS,
+  validateAgentContentSnapshot,
 } from "../dist/capabilities.js";
 
 const channelRule = {
@@ -272,5 +274,40 @@ test("every remote tool is granted by exactly one capability server", () => {
     [...granted].sort(),
     TOOL_CONTRACTS.map(contract => contract.name).sort(),
     "every declared tool needs a contract, and every contract an owning server",
+  );
+});
+
+test("Sales Agent Content requires exactly the three consolidated documents", () => {
+  const version = slot => {
+    const payload = slot;
+    return {
+      slot,
+      versionId: `${slot}-v1`,
+      versionNumber: 1,
+      contentHash: createHash("sha256")
+        .update(JSON.stringify(payload))
+        .digest("hex"),
+      payload,
+    };
+  };
+  const snapshot = {
+    schemaVersion: "1",
+    namespace: "sales",
+    snapshotId: "sales-v1",
+    resolvedAt: "2026-08-19T10:00:00.000Z",
+    versions: [
+      version("speaking_guidelines"),
+      version("approved_qa"),
+      version("sales_configuration"),
+    ],
+  };
+
+  assert.equal(validateAgentContentSnapshot(snapshot, "sales"), snapshot);
+  assert.throws(
+    () => validateAgentContentSnapshot({
+      ...snapshot,
+      versions: [...snapshot.versions, version("offering_context")],
+    }, "sales"),
+    CustomerCapabilityError,
   );
 });
