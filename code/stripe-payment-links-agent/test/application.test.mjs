@@ -128,11 +128,12 @@ test("allows one active submission and releases admission on completion", async 
   assert.equal(calls, 2);
 });
 
-test("forwards the pre-delivery gate to the durable submission", async () => {
+test("forwards draft coordination and progress to durable submission", async () => {
   const events = [];
   const temporal = {
-    async submitTurn(_input, beforeDelivery) {
+    async submitTurn(_input, beforeDelivery, progress) {
       events.push("turn_ready");
+      progress({ kind: "tool_started", toolName: "stripe_api_write" });
       await beforeDelivery();
       events.push("delivery_released");
     },
@@ -153,11 +154,15 @@ test("forwards the pre-delivery gate to the durable submission", async () => {
       async () => {
         events.push("draft_stopped");
       },
+      progress => {
+        events.push(`progress:${progress.toolName}`);
+      },
     ),
     { status: "accepted" },
   );
   assert.deepEqual(events, [
     "turn_ready",
+    "progress:stripe_api_write",
     "draft_stopped",
     "delivery_released",
   ]);

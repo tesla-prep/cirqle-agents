@@ -20,6 +20,7 @@
     "@cirqle/orchestration": "*",
     "@cirqle/telegram": "*",
     "@openai/agents": "^0.14.2",
+    "@temporalio/activity": "1.22.0",
     "@temporalio/client": "1.22.0",
     "@temporalio/common": "1.22.0",
     "@temporalio/worker": "1.22.0",

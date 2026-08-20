@@ -16,6 +16,7 @@ async function run(): Promise<void> {
   const worker = await startStripePaymentLinksWorker(configuration);
   console.info("stripe_payment_links_worker_started", {
     taskQueue: configuration.temporal.taskQueue,
+    stripeMcpToolCount: worker.stripeMcpToolCount,
   });
 
   let shutdownPromise: Promise<void> | undefined;

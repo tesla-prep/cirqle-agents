@@ -175,6 +175,27 @@ test("does not send a persisted Telegram delivery twice", async () => {
   assert.equal(sends, 1);
 });
 
+test("durably delivers an MCP agent reply without payment-link rendering", async () => {
+  const store = deliveryStore();
+  const bodies = [];
+  const service = new TelegramPaymentLinkDeliveryService(store, {
+    async send(input) {
+      bodies.push(input.body);
+      return 78;
+    },
+  });
+  const input = {
+    deliveryId: "telegram:100:201:stripe-agent:1",
+    chatId: 100,
+    replyToMessageId: 201,
+    body: "Stripe balance: <b>$100.00</b>",
+  };
+
+  assert.deepEqual(await service.deliver(input), { status: "delivered" });
+  assert.deepEqual(await service.deliver(input), { status: "delivered" });
+  assert.deepEqual(bodies, ["Stripe balance: <b>$100.00</b>"]);
+});
+
 test("marks a transport-ambiguous Telegram send for operator review", async () => {
   const store = deliveryStore();
   const service = new TelegramPaymentLinkDeliveryService(store, {
