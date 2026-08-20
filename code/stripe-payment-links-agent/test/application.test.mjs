@@ -68,7 +68,7 @@ test("rejects oversized text before starting durable work", async () => {
   assert.equal(calls, 0);
 });
 
-test("allows one active submission and releases admission on acceptance", async () => {
+test("allows one active submission and releases admission on completion", async () => {
   let release;
   const pending = new Promise(resolve => {
     release = resolve;

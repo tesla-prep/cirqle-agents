@@ -47,7 +47,7 @@ const paymentLinkInterpretationSchema = z
     }
   });
 
-export const paymentLinkAgentDecisionSchema = z
+export const paymentLinkAgentOutputSchema = z
   .object({
     kind: z.enum(["conversation", "payment_link"]),
     message: z.string().trim().min(1).max(1_000).nullable(),
@@ -64,8 +64,10 @@ export const paymentLinkAgentDecisionSchema = z
       .max(PAYMENT_LINK_FIELDS.length)
       .refine(fields => new Set(fields).size === fields.length),
   })
-  .strict()
-  .superRefine((decision, context) => {
+  .strict();
+
+export const paymentLinkAgentDecisionSchema =
+  paymentLinkAgentOutputSchema.superRefine((decision, context) => {
     if (decision.kind === "conversation") {
       if (decision.message === null) {
         context.addIssue({
