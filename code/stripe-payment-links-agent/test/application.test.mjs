@@ -3,6 +3,8 @@ import test from "node:test";
 
 import { StripePaymentLinksApplication } from "../dist/application.js";
 
+const deliveryReady = async () => undefined;
+
 function configuration() {
   return {
     temporal: {
@@ -35,12 +37,15 @@ test("authorises the sender before starting durable work", async () => {
   );
 
   assert.deepEqual(
-    await application.handleTelegramText({
-      chatId: 1,
-      messageId: 2,
-      senderUserId: 8,
-      text: "September bootcamp 1500 EUR",
-    }),
+    await application.handleTelegramText(
+      {
+        chatId: 1,
+        messageId: 2,
+        senderUserId: 8,
+        text: "September bootcamp 1500 EUR",
+      },
+      deliveryReady,
+    ),
     { status: "unauthorized" },
   );
   assert.equal(calls, 0);
@@ -58,12 +63,15 @@ test("rejects oversized text before starting durable work", async () => {
     temporal,
   );
 
-  const result = await application.handleTelegramText({
-    chatId: 1,
-    messageId: 2,
-    senderUserId: 7,
-    text: "x".repeat(101),
-  });
+  const result = await application.handleTelegramText(
+    {
+      chatId: 1,
+      messageId: 2,
+      senderUserId: 7,
+      text: "x".repeat(101),
+    },
+    deliveryReady,
+  );
   assert.deepEqual(result, { status: "invalid_text" });
   assert.equal(calls, 0);
 });
@@ -84,29 +92,73 @@ test("allows one active submission and releases admission on completion", async 
     configuration(),
     temporal,
   );
-  const first = application.handleTelegramText({
-    chatId: 1,
-    messageId: 2,
-    senderUserId: 7,
-    text: "September bootcamp 1500 EUR",
-  });
+  const first = application.handleTelegramText(
+    {
+      chatId: 1,
+      messageId: 2,
+      senderUserId: 7,
+      text: "September bootcamp 1500 EUR",
+    },
+    deliveryReady,
+  );
   await Promise.resolve();
-  const busy = await application.handleTelegramText({
-    chatId: 2,
-    messageId: 3,
-    senderUserId: 7,
-    text: "Another course 100 EUR",
-  });
+  const busy = await application.handleTelegramText(
+    {
+      chatId: 2,
+      messageId: 3,
+      senderUserId: 7,
+      text: "Another course 100 EUR",
+    },
+    deliveryReady,
+  );
   assert.deepEqual(busy, { status: "busy" });
 
   release();
   await first;
-  const after = await application.handleTelegramText({
-    chatId: 2,
-    messageId: 4,
-    senderUserId: 7,
-    text: "Another course 100 EUR",
-  });
+  const after = await application.handleTelegramText(
+    {
+      chatId: 2,
+      messageId: 4,
+      senderUserId: 7,
+      text: "Another course 100 EUR",
+    },
+    deliveryReady,
+  );
   assert.deepEqual(after, { status: "accepted" });
   assert.equal(calls, 2);
+});
+
+test("forwards the pre-delivery gate to the durable submission", async () => {
+  const events = [];
+  const temporal = {
+    async submitTurn(_input, beforeDelivery) {
+      events.push("turn_ready");
+      await beforeDelivery();
+      events.push("delivery_released");
+    },
+  };
+  const application = new StripePaymentLinksApplication(
+    configuration(),
+    temporal,
+  );
+
+  assert.deepEqual(
+    await application.handleTelegramText(
+      {
+        chatId: 1,
+        messageId: 2,
+        senderUserId: 7,
+        text: "September bootcamp 1500 EUR",
+      },
+      async () => {
+        events.push("draft_stopped");
+      },
+    ),
+    { status: "accepted" },
+  );
+  assert.deepEqual(events, [
+    "turn_ready",
+    "draft_stopped",
+    "delivery_released",
+  ]);
 });
