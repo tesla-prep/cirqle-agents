@@ -41,11 +41,47 @@ function normaliseProduct(evidence: string): string | undefined {
     : undefined;
 }
 
+function isOnlyConfiguredCurrency(
+  currencies: CurrencyExponents,
+  currency: string,
+): boolean {
+  const configuredCurrencies = Object.keys(currencies);
+  return (
+    configuredCurrencies.length === 1 &&
+    configuredCurrencies[0] === currency
+  );
+}
+
+function hasAdjacentSymbol(
+  message: string,
+  evidence: string,
+  symbol: string,
+): boolean {
+  const source = message.normalize("NFKC");
+  const target = evidence.normalize("NFKC");
+  let offset = 0;
+  while (offset < source.length) {
+    const index = source.indexOf(target, offset);
+    if (index === -1) return false;
+    const before = source.slice(0, index).trimEnd();
+    const after = source.slice(index + target.length).trimStart();
+    if (before.endsWith(symbol) || after.startsWith(symbol)) return true;
+    offset = index + target.length;
+  }
+  return false;
+}
+
 function currencyEvidenceMatches(
   evidence: string,
   currency: string,
+  currencies: CurrencyExponents,
 ): boolean {
   const value = evidence.trim().toLocaleLowerCase("en-US");
+  if (value === "$") {
+    return (
+      currency === "USD" && isOnlyConfiguredCurrency(currencies, "USD")
+    );
+  }
   if (value === currency.toLocaleLowerCase("en-US")) return true;
   return CURRENCY_ALIASES[currency]?.includes(value) ?? false;
 }
@@ -131,13 +167,23 @@ export function resolvePaymentLinkTurn(input: {
     }
   }
 
-  const currencyEvidence = input.interpretation.currencyEvidence;
-  const currency = input.interpretation.currency;
+  let currencyEvidence = input.interpretation.currencyEvidence;
+  let currency = input.interpretation.currency;
+  if (
+    isOnlyConfiguredCurrency(input.currencies, "USD") &&
+    amountEvidence !== null &&
+    hasAdjacentSymbol(input.currentMessage, amountEvidence, "$") &&
+    (currencyEvidence === null || currencyEvidence.trim() === "$") &&
+    (currency === null || currency === "USD")
+  ) {
+    currencyEvidence = "$";
+    currency = "USD";
+  }
   if (currencyEvidence !== null && currency !== null) {
     if (
       !containsEvidence(input.currentMessage, currencyEvidence) ||
       input.currencies[currency] === undefined ||
-      !currencyEvidenceMatches(currencyEvidence, currency)
+      !currencyEvidenceMatches(currencyEvidence, currency, input.currencies)
     ) {
       delete draft.currency;
       recordIssue(issues, "currency", "invalid");
