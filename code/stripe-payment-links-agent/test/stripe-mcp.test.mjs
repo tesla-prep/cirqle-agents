@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  requireStripeMcpTools,
-  StripeMcpError,
-} from "../dist/stripe-mcp.js";
+import { hasRequiredStripeMcpTools } from "../dist/stripe-mcp-contract.js";
 
 const requiredTools = [
   "stripe_api_search",
@@ -15,23 +12,19 @@ const requiredTools = [
 ];
 
 test("accepts the official Stripe API and documentation tool contract", () => {
-  assert.doesNotThrow(() =>
-    requireStripeMcpTools(requiredTools.map(name => ({ name }))),
+  assert.equal(
+    hasRequiredStripeMcpTools(requiredTools.map(name => ({ name }))),
+    true,
   );
 });
 
 test("fails closed when a required Stripe MCP tool is unavailable", () => {
-  assert.throws(
-    () =>
-      requireStripeMcpTools(
-        requiredTools
-          .filter(name => name !== "stripe_api_write")
-          .map(name => ({ name })),
-      ),
-    error => {
-      assert.ok(error instanceof StripeMcpError);
-      assert.equal(error.code, "tool_missing");
-      return true;
-    },
+  assert.equal(
+    hasRequiredStripeMcpTools(
+      requiredTools
+        .filter(name => name !== "stripe_api_write")
+        .map(name => ({ name })),
+    ),
+    false,
   );
 });

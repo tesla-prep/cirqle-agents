@@ -6,28 +6,12 @@ import {
 } from "@openai/agents";
 
 import type { StripePaymentLinksWorkerConfiguration } from "./config.js";
+import { hasRequiredStripeMcpTools } from "./stripe-mcp-contract.js";
 
-const REQUIRED_STRIPE_MCP_TOOLS = [
-  "stripe_api_search",
-  "stripe_api_details",
-  "stripe_api_read",
-  "stripe_api_write",
-  "search_stripe_documentation",
-] as const;
-
-export class StripeMcpError extends Error {
+class StripeMcpError extends Error {
   constructor(readonly code: "connect" | "tool_missing") {
     super(`Official Stripe MCP integration failed: ${code}.`);
     this.name = "StripeMcpError";
-  }
-}
-
-export function requireStripeMcpTools(
-  tools: readonly { name: string }[],
-): void {
-  const available = new Set(tools.map(tool => tool.name));
-  if (REQUIRED_STRIPE_MCP_TOOLS.some(name => !available.has(name))) {
-    throw new StripeMcpError("tool_missing");
   }
 }
 
@@ -66,7 +50,9 @@ export class StripeMcpConnection {
         strict: true,
       });
       const tools = await this.server.listTools();
-      requireStripeMcpTools(tools);
+      if (!hasRequiredStripeMcpTools(tools)) {
+        throw new StripeMcpError("tool_missing");
+      }
       return tools.length;
     } catch (error) {
       await this.close();
