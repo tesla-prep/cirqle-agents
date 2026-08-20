@@ -6,12 +6,11 @@ import {
   type Context,
 } from "grammy";
 
-import { TelegramThinkingDraft } from "@cirqle/telegram";
-
 import type {
   StripePaymentLinksApplication,
   StripePaymentLinksApplicationResult,
 } from "./application.js";
+import { TelegramThinkingMessage } from "./telegram-thinking-message.js";
 
 const ACCESS_DENIED = "This bot is restricted to authorised team members.";
 const BUSY = "This chat already has a request in progress. Please wait.";
@@ -37,26 +36,33 @@ export function createStripePaymentLinksTelegramBot(
   const bot = new Bot(token);
   bot.on("message:text", async context => {
     const message = context.message;
-    const thinkingDraft = new TelegramThinkingDraft(
-      modelName,
-      async richMessage =>
-        await context.replyWithRichMessageDraft(richMessage, {
-          draft_id: message.message_id,
-        }),
-    );
+    const thinkingMessage = new TelegramThinkingMessage(modelName, {
+      send: async richMessage =>
+        (await context.replyWithRichMessage(richMessage)).message_id,
+      edit: async (messageId, richMessage) => {
+        await context.api.editMessageText(
+          message.chat.id,
+          messageId,
+          richMessage,
+        );
+      },
+      delete: async messageId => {
+        await context.api.deleteMessage(message.chat.id, messageId);
+      },
+    });
     try {
-      await thinkingDraft.start();
+      await thinkingMessage.start();
       const result = await application.handleTelegramText({
         chatId: message.chat.id,
         messageId: message.message_id,
         ...(message.from ? { senderUserId: message.from.id } : {}),
         text: message.text,
       });
-      await thinkingDraft.stop();
+      await thinkingMessage.stop();
       const immediateReply = renderApplicationResult(result);
       if (immediateReply) await context.reply(immediateReply);
     } catch (error) {
-      await thinkingDraft.stop();
+      await thinkingMessage.stop();
       console.error("stripe_payment_links_message_failed", {
         errorName: error instanceof Error ? error.name : "UnknownError",
       });
