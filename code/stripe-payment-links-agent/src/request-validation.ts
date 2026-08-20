@@ -14,20 +14,6 @@ type UnresolvedField = {
   reason: UnresolvedReason;
 };
 
-const CURRENCY_ALIASES: Readonly<Record<string, readonly string[]>> = {
-  EUR: ["eur", "euro", "euros", "€"],
-  USD: ["usd", "us dollar", "us dollars", "us$"],
-  GBP: [
-    "gbp",
-    "pound sterling",
-    "pounds sterling",
-    "british pound",
-    "british pounds",
-    "£",
-  ],
-  CHF: ["chf", "swiss franc", "swiss francs"],
-};
-
 const MAX_PRODUCT_CHARACTERS = 200;
 
 function containsEvidence(message: string, evidence: string): boolean {
@@ -41,49 +27,13 @@ function normaliseProduct(evidence: string): string | undefined {
     : undefined;
 }
 
-function isOnlyConfiguredCurrency(
+function onlyConfiguredCurrency(
   currencies: CurrencyExponents,
-  currency: string,
-): boolean {
+): string | undefined {
   const configuredCurrencies = Object.keys(currencies);
-  return (
-    configuredCurrencies.length === 1 &&
-    configuredCurrencies[0] === currency
-  );
-}
-
-function hasAdjacentSymbol(
-  message: string,
-  evidence: string,
-  symbol: string,
-): boolean {
-  const source = message.normalize("NFKC");
-  const target = evidence.normalize("NFKC");
-  let offset = 0;
-  while (offset < source.length) {
-    const index = source.indexOf(target, offset);
-    if (index === -1) return false;
-    const before = source.slice(0, index).trimEnd();
-    const after = source.slice(index + target.length).trimStart();
-    if (before.endsWith(symbol) || after.startsWith(symbol)) return true;
-    offset = index + target.length;
-  }
-  return false;
-}
-
-function currencyEvidenceMatches(
-  evidence: string,
-  currency: string,
-  currencies: CurrencyExponents,
-): boolean {
-  const value = evidence.trim().toLocaleLowerCase("en-US");
-  if (value === "$") {
-    return (
-      currency === "USD" && isOnlyConfiguredCurrency(currencies, "USD")
-    );
-  }
-  if (value === currency.toLocaleLowerCase("en-US")) return true;
-  return CURRENCY_ALIASES[currency]?.includes(value) ?? false;
+  return configuredCurrencies.length === 1
+    ? configuredCurrencies[0]
+    : undefined;
 }
 
 function joinFields(fields: readonly PaymentLinkField[]): string {
@@ -104,7 +54,7 @@ function clarificationMessage(unresolved: readonly UnresolvedField[]): string {
     ...(clarify.length > 0 ? [`clarify the ${joinFields(clarify)}`] : []),
     ...(provide.length > 0 ? [`provide the ${joinFields(provide)}`] : []),
   ];
-  return `Please ${requests.join(" and ")}. I won't create a payment link until the product, amount, and currency are explicit.`;
+  return `Please ${requests.join(" and ")}. I won't create a payment link until the required details are unambiguous.`;
 }
 
 function recordIssue(
@@ -167,23 +117,13 @@ export function resolvePaymentLinkTurn(input: {
     }
   }
 
-  let currencyEvidence = input.interpretation.currencyEvidence;
-  let currency = input.interpretation.currency;
-  if (
-    isOnlyConfiguredCurrency(input.currencies, "USD") &&
-    amountEvidence !== null &&
-    hasAdjacentSymbol(input.currentMessage, amountEvidence, "$") &&
-    (currencyEvidence === null || currencyEvidence.trim() === "$") &&
-    (currency === null || currency === "USD")
-  ) {
-    currencyEvidence = "$";
-    currency = "USD";
-  }
+  const currencyEvidence = input.interpretation.currencyEvidence;
+  const currency = input.interpretation.currency;
+  const defaultCurrency = onlyConfiguredCurrency(input.currencies);
   if (currencyEvidence !== null && currency !== null) {
     if (
       !containsEvidence(input.currentMessage, currencyEvidence) ||
-      input.currencies[currency] === undefined ||
-      !currencyEvidenceMatches(currencyEvidence, currency, input.currencies)
+      input.currencies[currency] === undefined
     ) {
       delete draft.currency;
       recordIssue(issues, "currency", "invalid");
@@ -191,6 +131,16 @@ export function resolvePaymentLinkTurn(input: {
       draft.currency = currency;
       issues.delete("currency");
     }
+  } else if (
+    currencyEvidence === null &&
+    defaultCurrency !== undefined &&
+    (currency === null || currency === defaultCurrency)
+  ) {
+    draft.currency = defaultCurrency;
+    issues.delete("currency");
+  } else if (currencyEvidence !== null || currency !== null) {
+    delete draft.currency;
+    recordIssue(issues, "currency", "invalid");
   }
 
   for (const field of PAYMENT_LINK_FIELDS) {
