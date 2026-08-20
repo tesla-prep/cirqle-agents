@@ -19,7 +19,6 @@ const configuration = {
   allowedTelegramUserIds: new Set([7]),
   limits: {
     maxTextCharacters: 100,
-    maxConcurrentRuns: 1,
     workflowIdleTimeoutMs: 1_000,
   },
 };

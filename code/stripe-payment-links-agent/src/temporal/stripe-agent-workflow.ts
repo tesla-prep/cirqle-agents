@@ -5,6 +5,7 @@ import {
   defineSignal,
   defineUpdate,
   log,
+  patched,
   proxyActivities,
   setHandler,
 } from "@temporalio/workflow";
@@ -20,12 +21,21 @@ import {
 } from "./contracts.js";
 
 const DELIVERY_READY_FALLBACK_TIMEOUT = "30 seconds";
+const EXTENDED_MODEL_RUN_PATCH = "stripe-agent-extended-model-run-v2";
 
-const { processStripeAgentTurn } = proxyActivities<
+const { processStripeAgentTurn: processStripeAgentTurnLegacy } = proxyActivities<
   Pick<StripePaymentLinksActivities, "processStripeAgentTurn">
 >({
   startToCloseTimeout: "4 minutes",
   scheduleToCloseTimeout: "5 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+const { processStripeAgentTurn: processStripeAgentTurnExtended } = proxyActivities<
+  Pick<StripePaymentLinksActivities, "processStripeAgentTurn">
+>({
+  startToCloseTimeout: "10 minutes",
+  scheduleToCloseTimeout: "11 minutes",
   retry: { maximumAttempts: 1 },
 });
 
@@ -55,6 +65,9 @@ function deliveryIdFor(turn: StripePaymentLinksTurnInput): string {
 export async function stripeAgentTelegramWorkflow(
   input: StripePaymentLinksWorkflowInput,
 ): Promise<void> {
+  const processStripeAgentTurn = patched(EXTENDED_MODEL_RUN_PATCH)
+    ? processStripeAgentTurnExtended
+    : processStripeAgentTurnLegacy;
   let turns: StripeAgentConversationTurn[] = [];
   let acceptedTurns = 0;
   let turnBarrier: Promise<void> = Promise.resolve();

@@ -18,7 +18,6 @@ function configuration() {
     allowedTelegramUserIds: new Set([7]),
     limits: {
       maxTextCharacters: 100,
-      maxConcurrentRuns: 1,
       workflowIdleTimeoutMs: 1000,
     },
   };
@@ -76,16 +75,16 @@ test("rejects oversized text before starting durable work", async () => {
   assert.equal(calls, 0);
 });
 
-test("allows one active submission and releases admission on completion", async () => {
+test("admits different chats concurrently and serialises each chat", async () => {
   let release;
   const pending = new Promise(resolve => {
     release = resolve;
   });
-  let calls = 0;
+  const calls = [];
   const temporal = {
-    async submitTurn() {
-      calls += 1;
-      if (calls === 1) await pending;
+    async submitTurn(input) {
+      calls.push(input.chatId);
+      if (input.chatId === 1 && calls.length === 1) await pending;
     },
   };
   const application = new StripePaymentLinksApplication(
@@ -102,7 +101,7 @@ test("allows one active submission and releases admission on completion", async 
     deliveryReady,
   );
   await Promise.resolve();
-  const busy = await application.handleTelegramText(
+  const concurrent = await application.handleTelegramText(
     {
       chatId: 2,
       messageId: 3,
@@ -111,21 +110,32 @@ test("allows one active submission and releases admission on completion", async 
     },
     deliveryReady,
   );
+  assert.deepEqual(concurrent, { status: "accepted" });
+
+  const busy = await application.handleTelegramText(
+    {
+      chatId: 1,
+      messageId: 4,
+      senderUserId: 7,
+      text: "Change the first course to 1600 EUR",
+    },
+    deliveryReady,
+  );
   assert.deepEqual(busy, { status: "busy" });
 
   release();
-  await first;
+  assert.deepEqual(await first, { status: "accepted" });
   const after = await application.handleTelegramText(
     {
-      chatId: 2,
-      messageId: 4,
+      chatId: 1,
+      messageId: 5,
       senderUserId: 7,
-      text: "Another course 100 EUR",
+      text: "Change the first course to 1600 EUR",
     },
     deliveryReady,
   );
   assert.deepEqual(after, { status: "accepted" });
-  assert.equal(calls, 2);
+  assert.deepEqual(calls, [1, 2, 1]);
 });
 
 test("forwards draft coordination and progress to durable submission", async () => {
