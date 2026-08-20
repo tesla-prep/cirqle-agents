@@ -65,6 +65,8 @@ export function createCustomerFacingHttpServer(options: {
             assignees: options.configuration.respondIo.assignees,
             smsChannelIds: options.configuration.respondIo.smsChannelIds,
             enabledChannels: options.configuration.respondIo.enabledChannels,
+            allowedChannelIds:
+              options.configuration.respondIo.allowedChannelIds,
             maxMessageCharacters:
               options.configuration.limits.maxMessageCharacters,
             policy: {
@@ -86,6 +88,9 @@ export function createCustomerFacingHttpServer(options: {
                 error.code === "authentication"
                   ? "authentication"
                   : "contract",
+              ...(error.invalidFields.length > 0
+                ? { invalidFields: error.invalidFields.join(",") }
+                : {}),
             });
             json(
               response,

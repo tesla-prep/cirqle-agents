@@ -22,7 +22,9 @@ const safePositiveInteger = z.number().int().positive().safe();
 const providerIdentifier = z.union([z.string(), z.number()]);
 const assigneeSchema = z
   .object({
-    id: safePositiveInteger,
+    // Respond.io sends the assignee object with a null id when nobody owns
+    // the conversation, rather than omitting it.
+    id: safePositiveInteger.nullable(),
   })
   .passthrough()
   .nullable()
@@ -84,7 +86,8 @@ const channelSchema = z
 const senderSchema = z
   .object({
     source: z.string().trim().min(1).max(100),
-    userId: safePositiveInteger.optional(),
+    // Null whenever the sender is a contact rather than an operator.
+    userId: safePositiveInteger.nullable().optional(),
   })
   .passthrough()
   .optional();
@@ -113,13 +116,22 @@ export type WebhookNormalizationResult =
         | "unsupported_event"
         | "unsupported_channel"
         | "disabled_channel"
+        | "channel_not_allowlisted"
         | "unsupported_content"
         | "non_customer_incoming"
         | "non_operator_outgoing";
     };
 
 export class RespondIoWebhookValidationError extends Error {
-  constructor(readonly code: "authentication" | "payload" | "too_large") {
+  constructor(
+    readonly code: "authentication" | "payload" | "too_large",
+    /**
+     * Field paths that failed validation, never their values: a rejected
+     * webhook is undiagnosable without knowing which part of the contract
+     * drifted, and the payload itself carries customer message content.
+     */
+    readonly invalidFields: readonly string[] = [],
+  ) {
     super(`Respond.io webhook validation failed: ${code}.`);
     this.name = "RespondIoWebhookValidationError";
   }
@@ -260,9 +272,18 @@ export type NormalizeWebhookOptions = {
   assignees: RespondIoAssigneeConfiguration;
   smsChannelIds: ReadonlySet<number>;
   enabledChannels: ReadonlySet<CommunicationChannel>;
+  /** Empty means every channel of an enabled type is in scope. */
+  allowedChannelIds: ReadonlySet<number>;
   maxMessageCharacters: number;
   policy: EventPolicySnapshot;
 };
+
+function channelAllowlisted(
+  channelId: number,
+  allowedChannelIds: ReadonlySet<number>,
+): boolean {
+  return allowedChannelIds.size === 0 || allowedChannelIds.has(channelId);
+}
 
 /** @public Contract-test seam for provider-event normalization. */
 export function normalizeRespondIoWebhook(
@@ -287,6 +308,9 @@ export function normalizeRespondIoWebhook(
     const operatorId = payload.user?.id ?? payload.sender?.userId;
     if (payload.sender?.source !== "user" || !operatorId) {
       return { status: "ignored", reason: "non_operator_outgoing" };
+    }
+    if (!channelAllowlisted(message.channelId, options.allowedChannelIds)) {
+      return { status: "ignored", reason: "channel_not_allowlisted" };
     }
     const event: OperatorMessage = {
       kind: "operator_message",
@@ -317,6 +341,9 @@ export function normalizeRespondIoWebhook(
   if (!channel) return { status: "ignored", reason: "unsupported_channel" };
   if (!options.enabledChannels.has(channel)) {
     return { status: "ignored", reason: "disabled_channel" };
+  }
+  if (!channelAllowlisted(providerChannel.id, options.allowedChannelIds)) {
+    return { status: "ignored", reason: "channel_not_allowlisted" };
   }
   const text = messageText(message.message, options.maxMessageCharacters);
   if (!text) return { status: "ignored", reason: "unsupported_content" };
@@ -378,6 +405,11 @@ export async function readRespondIoWebhook(
     return normalizeRespondIoWebhook(value, options);
   } catch (error) {
     if (error instanceof RespondIoWebhookValidationError) throw error;
-    throw new RespondIoWebhookValidationError("payload");
+    throw new RespondIoWebhookValidationError(
+      "payload",
+      error instanceof z.ZodError
+        ? error.issues.map(issue => issue.path.join("."))
+        : [],
+    );
   }
 }
