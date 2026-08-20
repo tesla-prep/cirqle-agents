@@ -34,14 +34,17 @@ function createActivities(
 ): StripePaymentLinksActivities {
   return {
     interpretPaymentLinkRequest: async request => {
-      const interpretation = await interpreter.interpret({
+      const decision = await interpreter.interpret({
         currentMessage: request.currentMessage,
         ...(request.draft ? { draft: request.draft } : {}),
       });
+      if (decision.kind === "conversation") {
+        return decision;
+      }
       return resolvePaymentLinkTurn({
         currentMessage: request.currentMessage,
         messageId: request.messageId,
-        interpretation,
+        interpretation: decision,
         currencies: configuration.currencies,
         decimalSeparator: configuration.decimalSeparator,
         ...(request.draft ? { draft: request.draft } : {}),

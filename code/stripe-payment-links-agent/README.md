@@ -1,8 +1,10 @@
 # Stripe Payment Links Agent
 
-Internal Telegram agent for creating one fixed-amount Stripe Payment Link from
-a product, amount, and currency. The model extracts evidence from the operator's
-text; application code validates money and performs the Stripe side effect.
+Internal conversational Telegram agent for creating one fixed-amount Stripe
+Payment Link from a product, amount, and currency. It answers brief capability
+and help questions without storing a chat transcript. For payment work, the
+model extracts evidence from the operator's text; application code validates
+money and performs the Stripe side effect.
 
 ## Runtime boundary
 
@@ -25,7 +27,9 @@ Telegram ingress -> Temporal workflow -> structured GBrain interpretation
 The ingress process receives the Telegram token but no Stripe or model secret.
 The worker receives the model token, Telegram token, PostgreSQL URL, and a
 restricted Stripe key but exposes no Stripe tool to the model. Temporal
-serialises turns per chat. PostgreSQL retains the canonical command, retry
+serialises turns per chat and retains only the structured product, amount, and
+currency draft needed for clarification; unrelated conversation does not
+discard that draft. PostgreSQL retains the canonical command, retry
 deadline, Stripe outcome, verified receipt, and Telegram-delivery reservation,
 so a new workflow or process restart cannot turn the same Telegram message into
 a second Stripe link. After an interrupted provider call, the worker first

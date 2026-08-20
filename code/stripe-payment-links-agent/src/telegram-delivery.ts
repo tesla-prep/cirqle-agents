@@ -1,4 +1,5 @@
 import { Api, GrammyError } from "grammy";
+import { renderTelegramRichHtml } from "@cirqle/telegram";
 
 import {
   paymentLinkTurnResultSchema,
@@ -71,6 +72,7 @@ export class GrammyTelegramPaymentLinkMessagePort
     body: string;
   }): Promise<number> {
     const message = await this.api.sendMessage(input.chatId, input.body, {
+      parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
       reply_parameters: {
         message_id: input.replyToMessageId,
@@ -104,8 +106,10 @@ export class TelegramPaymentLinkDeliveryService {
       deliveryId: input.deliveryId,
       chatId: input.chatId,
       replyToMessageId: input.replyToMessageId,
-      body: renderPaymentLinkTurnResult(
-        paymentLinkTurnResultSchema.parse(input.result),
+      body: renderTelegramRichHtml(
+        renderPaymentLinkTurnResult(
+          paymentLinkTurnResultSchema.parse(input.result),
+        ),
       ),
     };
 

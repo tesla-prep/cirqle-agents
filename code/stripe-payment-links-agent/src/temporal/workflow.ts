@@ -161,6 +161,11 @@ export async function stripePaymentLinksTelegramWorkflow(
           await deliverTurnResult(turn, result);
           return result;
         }
+        if (resolution.kind === "conversation") {
+          result = { status: "conversation", message: resolution.message };
+          await deliverTurnResult(turn, result);
+          return result;
+        }
         draft = resolution.draft;
         if (resolution.kind === "clarification") {
           result = { status: "clarification", message: resolution.message };

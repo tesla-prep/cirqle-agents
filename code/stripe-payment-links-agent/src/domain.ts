@@ -47,9 +47,80 @@ export const paymentLinkInterpretationSchema = z
     }
   });
 
+export const paymentLinkAgentDecisionSchema = z
+  .object({
+    kind: z.enum(["conversation", "payment_link"]),
+    message: z.string().trim().min(1).max(1_000).nullable(),
+    productEvidence: evidenceText,
+    amountEvidence: evidenceText,
+    currencyEvidence: evidenceText,
+    currency: z
+      .string()
+      .trim()
+      .regex(/^[A-Z]{3}$/)
+      .nullable(),
+    ambiguousFields: z
+      .array(paymentLinkFieldSchema)
+      .max(PAYMENT_LINK_FIELDS.length)
+      .refine(fields => new Set(fields).size === fields.length),
+  })
+  .strict()
+  .superRefine((decision, context) => {
+    if (decision.kind === "conversation") {
+      if (decision.message === null) {
+        context.addIssue({
+          code: "custom",
+          path: ["message"],
+          message: "Conversation decisions must contain a message.",
+        });
+      }
+      if (
+        decision.productEvidence !== null ||
+        decision.amountEvidence !== null ||
+        decision.currencyEvidence !== null ||
+        decision.currency !== null ||
+        decision.ambiguousFields.length > 0
+      ) {
+        context.addIssue({
+          code: "custom",
+          path: ["kind"],
+          message: "Conversation decisions cannot contain payment evidence.",
+        });
+      }
+      return;
+    }
+
+    if (decision.message !== null) {
+      context.addIssue({
+        code: "custom",
+        path: ["message"],
+        message: "Payment-link decisions cannot contain a chat message.",
+      });
+    }
+    const interpretation = paymentLinkInterpretationSchema.safeParse({
+      productEvidence: decision.productEvidence,
+      amountEvidence: decision.amountEvidence,
+      currencyEvidence: decision.currencyEvidence,
+      currency: decision.currency,
+      ambiguousFields: decision.ambiguousFields,
+    });
+    if (!interpretation.success) {
+      for (const issue of interpretation.error.issues) {
+        context.addIssue({
+          code: "custom",
+          path: issue.path,
+          message: issue.message,
+        });
+      }
+    }
+  });
+
 export type PaymentLinkInterpretation = z.infer<
   typeof paymentLinkInterpretationSchema
 >;
+export type PaymentLinkAgentDecision =
+  | { kind: "conversation"; message: string }
+  | ({ kind: "payment_link" } & PaymentLinkInterpretation);
 export type PaymentLinkField = z.infer<typeof paymentLinkFieldSchema>;
 export type CurrencyExponents = Readonly<Record<string, number>>;
 
@@ -139,6 +210,12 @@ export type PaymentLinkCreationOutcome = z.infer<
 export const paymentLinkTurnResultSchema = z.discriminatedUnion("status", [
   z
     .object({
+      status: z.literal("conversation"),
+      message: z.string().trim().min(1).max(1_000),
+    })
+    .strict(),
+  z
+    .object({
       status: z.literal("clarification"),
       message: z.string().trim().min(1).max(1000),
     })
@@ -175,6 +252,10 @@ export type PaymentLinkTurnResult = z.infer<
 >;
 
 export type PaymentLinkResolution =
+  | {
+      kind: "conversation";
+      message: string;
+    }
   | {
       kind: "clarification";
       draft: PaymentLinkDraft;

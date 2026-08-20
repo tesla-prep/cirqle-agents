@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  paymentLinkAgentDecisionSchema,
   paymentLinkInterpretationSchema,
 } from "../dist/domain.js";
 import { parseAmountToMinorUnits } from "../dist/money.js";
@@ -127,6 +128,62 @@ test("interpretation schema rejects currency without exact evidence", () => {
       currency: "EUR",
       ambiguousFields: [],
     }),
+  );
+});
+
+test("agent decision schema separates conversation from payment work", () => {
+  assert.deepEqual(
+    paymentLinkAgentDecisionSchema.parse({
+      kind: "conversation",
+      message: "I can create a payment link from a product, amount, and currency.",
+      productEvidence: null,
+      amountEvidence: null,
+      currencyEvidence: null,
+      currency: null,
+      ambiguousFields: [],
+    }),
+    {
+      kind: "conversation",
+      message: "I can create a payment link from a product, amount, and currency.",
+      productEvidence: null,
+      amountEvidence: null,
+      currencyEvidence: null,
+      currency: null,
+      ambiguousFields: [],
+    },
+  );
+  assert.throws(() =>
+    paymentLinkAgentDecisionSchema.parse({
+      kind: "conversation",
+      message: "Hello",
+      productEvidence: null,
+      amountEvidence: "100",
+      currencyEvidence: null,
+      currency: null,
+      ambiguousFields: [],
+    }),
+  );
+  assert.equal(
+    paymentLinkAgentDecisionSchema.parse({
+      kind: "payment_link",
+      message: null,
+      productEvidence: "Consultation",
+      amountEvidence: "100",
+      currencyEvidence: "USD",
+      currency: "USD",
+      ambiguousFields: [],
+    }).kind,
+    "payment_link",
+  );
+});
+
+test("conversation replies pass through the result renderer", () => {
+  assert.equal(
+    renderPaymentLinkTurnResult({
+      status: "conversation",
+      message: "Hello! Tell me what kind of payment link you need.",
+    }),
+    "Hello! Tell me what kind of payment link you need.",
   );
 });
 

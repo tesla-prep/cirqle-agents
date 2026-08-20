@@ -15,7 +15,12 @@ const FAILURE_MESSAGES: Readonly<Record<PaymentLinkFailureReason, string>> = {
 export function renderPaymentLinkTurnResult(
   result: PaymentLinkTurnResult,
 ): string {
-  if (result.status === "clarification") return result.message;
+  if (
+    result.status === "conversation" ||
+    result.status === "clarification"
+  ) {
+    return result.message;
+  }
   if (result.status === "failed") {
     if (result.reason === "operator_required") {
       return [
