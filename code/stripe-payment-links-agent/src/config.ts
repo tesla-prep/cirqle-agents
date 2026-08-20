@@ -60,6 +60,9 @@ const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
   STRIPE_PAYMENT_LINKS_WORKFLOW_IDLE_TIMEOUT_MS: positiveInteger.default(
     30 * 60 * 1_000,
   ),
+  STRIPE_PAYMENT_LINKS_MCP_HOST: z.string().trim().min(1).default("127.0.0.1"),
+  STRIPE_PAYMENT_LINKS_MCP_PORT: positiveInteger.max(65_535).default(8798),
+  STRIPE_PAYMENT_LINKS_ACCESS_REGISTRY_DATABASE_URL: postgresUrl.optional(),
 });
 
 const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
@@ -105,6 +108,11 @@ export interface StripePaymentLinksIngressConfiguration {
   modelName: string;
   telegramBotToken: string;
   allowedTelegramUserIds: ReadonlySet<number>;
+  mcp: {
+    host: string;
+    port: number;
+  };
+  accessRegistryDatabaseUrl?: string;
   limits: {
     maxTextCharacters: number;
     workflowIdleTimeoutMs: number;
@@ -200,6 +208,16 @@ export function readStripePaymentLinksIngressConfiguration(
       allowedTelegramUserIds: parseTelegramAllowlist(
         parsed.STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS,
       ),
+      mcp: {
+        host: parsed.STRIPE_PAYMENT_LINKS_MCP_HOST,
+        port: parsed.STRIPE_PAYMENT_LINKS_MCP_PORT,
+      },
+      ...(parsed.STRIPE_PAYMENT_LINKS_ACCESS_REGISTRY_DATABASE_URL
+        ? {
+            accessRegistryDatabaseUrl:
+              parsed.STRIPE_PAYMENT_LINKS_ACCESS_REGISTRY_DATABASE_URL,
+          }
+        : {}),
       limits: {
         maxTextCharacters: parsed.STRIPE_PAYMENT_LINKS_MAX_TEXT_CHARACTERS,
         workflowIdleTimeoutMs:

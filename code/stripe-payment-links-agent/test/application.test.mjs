@@ -16,12 +16,74 @@ function configuration() {
     modelName: "codex",
     telegramBotToken: "test-token",
     allowedTelegramUserIds: new Set([7]),
+    mcp: { host: "127.0.0.1", port: 8798 },
     limits: {
       maxTextCharacters: 100,
       workflowIdleTimeoutMs: 1000,
     },
   };
 }
+
+test("forwards an employee MCP turn with caller-owned history", async () => {
+  const calls = [];
+  const temporal = {
+    async executeMcpConversation(input) {
+      calls.push(input);
+      return { message: "Created https://buy.stripe.com/test", workedMs: 42 };
+    },
+  };
+  const application = new StripePaymentLinksApplication(
+    configuration(),
+    temporal,
+  );
+
+  assert.deepEqual(
+    await application.handleMcpConversation("entity-vlad", {
+      requestId: "turn-2",
+      question: "Make it $125 instead",
+      conversation: [
+        { role: "user", text: "Create a link for $100" },
+        { role: "assistant", text: "What should it be called?" },
+        { role: "user", text: "The Shawshank Redemption" },
+      ],
+    }),
+    { status: "answered", message: "Created https://buy.stripe.com/test" },
+  );
+  assert.deepEqual(calls, [
+    {
+      clientId: "entity-vlad",
+      requestId: "turn-2",
+      question: "Make it $125 instead",
+      conversation: [
+        { role: "user", text: "Create a link for $100" },
+        { role: "assistant", text: "What should it be called?" },
+        { role: "user", text: "The Shawshank Redemption" },
+      ],
+    },
+  ]);
+});
+
+test("rejects an oversized employee MCP turn before Temporal", async () => {
+  let calls = 0;
+  const temporal = {
+    async executeMcpConversation() {
+      calls += 1;
+    },
+  };
+  const application = new StripePaymentLinksApplication(
+    configuration(),
+    temporal,
+  );
+
+  assert.deepEqual(
+    await application.handleMcpConversation("entity-vlad", {
+      requestId: "too-large",
+      question: "x".repeat(101),
+    }),
+    { status: "invalid_text" },
+  );
+  assert.equal(calls, 0);
+});
 
 test("authorises the sender before starting durable work", async () => {
   let calls = 0;

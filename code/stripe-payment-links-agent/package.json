@@ -17,8 +17,10 @@
     "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
+    "@cirqle/mcp-access-registry": "*",
     "@cirqle/orchestration": "*",
     "@cirqle/telegram": "*",
+    "@modelcontextprotocol/sdk": "^1.30.0",
     "@openai/agents": "^0.14.2",
     "@temporalio/activity": "1.22.0",
     "@temporalio/client": "1.22.0",

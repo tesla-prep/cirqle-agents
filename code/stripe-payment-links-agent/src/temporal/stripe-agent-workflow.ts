@@ -13,6 +13,7 @@ import {
 import {
   STRIPE_AGENT_DELIVERY_READY_SIGNAL,
   STRIPE_AGENT_TURN_UPDATE,
+  type StripeAgentMcpConversationInput,
   type StripeAgentConversationTurn,
   type StripeAgentRunResult,
   type StripePaymentLinksActivities,
@@ -33,6 +34,14 @@ const { processStripeAgentTurn: processStripeAgentTurnLegacy } = proxyActivities
 
 const { processStripeAgentTurn: processStripeAgentTurnExtended } = proxyActivities<
   Pick<StripePaymentLinksActivities, "processStripeAgentTurn">
+>({
+  startToCloseTimeout: "10 minutes",
+  scheduleToCloseTimeout: "11 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+const { processStripeAgentMcpTurn } = proxyActivities<
+  Pick<StripePaymentLinksActivities, "processStripeAgentMcpTurn">
 >({
   startToCloseTimeout: "10 minutes",
   scheduleToCloseTimeout: "11 minutes",
@@ -60,6 +69,15 @@ const stripeAgentDeliveryReadySignal = defineSignal<[number]>(
 
 function deliveryIdFor(turn: StripePaymentLinksTurnInput): string {
   return `telegram:${turn.chatId}:${turn.messageId}:stripe-agent`;
+}
+
+export async function stripeAgentMcpConversationWorkflow(
+  input: StripeAgentMcpConversationInput,
+): Promise<StripeAgentRunResult> {
+  return await processStripeAgentMcpTurn({
+    currentMessage: input.question,
+    conversation: input.conversation,
+  });
 }
 
 export async function stripeAgentTelegramWorkflow(

@@ -4,7 +4,8 @@ const UNAVAILABLE_REPORT_INTERVAL_MS = 60_000;
 
 export type EmployeeMcpGrant =
   | { service: "crm"; scope: "crm.converse" }
-  | { service: "invoice"; scope: "invoice" };
+  | { service: "invoice"; scope: "invoice" }
+  | { service: "stripe"; scope: "stripe.converse" };
 
 export type EmployeeMcpAccessRegistryOptions = {
   databaseUrl: string | undefined;

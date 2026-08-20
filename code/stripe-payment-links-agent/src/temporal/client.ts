@@ -1,7 +1,9 @@
+import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 
 import {
   WithStartWorkflowOperation,
+  WorkflowExecutionAlreadyStartedError,
   type Client,
   type WorkflowHandle,
 } from "@temporalio/client";
@@ -17,9 +19,12 @@ import { z } from "zod";
 import type { StripePaymentLinksIngressConfiguration } from "../config.js";
 import {
   STRIPE_AGENT_DELIVERY_READY_SIGNAL,
+  STRIPE_AGENT_MCP_WORKFLOW_NAME,
   STRIPE_AGENT_TURN_UPDATE,
   STRIPE_AGENT_WORKFLOW_NAME,
+  type StripeAgentMcpConversationInput,
   type StripeAgentRunProgress,
+  type StripeAgentRunResult,
   type StripePaymentLinksTurnInput,
 } from "./contracts.js";
 
@@ -31,6 +36,12 @@ const stripeAgentRunProgressSchema = z.discriminatedUnion("kind", [
     .object({ kind: z.literal("tool_finished"), toolName: z.string().min(1) })
     .strict(),
 ]);
+const stripeAgentRunResultSchema = z
+  .object({
+    message: z.string().trim().min(1),
+    workedMs: z.number().int().nonnegative(),
+  })
+  .strict();
 const stripeAgentProgressHeartbeatSchema = z
   .object({
     messageId: z.number().int().positive(),
@@ -54,11 +65,54 @@ function workflowId(chatId: number): string {
   return `stripe-agent:v1:telegram:${chatId}`;
 }
 
+function mcpConversationWorkflowId(
+  input: StripeAgentMcpConversationInput,
+): string {
+  const identity = createHash("sha256")
+    .update(input.clientId)
+    .update("\0")
+    .update(input.requestId)
+    .digest("hex");
+  return `stripe-agent:v1:mcp:${identity}`;
+}
+
 export class StripePaymentLinksTemporalClient {
   constructor(
     private readonly client: Client,
     private readonly configuration: StripePaymentLinksIngressConfiguration,
   ) {}
+
+  async executeMcpConversation(
+    input: StripeAgentMcpConversationInput,
+  ): Promise<StripeAgentRunResult> {
+    const durableWorkflowId = mcpConversationWorkflowId(input);
+    let handle: WorkflowHandle;
+    try {
+      handle = await this.withRpcDeadline(async () =>
+        await this.client.workflow.start(STRIPE_AGENT_MCP_WORKFLOW_NAME, {
+          workflowId: durableWorkflowId,
+          taskQueue: this.configuration.temporal.taskQueue,
+          args: [input],
+          workflowIdReusePolicy:
+            WorkflowIdReusePolicy.ALLOW_DUPLICATE_FAILED_ONLY,
+          workflowIdConflictPolicy: WorkflowIdConflictPolicy.FAIL,
+          memo: { runtime: "stripe-agent", source: "mcp" },
+          staticSummary: "Durable Stripe Agent MCP conversation turn",
+        }),
+      );
+    } catch (error) {
+      if (!(error instanceof WorkflowExecutionAlreadyStartedError)) {
+        classifyTemporalClientFailure(error);
+      }
+      handle = this.client.workflow.getHandle(durableWorkflowId);
+    }
+
+    try {
+      return stripeAgentRunResultSchema.parse(await handle.result());
+    } catch (error) {
+      classifyTemporalClientFailure(error);
+    }
+  }
 
   async submitTurn(
     input: StripePaymentLinksTurnInput,
