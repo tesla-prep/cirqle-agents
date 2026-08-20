@@ -125,6 +125,76 @@ test("unsupported customer channels are ignored", () => {
   });
 });
 
+// Captured verbatim off the wire from a real Respond.io delivery. The hand
+// written fixtures above all passed while production rejected every live
+// webhook, because they encoded what we assumed the contract was.
+const liveDelivery = {
+  event_type: "message.received",
+  event_id: "017dad26-cccd-4b8e-802e-f576fa1266fe",
+  contact: {
+    id: 515646266,
+    firstName: "Victoria",
+    lastName: "Mikhaylyuk",
+    phone: null,
+    email: "victoriawagner1611@gmail.com",
+    language: null,
+    profilePic: null,
+    countryCode: null,
+    status: "open",
+    assignee: { id: null, firstName: null, lastName: null, email: null },
+    created_at: 1787214370,
+  },
+  message: {
+    messageId: 1787214859437000,
+    channelMessageId: "incoming/e1cd1lkb2a2dq5v58h54457mjtve4svmda112bo1",
+    contactId: 515646266,
+    channelId: 544301,
+    traffic: "incoming",
+    timestamp: 1787214859437,
+    message: {
+      type: "email",
+      mId: "incoming/e1cd1lkb2a2dq5v58h54457mjtve4svmda112bo1",
+      messageId: "<CAL+Pb3fMOgd431ML_D2gGPNu0AFGvK@mail.gmail.com>",
+      subject: "",
+      message: "So what is price?",
+      references: [],
+      attachments: [],
+      cc: [],
+      bcc: [],
+    },
+  },
+  channel: {
+    id: 544301,
+    name: "SMTP - Gmail (2)",
+    source: "other_email",
+    meta: null,
+    created_at: 1787138370,
+  },
+  sender: {
+    source: "contact",
+    userId: null,
+    teamId: null,
+    workflowId: null,
+    broadcastHistoryId: null,
+  },
+};
+
+test("a real Respond.io delivery nulls assignee.id and sender.userId", () => {
+  const result = normalizeRespondIoWebhook(liveDelivery, {
+    ...options,
+    allowedChannelIds: new Set([544301]),
+    enabledChannels: new Set(["email"]),
+  });
+  assert.equal(result.status, "admitted");
+  assert.equal(result.event.kind, "customer_message");
+  assert.equal(result.event.channel, "email");
+  assert.equal(result.event.providerChannelId, 544301);
+  // A null assignee id means nobody owns the conversation yet, which is what
+  // sends the turn to Reception rather than to a destination agent.
+  assert.equal(result.event.providerOwner, "unassigned");
+  assert.equal(result.event.text, "So what is price?");
+});
+
 test("an allowlist keeps every channel outside it out of scope", () => {
   // Piloting on one test inbox must not put the production inbox in scope,
   // even though both are the same enabled channel type.

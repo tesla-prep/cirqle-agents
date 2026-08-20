@@ -88,6 +88,9 @@ export function createCustomerFacingHttpServer(options: {
                 error.code === "authentication"
                   ? "authentication"
                   : "contract",
+              ...(error.invalidFields.length > 0
+                ? { invalidFields: error.invalidFields.join(",") }
+                : {}),
             });
             json(
               response,

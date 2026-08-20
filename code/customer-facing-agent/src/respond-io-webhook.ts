@@ -22,7 +22,9 @@ const safePositiveInteger = z.number().int().positive().safe();
 const providerIdentifier = z.union([z.string(), z.number()]);
 const assigneeSchema = z
   .object({
-    id: safePositiveInteger,
+    // Respond.io sends the assignee object with a null id when nobody owns
+    // the conversation, rather than omitting it.
+    id: safePositiveInteger.nullable(),
   })
   .passthrough()
   .nullable()
@@ -84,7 +86,8 @@ const channelSchema = z
 const senderSchema = z
   .object({
     source: z.string().trim().min(1).max(100),
-    userId: safePositiveInteger.optional(),
+    // Null whenever the sender is a contact rather than an operator.
+    userId: safePositiveInteger.nullable().optional(),
   })
   .passthrough()
   .optional();
@@ -120,7 +123,15 @@ export type WebhookNormalizationResult =
     };
 
 export class RespondIoWebhookValidationError extends Error {
-  constructor(readonly code: "authentication" | "payload" | "too_large") {
+  constructor(
+    readonly code: "authentication" | "payload" | "too_large",
+    /**
+     * Field paths that failed validation, never their values: a rejected
+     * webhook is undiagnosable without knowing which part of the contract
+     * drifted, and the payload itself carries customer message content.
+     */
+    readonly invalidFields: readonly string[] = [],
+  ) {
     super(`Respond.io webhook validation failed: ${code}.`);
     this.name = "RespondIoWebhookValidationError";
   }
@@ -394,6 +405,11 @@ export async function readRespondIoWebhook(
     return normalizeRespondIoWebhook(value, options);
   } catch (error) {
     if (error instanceof RespondIoWebhookValidationError) throw error;
-    throw new RespondIoWebhookValidationError("payload");
+    throw new RespondIoWebhookValidationError(
+      "payload",
+      error instanceof z.ZodError
+        ? error.issues.map(issue => issue.path.join("."))
+        : [],
+    );
   }
 }
