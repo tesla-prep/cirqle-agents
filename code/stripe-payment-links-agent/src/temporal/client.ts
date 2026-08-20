@@ -48,7 +48,7 @@ export class StripePaymentLinksTemporalClient {
     );
 
     try {
-      await this.withRpcDeadline(async () =>
+      const updateHandle = await this.withRpcDeadline(async () =>
         await this.client.workflow.startUpdateWithStart(
           STRIPE_PAYMENT_LINKS_TURN_UPDATE,
           {
@@ -59,6 +59,7 @@ export class StripePaymentLinksTemporalClient {
           },
         ),
       );
+      await updateHandle.result();
     } catch (error) {
       classifyTemporalClientFailure(error);
     }

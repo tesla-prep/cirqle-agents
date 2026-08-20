@@ -6,7 +6,7 @@ import {
 
 import type { StripePaymentLinksWorkerConfiguration } from "./config.js";
 import {
-  paymentLinkAgentDecisionSchema,
+  paymentLinkAgentOutputSchema,
   type PaymentLinkAgentDecision,
   type PaymentLinkDraft,
 } from "./domain.js";
@@ -63,7 +63,7 @@ export class PaymentLinkRequestInterpreter {
   private readonly runner: Runner;
   private readonly agent: Agent<
     PaymentLinkRunState,
-    typeof paymentLinkAgentDecisionSchema
+    typeof paymentLinkAgentOutputSchema
   >;
   private readonly timeoutMs: number;
 
@@ -87,7 +87,7 @@ export class PaymentLinkRequestInterpreter {
       instructions: INTERPRETER_INSTRUCTIONS,
       model: configuration.modelName,
       modelSettings: { toolChoice: "none", parallelToolCalls: false },
-      outputType: paymentLinkAgentDecisionSchema,
+      outputType: paymentLinkAgentOutputSchema,
     });
   }
 
@@ -108,7 +108,7 @@ export class PaymentLinkRequestInterpreter {
       maxTurns: 1,
       signal: AbortSignal.timeout(this.timeoutMs),
     });
-    const decision = paymentLinkAgentDecisionSchema.parse(run.finalOutput);
+    const decision = paymentLinkAgentOutputSchema.parse(run.finalOutput);
     if (decision.kind === "conversation") {
       if (decision.message === null) {
         throw new Error("Conversation decision has no message.");
