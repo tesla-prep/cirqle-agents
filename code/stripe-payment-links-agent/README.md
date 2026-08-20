@@ -25,6 +25,9 @@ The worker owns the model and Stripe credentials, connects to
 read, write, or documentation tools are unavailable. Temporal serialises turns
 per chat and retains user and assistant turns for the configured idle TTL, so a
 follow-up such as "make it $125 instead" is interpreted in context.
+Different chats have no application-level concurrency cap; Temporal admits them
+independently and queues work when runtime capacity is occupied. A single chat
+still processes one turn at a time to preserve conversational order.
 
 Model-backed activities are not automatically retried because a Stripe write
 may have completed before an interrupted MCP call loses its result. Telegram
@@ -48,6 +51,9 @@ grant only the reads and writes the team intends to expose. The agent defaults
 an omitted Payment Link currency to USD. MCP tool output is treated as
 untrusted data, and the agent is instructed to confirm ambiguous destructive or
 money-moving actions.
+
+The model can use up to 50 sequential turns within a ten-minute run. Individual
+MCP requests keep their own two-minute timeout.
 
 The PostgreSQL credential must own (or be granted DDL and read/write access to)
 the `stripe_payment_link_operations` and `stripe_payment_link_deliveries`

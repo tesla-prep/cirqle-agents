@@ -42,11 +42,7 @@ export class StripePaymentLinksApplication {
     ) {
       return { status: "invalid_text" };
     }
-    if (
-      this.activeChats.has(input.chatId) ||
-      this.activeChats.size >=
-        this.configuration.limits.maxConcurrentRuns
-    ) {
+    if (this.activeChats.has(input.chatId)) {
       return { status: "busy" };
     }
 

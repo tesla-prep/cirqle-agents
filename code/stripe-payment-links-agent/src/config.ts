@@ -57,9 +57,6 @@ const ingressEnvironmentSchema = temporalEnvironmentSchema.extend({
   STRIPE_PAYMENT_LINKS_MAX_TEXT_CHARACTERS: positiveInteger
     .max(20_000)
     .default(2_000),
-  STRIPE_PAYMENT_LINKS_MAX_CONCURRENT_RUNS: positiveInteger
-    .max(100)
-    .default(2),
   STRIPE_PAYMENT_LINKS_WORKFLOW_IDLE_TIMEOUT_MS: positiveInteger.default(
     30 * 60 * 1_000,
   ),
@@ -71,8 +68,8 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
   STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN_ENV: environmentName.default(
     "STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN",
   ),
-  STRIPE_PAYMENT_LINKS_MODEL_TIMEOUT_MS: positiveInteger.default(120_000),
-  STRIPE_PAYMENT_LINKS_MAX_MODEL_TURNS: positiveInteger.max(20).default(8),
+  STRIPE_PAYMENT_LINKS_MODEL_TIMEOUT_MS: positiveInteger.default(600_000),
+  STRIPE_PAYMENT_LINKS_MAX_MODEL_TURNS: positiveInteger.max(50).default(50),
   STRIPE_PAYMENT_LINKS_STRIPE_KEY_ENV: environmentName.default(
     "STRIPE_PAYMENT_LINKS_STRIPE_KEY",
   ),
@@ -110,7 +107,6 @@ export interface StripePaymentLinksIngressConfiguration {
   allowedTelegramUserIds: ReadonlySet<number>;
   limits: {
     maxTextCharacters: number;
-    maxConcurrentRuns: number;
     workflowIdleTimeoutMs: number;
   };
 }
@@ -206,7 +202,6 @@ export function readStripePaymentLinksIngressConfiguration(
       ),
       limits: {
         maxTextCharacters: parsed.STRIPE_PAYMENT_LINKS_MAX_TEXT_CHARACTERS,
-        maxConcurrentRuns: parsed.STRIPE_PAYMENT_LINKS_MAX_CONCURRENT_RUNS,
         workflowIdleTimeoutMs:
           parsed.STRIPE_PAYMENT_LINKS_WORKFLOW_IDLE_TIMEOUT_MS,
       },

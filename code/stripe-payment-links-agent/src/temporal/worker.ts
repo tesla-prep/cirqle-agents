@@ -141,7 +141,6 @@ export async function startStripePaymentLinksWorker(
         operations,
         delivery,
       ),
-      maxConcurrentActivityTaskExecutions: 2,
       defaultHeartbeatThrottleInterval: "250ms",
     });
     const healthHeartbeat = startHealthHeartbeat(configuration.healthFilePath);
