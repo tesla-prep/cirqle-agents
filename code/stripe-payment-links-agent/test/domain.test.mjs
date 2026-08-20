@@ -116,21 +116,9 @@ test("rejects unsupported precision and non-positive amounts", () => {
   assert.deepEqual(parseAmountToMinorUnits("0", 2), { kind: "invalid" });
 });
 
-test("uses a bare dollar symbol when USD is the only currency", () => {
-  assert.equal(
-    paymentLinkAgentOutputSchema.parse({
-      kind: "payment_link",
-      message: null,
-      productEvidence: "Consultation",
-      amountEvidence: "100",
-      currencyEvidence: null,
-      currency: "USD",
-      ambiguousFields: ["currency"],
-    }).kind,
-    "payment_link",
-  );
-
+test("defaults the only configured currency", () => {
   for (const currentMessage of [
+    "Consultation 100",
     "create payment link Consultation 100$",
     "create payment link Consultation $100",
   ]) {
@@ -142,8 +130,8 @@ test("uses a bare dollar symbol when USD is the only currency", () => {
         productEvidence: "Consultation",
         amountEvidence: "100",
         currencyEvidence: null,
-        currency: "USD",
-        ambiguousFields: ["currency"],
+        currency: null,
+        ambiguousFields: [],
       },
     });
     assert.equal(result.kind, "complete");
@@ -156,10 +144,49 @@ test("uses a bare dollar symbol when USD is the only currency", () => {
   }
 });
 
+test("accepts a model-grounded natural currency expression", () => {
+  const result = resolvePaymentLinkTurn({
+    currentMessage: "Побег из Шоушенка 100 баксов",
+    messageId: 63,
+    currencies: { USD: 2, EUR: 2 },
+    interpretation: {
+      productEvidence: "Побег из Шоушенка",
+      amountEvidence: "100",
+      currencyEvidence: "баксов",
+      currency: "USD",
+      ambiguousFields: [],
+    },
+  });
+  assert.equal(result.kind, "complete");
+  assert.deepEqual(result.details, {
+    product: "Побег из Шоушенка",
+    amountDecimal: "100.00",
+    amountMinor: 10000,
+    currency: "USD",
+  });
+});
+
+test("does not default over an explicit unsupported currency", () => {
+  const result = resolvePaymentLinkTurn({
+    currentMessage: "Consultation 100 евро",
+    messageId: 64,
+    currencies: { USD: 2 },
+    interpretation: {
+      productEvidence: "Consultation",
+      amountEvidence: "100",
+      currencyEvidence: "евро",
+      currency: "EUR",
+      ambiguousFields: [],
+    },
+  });
+  assert.equal(result.kind, "clarification");
+  assert.match(result.message, /clarify the currency/i);
+});
+
 test("keeps a bare dollar symbol ambiguous with multiple currencies", () => {
   const result = resolvePaymentLinkTurn({
     currentMessage: "create payment link Consultation $100",
-    messageId: 63,
+    messageId: 65,
     currencies: { USD: 2, CAD: 2 },
     interpretation: {
       productEvidence: "Consultation",
