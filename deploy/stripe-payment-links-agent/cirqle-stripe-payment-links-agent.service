@@ -1,5 +1,5 @@
 [Unit]
-Description=CIRQLE Stripe Payment Links Telegram ingress
+Description=CIRQLE Stripe Agent Telegram and MCP ingress
 After=network-online.target cirqle-stripe-payment-links-worker.service
 Wants=network-online.target cirqle-stripe-payment-links-worker.service
 StartLimitIntervalSec=60

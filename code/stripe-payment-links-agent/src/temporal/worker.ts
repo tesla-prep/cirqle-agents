@@ -46,6 +46,11 @@ function createActivities(
   delivery: TelegramPaymentLinkDeliveryService,
 ): StripePaymentLinksActivities {
   return {
+    processStripeAgentMcpTurn: async request =>
+      await runtime.run({
+        currentMessage: request.currentMessage,
+        conversation: request.conversation,
+      }),
     processStripeAgentTurn: async request => {
       const progressEvents: {
         sequence: number;

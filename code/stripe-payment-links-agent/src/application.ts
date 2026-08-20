@@ -1,4 +1,8 @@
 import type { StripePaymentLinksIngressConfiguration } from "./config.js";
+import {
+  stripeQuestionSchema,
+  type StripeQuestion,
+} from "./mcp-contracts.js";
 import type { StripePaymentLinksTemporalClient } from "./temporal/client.js";
 import type { StripeAgentRunProgress } from "./temporal/contracts.js";
 
@@ -7,6 +11,10 @@ export type StripePaymentLinksApplicationResult =
   | { status: "unauthorized" }
   | { status: "invalid_text" }
   | { status: "busy" };
+
+export type StripeMcpConversationResult =
+  | { status: "answered"; message: string }
+  | { status: "invalid_text" };
 
 export interface TelegramPaymentLinkRequest {
   chatId: number;
@@ -22,6 +30,27 @@ export class StripePaymentLinksApplication {
     private readonly configuration: StripePaymentLinksIngressConfiguration,
     private readonly temporal: StripePaymentLinksTemporalClient,
   ) {}
+
+  async handleMcpConversation(
+    clientId: string,
+    question: StripeQuestion,
+  ): Promise<StripeMcpConversationResult> {
+    const parsed = stripeQuestionSchema.safeParse(question);
+    if (
+      !parsed.success ||
+      parsed.data.question.length >
+        this.configuration.limits.maxTextCharacters
+    ) {
+      return { status: "invalid_text" };
+    }
+    const result = await this.temporal.executeMcpConversation({
+      clientId,
+      requestId: parsed.data.requestId,
+      question: parsed.data.question,
+      conversation: parsed.data.conversation ?? [],
+    });
+    return { status: "answered", message: result.message };
+  }
 
   async handleTelegramText(
     input: TelegramPaymentLinkRequest,

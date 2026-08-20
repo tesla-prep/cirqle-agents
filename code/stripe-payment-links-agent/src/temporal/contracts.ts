@@ -16,6 +16,8 @@ export const STRIPE_PAYMENT_LINKS_TURN_UPDATE =
 export const STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL =
   "stripePaymentLinksDeliveryReady";
 export const STRIPE_AGENT_WORKFLOW_NAME = "stripeAgentTelegramWorkflow";
+export const STRIPE_AGENT_MCP_WORKFLOW_NAME =
+  "stripeAgentMcpConversationWorkflow";
 export const STRIPE_AGENT_TURN_UPDATE = "processStripeAgentTurn";
 export const STRIPE_AGENT_DELIVERY_READY_SIGNAL = "stripeAgentDeliveryReady";
 
@@ -43,7 +45,19 @@ export interface StripeAgentRunResult {
 
 export type StripeAgentRunProgress = TelegramThinkingProgress;
 
+export interface StripeAgentMcpConversationInput {
+  clientId: string;
+  requestId: string;
+  question: string;
+  conversation: StripeAgentConversationTurn[];
+}
+
 interface StripeAgentTurnActivityInput extends StripePaymentLinksTurnInput {
+  conversation: StripeAgentConversationTurn[];
+}
+
+interface StripeAgentMcpTurnActivityInput {
+  currentMessage: string;
   conversation: StripeAgentConversationTurn[];
 }
 
@@ -63,6 +77,9 @@ interface InterpretPaymentLinkRequestInput {
 export interface StripePaymentLinksActivities {
   processStripeAgentTurn(
     input: StripeAgentTurnActivityInput,
+  ): Promise<StripeAgentRunResult>;
+  processStripeAgentMcpTurn(
+    input: StripeAgentMcpTurnActivityInput,
   ): Promise<StripeAgentRunResult>;
   deliverStripeAgentResult(
     input: StripeAgentDeliveryInput,

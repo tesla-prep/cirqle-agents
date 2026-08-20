@@ -6,6 +6,7 @@ on:
       - main
     paths:
       - code/stripe-payment-links-agent/**
+      - code/mcp-access-registry/**
       - code/orchestration/**
       - code/telegram/**
       - deploy/stripe-payment-links-agent/**
@@ -44,6 +45,7 @@ jobs:
       TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE: ${{ vars.TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE }}
       STRIPE_PAYMENT_LINKS_CURRENCIES: ${{ vars.STRIPE_PAYMENT_LINKS_CURRENCIES }}
       STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR: ${{ vars.STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR }}
+      STRIPE_PAYMENT_LINKS_MCP_PORT: ${{ vars.STRIPE_PAYMENT_LINKS_MCP_PORT }}
 
     steps:
       - name: Checkout
@@ -69,6 +71,8 @@ jobs:
             code/orchestration/dist \
             code/telegram/package.json \
             code/telegram/dist \
+            code/mcp-access-registry/package.json \
+            code/mcp-access-registry/dist \
             code/stripe-payment-links-agent/package.json \
             code/stripe-payment-links-agent/dist \
             deploy/stripe-payment-links-agent/cirqle-stripe-payment-links-agent.service \
@@ -131,6 +135,7 @@ jobs:
           STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS }}
           STRIPE_PAYMENT_LINKS_STRIPE_KEY: ${{ secrets.STRIPE_PAYMENT_LINKS_STRIPE_KEY }}
           STRIPE_PAYMENT_LINKS_DATABASE_URL: ${{ secrets.STRIPE_PAYMENT_LINKS_DATABASE_URL }}
+          MCP_ACCESS_REGISTRY_DATABASE_URL: ${{ secrets.MCP_ACCESS_REGISTRY_DATABASE_URL }}
         run: |
           local_archive="$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           ingress_env="$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
@@ -142,6 +147,7 @@ jobs:
           task_queue="${TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE:-stripe-payment-links-v1}"
           currencies="${STRIPE_PAYMENT_LINKS_CURRENCIES:-EUR:2,USD:2,GBP:2,CHF:2}"
           decimal_separator="${STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR:-.}"
+          mcp_port="${STRIPE_PAYMENT_LINKS_MCP_PORT:-8798}"
           ssh_options=(
             -i "$RUNNER_TEMP/ssh/deploy_key"
             -o BatchMode=yes
@@ -160,6 +166,7 @@ jobs:
             STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS
             STRIPE_PAYMENT_LINKS_STRIPE_KEY
             STRIPE_PAYMENT_LINKS_DATABASE_URL
+            MCP_ACCESS_REGISTRY_DATABASE_URL
             TEMPORAL_ADDRESS
             TEMPORAL_NAMESPACE
             TEMPORAL_API_KEY
@@ -168,12 +175,16 @@ jobs:
             test -n "${!name}"
           done
           printf '%s' "$decimal_separator" | grep -Eq '^[.,]$'
+          printf '%s' "$mcp_port" | grep -Eq '^[0-9]{1,5}$'
 
           {
             printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN_ENV=STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN\n'
             printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN=%s\n' "$STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN"
             printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS=%s\n' "$STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS"
             printf 'STRIPE_PAYMENT_LINKS_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
+            printf 'STRIPE_PAYMENT_LINKS_MCP_HOST=127.0.0.1\n'
+            printf 'STRIPE_PAYMENT_LINKS_MCP_PORT=%s\n' "$mcp_port"
+            printf 'STRIPE_PAYMENT_LINKS_ACCESS_REGISTRY_DATABASE_URL=%s\n' "$MCP_ACCESS_REGISTRY_DATABASE_URL"
             printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"

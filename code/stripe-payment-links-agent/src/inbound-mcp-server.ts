@@ -1,0 +1,182 @@
+import { createHash } from "node:crypto";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+
+import { EmployeeMcpAccessRegistry } from "@cirqle/mcp-access-registry";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
+
+import type { StripePaymentLinksApplication } from "./application.js";
+import type { StripePaymentLinksIngressConfiguration } from "./config.js";
+import { stripeQuestionSchema } from "./mcp-contracts.js";
+
+const MCP_PATH = "/mcp";
+const MAX_REQUEST_BODY_BYTES = 512 * 1024;
+type EmployeeRegistry = Pick<EmployeeMcpAccessRegistry, "findEntityId">;
+
+export async function authenticateStripeEmployee(
+  authorizationHeader: string | undefined,
+  registry: EmployeeRegistry,
+): Promise<string | undefined> {
+  if (!authorizationHeader?.startsWith("Bearer ")) return undefined;
+  const token = authorizationHeader.slice("Bearer ".length).trim();
+  if (!token) return undefined;
+  const tokenDigest = createHash("sha256").update(token).digest("hex");
+  return await registry.findEntityId(tokenDigest) ?? undefined;
+}
+
+async function readJsonRequestBody(
+  request: IncomingMessage,
+): Promise<object | undefined> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    const buffer = chunk as Buffer;
+    size += buffer.byteLength;
+    if (size > MAX_REQUEST_BODY_BYTES) {
+      throw new Error("MCP request body exceeds the configured limit.");
+    }
+    chunks.push(buffer);
+  }
+  if (chunks.length === 0) return undefined;
+  const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  if (typeof body !== "object" || body === null || Array.isArray(body)) {
+    throw new Error("MCP request body must be a JSON object.");
+  }
+  return body;
+}
+
+function createStripeMcpServer(
+  application: StripePaymentLinksApplication,
+  entityId: string,
+): McpServer {
+  const server = new McpServer({
+    name: "cirqle-stripe-agent",
+    version: "1.0.0",
+  });
+  server.registerTool(
+    "ask_stripe",
+    {
+      description: [
+        "Ask CIRQLE Stripe Agent to read or change Stripe in plain language on",
+        "behalf of your user. One call is one turn and there is no server-side",
+        "session: include relevant prior user and assistant turns in",
+        "`conversation`, and use a new `requestId` for each turn. Repeating a",
+        "`requestId` replays its first successful answer instead of acting twice.",
+      ].join(" "),
+      inputSchema: stripeQuestionSchema,
+    },
+    async input => {
+      const result = await application.handleMcpConversation(
+        entityId,
+        stripeQuestionSchema.parse(input),
+      );
+      if (result.status === "invalid_text") {
+        return {
+          isError: true,
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ error: "invalid_text" }),
+            },
+          ],
+        };
+      }
+      const payload = { status: "answered", message: result.message };
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(payload) }],
+      };
+    },
+  );
+  return server;
+}
+
+async function handleMcpRequest(options: {
+  request: IncomingMessage;
+  response: ServerResponse;
+  application: StripePaymentLinksApplication;
+  employeeRegistry: EmployeeRegistry;
+}): Promise<void> {
+  if (options.request.method !== "POST") {
+    options.response
+      .writeHead(405, {
+        allow: "POST",
+        "content-type": "application/json",
+      })
+      .end(JSON.stringify({ error: "method_not_allowed" }));
+    return;
+  }
+  const entityId = await authenticateStripeEmployee(
+    options.request.headers.authorization,
+    options.employeeRegistry,
+  );
+  if (!entityId) {
+    options.response
+      .writeHead(401, {
+        "content-type": "application/json",
+        "www-authenticate": "Bearer",
+      })
+      .end(JSON.stringify({ error: "unauthorized" }));
+    return;
+  }
+
+  const server = createStripeMcpServer(options.application, entityId);
+  const transport = new StreamableHTTPServerTransport({
+    enableJsonResponse: true,
+  });
+  try {
+    await server.connect(transport as Transport);
+    await transport.handleRequest(
+      options.request,
+      options.response,
+      await readJsonRequestBody(options.request),
+    );
+  } finally {
+    await transport.close();
+    await server.close();
+  }
+}
+
+export function createStripeInboundMcpHttpServer(
+  configuration: StripePaymentLinksIngressConfiguration,
+  application: StripePaymentLinksApplication,
+  registry?: EmployeeRegistry,
+) {
+  const employeeRegistry =
+    registry ??
+    new EmployeeMcpAccessRegistry({
+      databaseUrl: configuration.accessRegistryDatabaseUrl,
+      grant: { service: "stripe", scope: "stripe.converse" },
+      onUnavailable: service => {
+        console.error("employee_mcp_registry_lookup_failed", { service });
+      },
+    });
+
+  return createServer((request, response) => {
+    void (async () => {
+      try {
+        if (request.url?.split("?")[0] !== MCP_PATH) {
+          response
+            .writeHead(404, { "content-type": "application/json" })
+            .end(JSON.stringify({ error: "not_found" }));
+          return;
+        }
+        await handleMcpRequest({
+          request,
+          response,
+          application,
+          employeeRegistry,
+        });
+      } catch (error) {
+        console.error("stripe_agent_mcp_request_failed", {
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        });
+        if (!response.headersSent) {
+          response
+            .writeHead(500, { "content-type": "application/json" })
+            .end(JSON.stringify({ error: "internal_error" }));
+        }
+      }
+    })();
+  });
+}
