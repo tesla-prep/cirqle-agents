@@ -14,7 +14,7 @@ const MCP_PATH = "/mcp";
 const MAX_REQUEST_BODY_BYTES = 512 * 1024;
 type EmployeeRegistry = Pick<EmployeeMcpAccessRegistry, "findEntityId">;
 
-export async function authenticateStripeEmployee(
+async function authenticateStripeEmployee(
   authorizationHeader: string | undefined,
   registry: EmployeeRegistry,
 ): Promise<string | undefined> {

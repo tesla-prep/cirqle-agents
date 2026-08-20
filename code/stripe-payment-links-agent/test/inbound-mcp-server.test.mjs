@@ -5,10 +5,18 @@ import test from "node:test";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
-import {
-  authenticateStripeEmployee,
-  createStripeInboundMcpHttpServer,
-} from "../dist/inbound-mcp-server.js";
+import { createStripeInboundMcpHttpServer } from "../dist/inbound-mcp-server.js";
+
+async function listen(server) {
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.notEqual(address, null);
+  assert.equal(typeof address, "object");
+  return new URL(`http://127.0.0.1:${address.port}/mcp`);
+}
 
 test("authenticates an Entities token only by its digest", async () => {
   const seenDigests = [];
@@ -19,13 +27,25 @@ test("authenticates an Entities token only by its digest", async () => {
     },
   };
 
-  assert.equal(
-    await authenticateStripeEmployee("Bearer employee-secret", registry),
-    "entity-andrey",
+  const server = createStripeInboundMcpHttpServer(
+    {},
+    { async handleMcpConversation() { return { status: "answered", message: "ok" }; } },
+    registry,
   );
-  assert.deepEqual(seenDigests, [
-    createHash("sha256").update("employee-secret").digest("hex"),
-  ]);
+  const client = new Client({ name: "auth-test-client", version: "1.0.0" });
+  try {
+    const url = await listen(server);
+    await client.connect(new StreamableHTTPClientTransport(url, {
+      requestInit: { headers: { authorization: "Bearer employee-secret" } },
+    }));
+    assert.ok(seenDigests.length > 0);
+    assert.deepEqual([...new Set(seenDigests)], [
+      createHash("sha256").update("employee-secret").digest("hex"),
+    ]);
+  } finally {
+    await client.close();
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test("rejects missing bearer credentials without querying Entities", async () => {
@@ -37,9 +57,24 @@ test("rejects missing bearer credentials without querying Entities", async () =>
     },
   };
 
-  assert.equal(await authenticateStripeEmployee(undefined, registry), undefined);
-  assert.equal(await authenticateStripeEmployee("Basic secret", registry), undefined);
-  assert.equal(queried, false);
+  const server = createStripeInboundMcpHttpServer(
+    {},
+    { async handleMcpConversation() { return { status: "answered", message: "ok" }; } },
+    registry,
+  );
+  try {
+    const url = await listen(server);
+    const missing = await fetch(url, { method: "POST" });
+    const wrongScheme = await fetch(url, {
+      method: "POST",
+      headers: { authorization: "Basic secret" },
+    });
+    assert.equal(missing.status, 401);
+    assert.equal(wrongScheme.status, 401);
+    assert.equal(queried, false);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test("publishes ask_stripe only after employee grant authentication", async () => {
@@ -60,16 +95,10 @@ test("publishes ask_stripe only after employee grant authentication", async () =
     application,
     registry,
   );
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  const address = server.address();
-  assert.notEqual(address, null);
-  assert.equal(typeof address, "object");
+  const url = await listen(server);
   const client = new Client({ name: "test-client", version: "1.0.0" });
   const transport = new StreamableHTTPClientTransport(
-    new URL(`http://127.0.0.1:${address.port}/mcp`),
+    url,
     { requestInit: { headers: { authorization: "Bearer entity-token" } } },
   );
 
