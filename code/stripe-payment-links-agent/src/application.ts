@@ -1,5 +1,6 @@
 import type { StripePaymentLinksIngressConfiguration } from "./config.js";
 import type { StripePaymentLinksTemporalClient } from "./temporal/client.js";
+import type { StripeAgentRunProgress } from "./temporal/contracts.js";
 
 export type StripePaymentLinksApplicationResult =
   | { status: "accepted" }
@@ -25,6 +26,7 @@ export class StripePaymentLinksApplication {
   async handleTelegramText(
     input: TelegramPaymentLinkRequest,
     beforeDelivery: () => Promise<void>,
+    progress?: (progress: StripeAgentRunProgress) => void,
   ): Promise<StripePaymentLinksApplicationResult> {
     const senderUserId = input.senderUserId;
     if (
@@ -58,6 +60,7 @@ export class StripePaymentLinksApplication {
           text,
         },
         beforeDelivery,
+        progress,
       );
       return { status: "accepted" };
     } finally {

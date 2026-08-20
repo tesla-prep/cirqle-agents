@@ -1,10 +1,10 @@
-# Stripe Payment Links Agent
+# Stripe Agent
 
-Internal conversational Telegram agent for creating one fixed-amount Stripe
-Payment Link from a product, amount, and currency. It answers brief capability
-and help questions without storing a chat transcript. For payment work, the
-model extracts evidence from the operator's text; application code validates
-money and performs the Stripe side effect.
+Internal conversational Telegram agent backed by Stripe's official MCP server.
+It can answer Stripe questions and choose the appropriate MCP discovery, read,
+or write tool for the user's request. The restricted Stripe key remains the
+authorization boundary. Payment Link creation is one supported action rather
+than the agent's only capability.
 
 ## Runtime boundary
 
@@ -12,59 +12,52 @@ money and performs the Stripe side effect.
 allowlisted Telegram user
           |
           v
-Telegram ingress -> Temporal workflow -> structured GBrain interpretation
-                                           |
-                                           v
-                                  deterministic validation
-                                           |
-                                           v
-                    PostgreSQL operation intent + official Stripe SDK
-                                           |
-                                           v
-                     durable Telegram delivery + same-chat summary
+Telegram ingress -> Temporal conversation workflow -> GBrain model
+                                                      + official Stripe MCP
+                                                              |
+                                                              v
+                                  durable Telegram delivery + chat history
 ```
 
 The ingress process receives the Telegram token but no Stripe or model secret.
-The worker receives the model token, Telegram token, PostgreSQL URL, and a
-restricted Stripe key but exposes no Stripe tool to the model. Temporal
-serialises turns per chat and retains only the structured product, amount, and
-currency draft needed for clarification; unrelated conversation does not
-discard that draft. PostgreSQL retains the canonical command, retry
-deadline, Stripe outcome, verified receipt, and Telegram-delivery reservation,
-so a new workflow or process restart cannot turn the same Telegram message into
-a second Stripe link. After an interrupted provider call, the worker first
-reconciles the operation against Stripe Payment Link metadata and only retries
-creation when no matching link exists and the stored safe-retry window remains
-open.
+The worker owns the model and Stripe credentials, connects to
+`https://mcp.stripe.com`, and fails startup when the required API discovery,
+read, write, or documentation tools are unavailable. Temporal serialises turns
+per chat and retains user and assistant turns for the configured idle TTL, so a
+follow-up such as "make it $125 instead" is interpreted in context.
+
+Model-backed activities are not automatically retried because a Stripe write
+may have completed before an interrupted MCP call loses its result. Telegram
+delivery remains durable and idempotent: the streaming draft stops before the
+workflow releases the final reply, and a 30-second fallback delivers it if the
+ingress process disappears. The previous payment-link workflow and direct SDK
+activities remain registered temporarily so already-running Temporal histories
+can drain safely; new conversations use the official MCP workflow.
 
 ## Configuration
 
 Copy `.env.example` into two operator-owned environment files:
 
 - ingress: Telegram, limits, and Temporal variables;
-- worker: model, Stripe, PostgreSQL, Telegram delivery, currency, health-file,
-  and Temporal variables.
+- worker: model, Stripe MCP, Telegram delivery, legacy compatibility,
+  health-file, and Temporal variables.
 
-Use a Stripe restricted key (`rk_test_...` first, then `rk_live_...`) with only
-the Product, Price, and Payment Link write/read permissions required by this
-service. `STRIPE_PAYMENT_LINKS_CURRENCIES` is an explicit allowlist of currency
-codes and minor-unit exponents, for example `EUR:2,USD:2,JPY:0`.
-`STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR` declares which separator is decimal
-for three-decimal currencies; the other separator remains ambiguous and causes
-a clarification instead of a guessed amount.
+Use a Stripe restricted key (`rk_test_...` first, then `rk_live_...`). Its
+permissions determine which official MCP operations the agent can execute;
+grant only the reads and writes the team intends to expose. The agent defaults
+an omitted Payment Link currency to USD. MCP tool output is treated as
+untrusted data, and the agent is instructed to confirm ambiguous destructive or
+money-moving actions.
 
 The PostgreSQL credential must own (or be granted DDL and read/write access to)
 the `stripe_payment_link_operations` and `stripe_payment_link_deliveries`
-tables. The worker creates the tables idempotently at startup and fails closed
-if the store is unavailable.
+tables. The delivery table provides durable final replies, while the operation
+table and legacy currency settings remain until the old payment-link workflow
+contract is retired.
 
-Worker startup performs read-only Product, Price, and Payment Link probes. This
-fails closed when the key, account, or read permissions do not satisfy the
-runtime contract; the test-mode smoke verifies the corresponding writes.
-
-The Stripe account, business verification, payout bank, payout schedule, tax,
-discounts, subscriptions, refunds, and payment-status tracking are outside this
-service. Configure and verify those separately in Stripe Dashboard.
+Worker startup preflights the official MCP tool contract and the legacy
+Product, Price, and Payment Link read contract. The agent can only perform
+operations allowed by both Stripe MCP and the restricted key.
 
 ## Local verification
 
@@ -74,9 +67,9 @@ npm test --workspace @cirqle/stripe-payment-links-agent
 npm run build:stripe-payment-links-agent
 ```
 
-No unit test calls PostgreSQL, Telegram, Temporal, GBrain, or Stripe. Run an
-operator smoke test against Stripe test mode before provisioning a live
-restricted key.
+No unit test calls PostgreSQL, Telegram, Temporal, GBrain, Stripe MCP, or the
+Stripe API. Run operator evaluations in Stripe test mode before provisioning a
+live restricted key, especially for write and destructive workflows.
 
 ## Production deployment
 
@@ -87,7 +80,7 @@ services back atomically on failure. The release is isolated under
 `/opt/cirqle-agents/stripe-payment-links`.
 
 Provision the workflow's `STRIPE_PAYMENT_LINKS_*` production variables and
-secrets, complete the test-mode smoke, then set
+secrets, complete the test-mode evaluations, then set
 `STRIPE_PAYMENT_LINKS_DEPLOY_ENABLED=true`. The flag is intentionally disabled
 until the Telegram bot, restricted Stripe key, and PostgreSQL database are
 ready.

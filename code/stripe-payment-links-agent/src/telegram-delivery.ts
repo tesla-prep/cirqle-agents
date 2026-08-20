@@ -16,6 +16,13 @@ export interface PaymentLinkDeliveryInput {
   result: PaymentLinkTurnResult;
 }
 
+export interface StripeAgentMessageDeliveryInput {
+  deliveryId: string;
+  chatId: number;
+  replyToMessageId: number;
+  body: string;
+}
+
 interface DeliveryRecordInput {
   deliveryId: string;
   chatId: number;
@@ -102,17 +109,20 @@ export class TelegramPaymentLinkDeliveryService {
   ) {}
 
   async deliver(
-    input: PaymentLinkDeliveryInput,
+    input: PaymentLinkDeliveryInput | StripeAgentMessageDeliveryInput,
   ): Promise<PaymentLinkDeliveryOutcome> {
     const record = {
       deliveryId: input.deliveryId,
       chatId: input.chatId,
       replyToMessageId: input.replyToMessageId,
-      body: renderTelegramRichHtml(
-        renderPaymentLinkTurnResult(
-          paymentLinkTurnResultSchema.parse(input.result),
-        ),
-      ),
+      body:
+        "body" in input
+          ? input.body
+          : renderTelegramRichHtml(
+              renderPaymentLinkTurnResult(
+                paymentLinkTurnResultSchema.parse(input.result),
+              ),
+            ),
     };
 
     for (let attempt = 1; attempt <= MAX_DELIVERY_ATTEMPTS; attempt += 1) {

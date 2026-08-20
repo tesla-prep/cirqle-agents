@@ -17,7 +17,7 @@ const ACCESS_DENIED = "This bot is restricted to authorised team members.";
 const BUSY = "This chat already has a request in progress. Please wait.";
 const INVALID_TEXT = "Send a non-empty text request of the allowed size.";
 const TECHNICAL_ERROR =
-  "The payment link could not be created because of a technical error. No link is being returned.";
+  "The request could not be processed because of a technical error. Please try again.";
 const UNSUPPORTED = "Only text messages are supported.";
 
 function renderApplicationResult(
@@ -54,6 +54,7 @@ export function createStripePaymentLinksTelegramBot(
           text: message.text,
         },
         async () => await thinkingDraft.stop(),
+        progress => thinkingDraft.update(progress),
       );
       await thinkingDraft.stop();
       const immediateReply = renderApplicationResult(result);

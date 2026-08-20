@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { StripePaymentLinksTemporalClient } from "../dist/temporal/client.js";
-import { STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL } from "../dist/temporal/contracts.js";
+import {
+  STRIPE_AGENT_DELIVERY_READY_SIGNAL,
+  STRIPE_AGENT_TURN_UPDATE,
+} from "../dist/temporal/contracts.js";
 
 const configuration = {
   temporal: {
@@ -33,7 +36,8 @@ test("stops the draft before releasing durable Telegram delivery", async () => {
       return await operation();
     },
     workflow: {
-      async startUpdateWithStart(_updateName, options) {
+      async startUpdateWithStart(updateName, options) {
+        assert.equal(updateName, STRIPE_AGENT_TURN_UPDATE);
         assert.equal(options.waitForStage, "ACCEPTED");
         return {
           async result() {
@@ -44,12 +48,12 @@ test("stops the draft before releasing durable Telegram delivery", async () => {
         };
       },
       getHandle(workflowId) {
-        assert.equal(workflowId, "stripe-payment-links:v2:telegram:1");
+        assert.equal(workflowId, "stripe-agent:v1:telegram:1");
         return {
           async signal(signalName, messageId) {
             assert.equal(
               signalName,
-              STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL,
+              STRIPE_AGENT_DELIVERY_READY_SIGNAL,
             );
             assert.equal(messageId, 2);
             events.push("delivery_released");

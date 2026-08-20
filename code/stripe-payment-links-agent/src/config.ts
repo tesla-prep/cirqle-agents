@@ -27,6 +27,16 @@ const postgresUrl = z.string().trim().min(1).refine(value => {
     return false;
   }
 });
+const stripeMcpUrl = z.url().refine(value => {
+  const url = new URL(value);
+  return (
+    url.protocol === "https:" &&
+    url.hostname === "mcp.stripe.com" &&
+    url.pathname === "/" &&
+    url.search === "" &&
+    url.hash === ""
+  );
+});
 
 const temporalEnvironmentSchema = z.object({
   TEMPORAL_ADDRESS: temporalAddress,
@@ -62,9 +72,14 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     "STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN",
   ),
   STRIPE_PAYMENT_LINKS_MODEL_TIMEOUT_MS: positiveInteger.default(120_000),
+  STRIPE_PAYMENT_LINKS_MAX_MODEL_TURNS: positiveInteger.max(20).default(8),
   STRIPE_PAYMENT_LINKS_STRIPE_KEY_ENV: environmentName.default(
     "STRIPE_PAYMENT_LINKS_STRIPE_KEY",
   ),
+  STRIPE_PAYMENT_LINKS_STRIPE_MCP_URL: stripeMcpUrl.default(
+    "https://mcp.stripe.com",
+  ),
+  STRIPE_PAYMENT_LINKS_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
   STRIPE_PAYMENT_LINKS_DATABASE_URL_ENV: environmentName.default(
     "STRIPE_PAYMENT_LINKS_DATABASE_URL",
   ),
@@ -106,9 +121,12 @@ export interface StripePaymentLinksWorkerConfiguration {
   modelName: string;
   modelAuthToken: string;
   modelTimeoutMs: number;
+  maxModelTurns: number;
   databaseUrl: string;
   telegramBotToken: string;
   stripeRestrictedKey: string;
+  stripeMcpUrl: string;
+  mcpTimeoutMs: number;
   stripeTimeoutMs: number;
   stripeNetworkRetries: number;
   currencies: CurrencyExponents;
@@ -226,12 +244,15 @@ export function readStripePaymentLinksWorkerConfiguration(
         parsed.STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN_ENV,
       ),
       modelTimeoutMs: parsed.STRIPE_PAYMENT_LINKS_MODEL_TIMEOUT_MS,
+      maxModelTurns: parsed.STRIPE_PAYMENT_LINKS_MAX_MODEL_TURNS,
       databaseUrl,
       telegramBotToken: readSecret(
         environment,
         parsed.STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN_ENV,
       ),
       stripeRestrictedKey,
+      stripeMcpUrl: parsed.STRIPE_PAYMENT_LINKS_STRIPE_MCP_URL,
+      mcpTimeoutMs: parsed.STRIPE_PAYMENT_LINKS_MCP_TIMEOUT_MS,
       stripeTimeoutMs: parsed.STRIPE_PAYMENT_LINKS_STRIPE_TIMEOUT_MS,
       stripeNetworkRetries:
         parsed.STRIPE_PAYMENT_LINKS_STRIPE_NETWORK_RETRIES,
