@@ -4,7 +4,7 @@ export const PAYMENT_LINK_FIELDS = ["product", "amount", "currency"] as const;
 const paymentLinkFieldSchema = z.enum(PAYMENT_LINK_FIELDS);
 const evidenceText = z.string().trim().min(1).max(500).nullable();
 
-export const paymentLinkInterpretationSchema = z
+const paymentLinkInterpretationSchema = z
   .object({
     productEvidence: evidenceText,
     amountEvidence: evidenceText,

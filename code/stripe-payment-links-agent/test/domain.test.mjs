@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  paymentLinkAgentDecisionSchema,
-  paymentLinkInterpretationSchema,
-} from "../dist/domain.js";
+import { paymentLinkAgentDecisionSchema } from "../dist/domain.js";
 import { parseAmountToMinorUnits } from "../dist/money.js";
 import { resolvePaymentLinkTurn } from "../dist/request-validation.js";
 import { renderPaymentLinkTurnResult } from "../dist/reply-renderer.js";
@@ -121,7 +118,9 @@ test("rejects unsupported precision and non-positive amounts", () => {
 
 test("interpretation schema rejects currency without exact evidence", () => {
   assert.throws(() =>
-    paymentLinkInterpretationSchema.parse({
+    paymentLinkAgentDecisionSchema.parse({
+      kind: "payment_link",
+      message: null,
       productEvidence: null,
       amountEvidence: null,
       currencyEvidence: null,
