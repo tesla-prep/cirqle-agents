@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  paymentLinkAgentDecisionSchema,
-  paymentLinkAgentOutputSchema,
-} from "../dist/domain.js";
+import { paymentLinkAgentOutputSchema } from "../dist/domain.js";
 import { parseAmountToMinorUnits } from "../dist/money.js";
 import { resolvePaymentLinkTurn } from "../dist/request-validation.js";
 import { renderPaymentLinkTurnResult } from "../dist/reply-renderer.js";
@@ -119,20 +116,6 @@ test("rejects unsupported precision and non-positive amounts", () => {
   assert.deepEqual(parseAmountToMinorUnits("0", 2), { kind: "invalid" });
 });
 
-test("interpretation schema rejects currency without exact evidence", () => {
-  assert.throws(() =>
-    paymentLinkAgentDecisionSchema.parse({
-      kind: "payment_link",
-      message: null,
-      productEvidence: null,
-      amountEvidence: null,
-      currencyEvidence: null,
-      currency: "EUR",
-      ambiguousFields: [],
-    }),
-  );
-});
-
 test("agent output accepts incomplete currency evidence for clarification", () => {
   assert.equal(
     paymentLinkAgentOutputSchema.parse({
@@ -163,9 +146,9 @@ test("agent output accepts incomplete currency evidence for clarification", () =
   assert.match(result.message, /clarify the currency/i);
 });
 
-test("agent decision schema separates conversation from payment work", () => {
+test("agent output schema accepts conversation and payment decisions", () => {
   assert.deepEqual(
-    paymentLinkAgentDecisionSchema.parse({
+    paymentLinkAgentOutputSchema.parse({
       kind: "conversation",
       message: "I can create a payment link from a product, amount, and currency.",
       productEvidence: null,
@@ -184,19 +167,8 @@ test("agent decision schema separates conversation from payment work", () => {
       ambiguousFields: [],
     },
   );
-  assert.throws(() =>
-    paymentLinkAgentDecisionSchema.parse({
-      kind: "conversation",
-      message: "Hello",
-      productEvidence: null,
-      amountEvidence: "100",
-      currencyEvidence: null,
-      currency: null,
-      ambiguousFields: [],
-    }),
-  );
   assert.equal(
-    paymentLinkAgentDecisionSchema.parse({
+    paymentLinkAgentOutputSchema.parse({
       kind: "payment_link",
       message: null,
       productEvidence: "Consultation",

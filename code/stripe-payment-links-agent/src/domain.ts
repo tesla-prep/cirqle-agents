@@ -4,49 +4,6 @@ export const PAYMENT_LINK_FIELDS = ["product", "amount", "currency"] as const;
 const paymentLinkFieldSchema = z.enum(PAYMENT_LINK_FIELDS);
 const evidenceText = z.string().trim().min(1).max(500).nullable();
 
-const paymentLinkInterpretationSchema = z
-  .object({
-    productEvidence: evidenceText,
-    amountEvidence: evidenceText,
-    currencyEvidence: evidenceText,
-    currency: z
-      .string()
-      .trim()
-      .regex(/^[A-Z]{3}$/)
-      .nullable(),
-    ambiguousFields: z
-      .array(paymentLinkFieldSchema)
-      .max(PAYMENT_LINK_FIELDS.length)
-      .refine(fields => new Set(fields).size === fields.length),
-  })
-  .strict()
-  .superRefine((interpretation, context) => {
-    if (
-      (interpretation.currency === null) !==
-      (interpretation.currencyEvidence === null)
-    ) {
-      context.addIssue({
-        code: "custom",
-        path: ["currency"],
-        message: "Currency and its evidence must be supplied together.",
-      });
-    }
-    const evidenceByField = {
-      product: interpretation.productEvidence,
-      amount: interpretation.amountEvidence,
-      currency: interpretation.currencyEvidence,
-    };
-    for (const field of interpretation.ambiguousFields) {
-      if (evidenceByField[field] !== null) {
-        context.addIssue({
-          code: "custom",
-          path: ["ambiguousFields"],
-          message: "An ambiguous field cannot also contain evidence.",
-        });
-      }
-    }
-  });
-
 export const paymentLinkAgentOutputSchema = z
   .object({
     kind: z.enum(["conversation", "payment_link"]),
@@ -66,64 +23,17 @@ export const paymentLinkAgentOutputSchema = z
   })
   .strict();
 
-export const paymentLinkAgentDecisionSchema =
-  paymentLinkAgentOutputSchema.superRefine((decision, context) => {
-    if (decision.kind === "conversation") {
-      if (decision.message === null) {
-        context.addIssue({
-          code: "custom",
-          path: ["message"],
-          message: "Conversation decisions must contain a message.",
-        });
-      }
-      if (
-        decision.productEvidence !== null ||
-        decision.amountEvidence !== null ||
-        decision.currencyEvidence !== null ||
-        decision.currency !== null ||
-        decision.ambiguousFields.length > 0
-      ) {
-        context.addIssue({
-          code: "custom",
-          path: ["kind"],
-          message: "Conversation decisions cannot contain payment evidence.",
-        });
-      }
-      return;
-    }
-
-    if (decision.message !== null) {
-      context.addIssue({
-        code: "custom",
-        path: ["message"],
-        message: "Payment-link decisions cannot contain a chat message.",
-      });
-    }
-    const interpretation = paymentLinkInterpretationSchema.safeParse({
-      productEvidence: decision.productEvidence,
-      amountEvidence: decision.amountEvidence,
-      currencyEvidence: decision.currencyEvidence,
-      currency: decision.currency,
-      ambiguousFields: decision.ambiguousFields,
-    });
-    if (!interpretation.success) {
-      for (const issue of interpretation.error.issues) {
-        context.addIssue({
-          code: "custom",
-          path: issue.path,
-          message: issue.message,
-        });
-      }
-    }
-  });
-
-export type PaymentLinkInterpretation = z.infer<
-  typeof paymentLinkInterpretationSchema
->;
+export type PaymentLinkField = z.infer<typeof paymentLinkFieldSchema>;
+export interface PaymentLinkInterpretation {
+  productEvidence: string | null;
+  amountEvidence: string | null;
+  currencyEvidence: string | null;
+  currency: string | null;
+  ambiguousFields: PaymentLinkField[];
+}
 export type PaymentLinkAgentDecision =
   | { kind: "conversation"; message: string }
   | ({ kind: "payment_link" } & PaymentLinkInterpretation);
-export type PaymentLinkField = z.infer<typeof paymentLinkFieldSchema>;
 export type CurrencyExponents = Readonly<Record<string, number>>;
 
 export interface PaymentLinkDraft {
