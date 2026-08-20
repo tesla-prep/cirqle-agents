@@ -1,0 +1,234 @@
+name: Deploy Stripe Payment Links Agent
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - code/stripe-payment-links-agent/**
+      - code/orchestration/**
+      - code/telegram/**
+      - deploy/stripe-payment-links-agent/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/deploy-stripe-payment-links-agent.yml
+  schedule:
+    # GBrain access tokens expire after 30 days.
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-stripe-payment-links-agent-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy production services (effects disabled by default)
+    if: github.ref == 'refs/heads/main' && vars.STRIPE_PAYMENT_LINKS_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: production
+    env:
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      SSH_PORT: ${{ vars.SSH_PORT }}
+      GBRAIN_OAUTH_TOKEN_URL: ${{ vars.GBRAIN_OAUTH_TOKEN_URL }}
+      GBRAIN_MODEL_BASE_URL: ${{ vars.GBRAIN_MODEL_BASE_URL }}
+      GBRAIN_MODEL_NAME: ${{ vars.GBRAIN_MODEL_NAME }}
+      GBRAIN_MODEL_CLIENT_ID: ${{ vars.GBRAIN_MODEL_CLIENT_ID }}
+      TEMPORAL_ADDRESS: ${{ vars.TEMPORAL_ADDRESS }}
+      TEMPORAL_NAMESPACE: ${{ vars.TEMPORAL_NAMESPACE }}
+      TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE: ${{ vars.TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE }}
+      STRIPE_PAYMENT_LINKS_CURRENCIES: ${{ vars.STRIPE_PAYMENT_LINKS_CURRENCIES }}
+      STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR: ${{ vars.STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Verify and build
+        run: |
+          npm ci --ignore-scripts
+          npm run check:stripe-payment-links-agent
+
+      - name: Package release
+        run: |
+          tar -czf "$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz" \
+            package.json \
+            package-lock.json \
+            code/orchestration/package.json \
+            code/orchestration/dist \
+            code/telegram/package.json \
+            code/telegram/dist \
+            code/stripe-payment-links-agent/package.json \
+            code/stripe-payment-links-agent/dist \
+            deploy/stripe-payment-links-agent/cirqle-stripe-payment-links-agent.service \
+            deploy/stripe-payment-links-agent/cirqle-stripe-payment-links-worker.service
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+        run: |
+          test -n "$SSH_HOST"
+          test -n "$SSH_USER"
+          test -n "$SSH_PORT"
+          test -n "$SSH_PRIVATE_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          printf '%s' "$SSH_PORT" | grep -Eq '^[0-9]{1,5}$'
+
+          install -d -m 700 "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/ssh/deploy_key" "$RUNNER_TEMP/ssh/known_hosts"
+
+          known_host="$SSH_HOST"
+          if [ "$SSH_PORT" != 22 ]; then
+            known_host="[$SSH_HOST]:$SSH_PORT"
+          fi
+          ssh-keygen -F "$known_host" -f "$RUNNER_TEMP/ssh/known_hosts" >/dev/null
+
+      - name: Mint GBrain model access token
+        env:
+          GBRAIN_MODEL_CLIENT_SECRET: ${{ secrets.GBRAIN_MODEL_CLIENT_SECRET }}
+        run: |
+          test -n "$GBRAIN_OAUTH_TOKEN_URL"
+          test -n "$GBRAIN_MODEL_BASE_URL"
+          test -n "$GBRAIN_MODEL_CLIENT_ID"
+          test -n "$GBRAIN_MODEL_CLIENT_SECRET"
+          printf '%s' "$GBRAIN_OAUTH_TOKEN_URL" | grep -Eq '^https://[^[:space:]]+$'
+          printf '%s' "$GBRAIN_MODEL_BASE_URL" | grep -Eq '^https://[^[:space:]]+$'
+          printf '%s' "$GBRAIN_MODEL_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
+
+          token_response="$(curl --fail-with-body --silent --show-error \
+            --request POST \
+            --data-urlencode 'grant_type=client_credentials' \
+            --data-urlencode "client_id=$GBRAIN_MODEL_CLIENT_ID" \
+            --data-urlencode "client_secret=$GBRAIN_MODEL_CLIENT_SECRET" \
+            --data-urlencode 'scope=model_invocation' \
+            "$GBRAIN_OAUTH_TOKEN_URL")"
+          model_token="$(printf '%s' "$token_response" | jq -er \
+            '.access_token | select(type == "string" and length > 0)')"
+          expires_in="$(printf '%s' "$token_response" | jq -er \
+            '.expires_in | select(type == "number")')"
+          test "$expires_in" -ge 1209600
+          echo "::add-mask::$model_token"
+          printf 'STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN=%s\n' "$model_token" >> "$GITHUB_ENV"
+
+      - name: Deploy release
+        env:
+          TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
+          STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN: ${{ secrets.STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN }}
+          STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS: ${{ secrets.STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS }}
+          STRIPE_PAYMENT_LINKS_STRIPE_KEY: ${{ secrets.STRIPE_PAYMENT_LINKS_STRIPE_KEY }}
+          STRIPE_PAYMENT_LINKS_DATABASE_URL: ${{ secrets.STRIPE_PAYMENT_LINKS_DATABASE_URL }}
+        run: |
+          local_archive="$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          ingress_env="$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
+          worker_env="$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
+          remote_archive="/tmp/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          remote_ingress_env="/tmp/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
+          remote_worker_env="/tmp/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
+          release_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
+          task_queue="${TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE:-stripe-payment-links-v1}"
+          currencies="${STRIPE_PAYMENT_LINKS_CURRENCIES:-EUR:2,USD:2,GBP:2,CHF:2}"
+          decimal_separator="${STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR:-.}"
+          ssh_options=(
+            -i "$RUNNER_TEMP/ssh/deploy_key"
+            -o BatchMode=yes
+            -o ConnectTimeout=10
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts"
+          )
+
+          umask 077
+          required_values=(
+            GBRAIN_MODEL_BASE_URL
+            GBRAIN_MODEL_NAME
+            STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN
+            STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN
+            STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS
+            STRIPE_PAYMENT_LINKS_STRIPE_KEY
+            STRIPE_PAYMENT_LINKS_DATABASE_URL
+            TEMPORAL_ADDRESS
+            TEMPORAL_NAMESPACE
+            TEMPORAL_API_KEY
+          )
+          for name in "${required_values[@]}"; do
+            test -n "${!name}"
+          done
+          printf '%s' "$decimal_separator" | grep -Eq '^[.,]$'
+
+          {
+            printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN_ENV=STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN\n'
+            printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN=%s\n' "$STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN"
+            printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS=%s\n' "$STRIPE_PAYMENT_LINKS_TELEGRAM_ALLOWED_USER_IDS"
+            printf 'STRIPE_PAYMENT_LINKS_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE=%s\n' "$task_queue"
+          } > "$ingress_env"
+          {
+            printf 'STRIPE_PAYMENT_LINKS_MODEL_BASE_URL=%s\n' "$GBRAIN_MODEL_BASE_URL"
+            printf 'STRIPE_PAYMENT_LINKS_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
+            printf 'STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN_ENV=STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN\n'
+            printf 'STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN=%s\n' "$STRIPE_PAYMENT_LINKS_MODEL_AUTH_TOKEN"
+            printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN_ENV=STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN\n'
+            printf 'STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN=%s\n' "$STRIPE_PAYMENT_LINKS_TELEGRAM_BOT_TOKEN"
+            printf 'STRIPE_PAYMENT_LINKS_STRIPE_KEY_ENV=STRIPE_PAYMENT_LINKS_STRIPE_KEY\n'
+            printf 'STRIPE_PAYMENT_LINKS_STRIPE_KEY=%s\n' "$STRIPE_PAYMENT_LINKS_STRIPE_KEY"
+            printf 'STRIPE_PAYMENT_LINKS_DATABASE_URL_ENV=STRIPE_PAYMENT_LINKS_DATABASE_URL\n'
+            printf 'STRIPE_PAYMENT_LINKS_DATABASE_URL=%s\n' "$STRIPE_PAYMENT_LINKS_DATABASE_URL"
+            printf 'STRIPE_PAYMENT_LINKS_CURRENCIES=%s\n' "$currencies"
+            printf 'STRIPE_PAYMENT_LINKS_DECIMAL_SEPARATOR=%s\n' "$decimal_separator"
+            printf 'STRIPE_PAYMENT_LINKS_WORKER_HEALTH_FILE=/run/cirqle-stripe-payment-links-worker/healthy\n'
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_STRIPE_PAYMENT_LINKS_TASK_QUEUE=%s\n' "$task_queue"
+          } > "$worker_env"
+          chmod 600 "$ingress_env" "$worker_env"
+
+          scp "${ssh_options[@]}" -P "$SSH_PORT" \
+            "$local_archive" "$SSH_USER@$SSH_HOST:$remote_archive"
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "umask 077; dd of='$remote_ingress_env' status=none; stat -c %a '$remote_ingress_env' | grep -qx 600" \
+            < "$ingress_env"
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "umask 077; dd of='$remote_worker_env' status=none; stat -c %a '$remote_worker_env' | grep -qx 600" \
+            < "$worker_env"
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$remote_archive' '$remote_ingress_env' '$remote_worker_env' '$release_id'" \
+            < deploy/stripe-payment-links-agent/deploy.sh
+
+      - name: Clean staging files
+        if: always()
+        run: |
+          remote_archive="/tmp/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          remote_ingress_env="/tmp/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
+          remote_worker_env="/tmp/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env"
+          ssh_options=(
+            -i "$RUNNER_TEMP/ssh/deploy_key"
+            -o BatchMode=yes
+            -o ConnectTimeout=10
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts"
+          )
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "rm -f '$remote_archive' '$remote_ingress_env' '$remote_worker_env'" || true
+          rm -f \
+            "$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env" \
+            "$RUNNER_TEMP/cirqle-stripe-payment-links-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-worker.env" \
+            "$RUNNER_TEMP/ssh/deploy_key"

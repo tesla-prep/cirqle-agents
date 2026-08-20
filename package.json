@@ -17,9 +17,11 @@
     "check:invoice-email-agent": "npm run build:orchestration && npm run check --workspace @cirqle/invoice-email-agent",
     "build:crm-agent": "npm run build:orchestration && npm run build:telegram && npm run build:mcp-access-registry && npm run build --workspace @cirqle/crm-agent",
     "check:crm-agent": "npm run build:orchestration && npm run build:telegram && npm run build:mcp-access-registry && npm run check --workspace @cirqle/crm-agent",
+    "build:stripe-payment-links-agent": "npm run build:orchestration && npm run build:telegram && npm run build --workspace @cirqle/stripe-payment-links-agent",
+    "check:stripe-payment-links-agent": "npm run build:orchestration && npm run build:telegram && npm run check --workspace @cirqle/stripe-payment-links-agent",
     "build:customer-facing-agent": "npm run build:orchestration && npm run build --workspace @cirqle/customer-facing-agent",
     "check:customer-facing-agent": "npm run build:orchestration && npm run check --workspace @cirqle/customer-facing-agent",
-    "check:all": "npm run check:orchestration && npm run check:telegram && npm run check:mcp-access-registry && npm run check:invoice-agent && npm run check:invoice-email-agent && npm run check:crm-agent && npm run check:customer-facing-agent && npm run check:knip",
+    "check:all": "npm run check:orchestration && npm run check:telegram && npm run check:mcp-access-registry && npm run check:invoice-agent && npm run check:invoice-email-agent && npm run check:crm-agent && npm run check:stripe-payment-links-agent && npm run check:customer-facing-agent && npm run check:knip",
     "check:telegram": "npm run check --workspace @cirqle/telegram",
     "build:telegram": "npm run build --workspace @cirqle/telegram"
   },
