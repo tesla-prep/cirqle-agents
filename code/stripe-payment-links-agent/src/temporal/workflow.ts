@@ -2,20 +2,26 @@ import {
   allHandlersFinished,
   ApplicationFailure,
   condition,
+  defineSignal,
   defineUpdate,
   log,
+  patched,
   proxyActivities,
   setHandler,
 } from "@temporalio/workflow";
 
 import type { PaymentLinkCommand, PaymentLinkDraft } from "../domain.js";
 import {
+  STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL,
   STRIPE_PAYMENT_LINKS_TURN_UPDATE,
   type PaymentLinkTurnResult,
   type StripePaymentLinksActivities,
   type StripePaymentLinksTurnInput,
   type StripePaymentLinksWorkflowInput,
 } from "./contracts.js";
+
+const DELIVERY_READY_FALLBACK_TIMEOUT = "30 seconds";
+const DELIVERY_HANDSHAKE_PATCH = "stripe-payment-links-delivery-handshake-v2";
 
 const { interpretPaymentLinkRequest } = proxyActivities<
   Pick<StripePaymentLinksActivities, "interpretPaymentLinkRequest">
@@ -52,6 +58,9 @@ const paymentLinkTurnUpdate = defineUpdate<
   PaymentLinkTurnResult,
   [StripePaymentLinksTurnInput]
 >(STRIPE_PAYMENT_LINKS_TURN_UPDATE);
+const paymentLinkDeliveryReadySignal = defineSignal<[number]>(
+  STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL,
+);
 
 function commandFor(
   chatId: number,
@@ -133,9 +142,73 @@ async function deliverTurnResult(
 export async function stripePaymentLinksTelegramWorkflow(
   input: StripePaymentLinksWorkflowInput,
 ): Promise<void> {
+  const deliveryHandshakeEnabled = patched(DELIVERY_HANDSHAKE_PATCH);
   let draft: PaymentLinkDraft | undefined;
   let acceptedTurns = 0;
   let turnBarrier: Promise<void> = Promise.resolve();
+  const deliveryReadyMessageIds = new Set<number>();
+  const pendingDeliveryMessageIds = new Set<number>();
+  const pendingDeliveries = new Set<Promise<void>>();
+
+  setHandler(paymentLinkDeliveryReadySignal, messageId => {
+    if (pendingDeliveryMessageIds.has(messageId)) {
+      deliveryReadyMessageIds.add(messageId);
+    }
+  });
+
+  const resolveTurn = async (
+    turn: StripePaymentLinksTurnInput,
+  ): Promise<PaymentLinkTurnResult> => {
+    let resolution;
+    try {
+      resolution = await interpretPaymentLinkRequest({
+        currentMessage: turn.text,
+        messageId: turn.messageId,
+        ...(draft ? { draft } : {}),
+      });
+    } catch {
+      return { status: "failed", reason: "unavailable" };
+    }
+    if (resolution.kind === "conversation") {
+      return { status: "conversation", message: resolution.message };
+    }
+    draft = resolution.draft;
+    if (resolution.kind === "clarification") {
+      return { status: "clarification", message: resolution.message };
+    }
+
+    const command = commandFor(input.chatId, draft, resolution.details);
+    draft = undefined;
+    const creation = await executeCommand(command);
+    return creation.result;
+  };
+
+  const scheduleDelivery = (
+    turn: StripePaymentLinksTurnInput,
+    result: PaymentLinkTurnResult,
+    releaseTurn: () => void,
+  ): void => {
+    pendingDeliveryMessageIds.add(turn.messageId);
+    const pendingDelivery = (async () => {
+      await condition(
+        () => deliveryReadyMessageIds.has(turn.messageId),
+        DELIVERY_READY_FALLBACK_TIMEOUT,
+      );
+      await deliverTurnResult(turn, result);
+    })()
+      .catch(() => {
+        log.error("stripe_payment_link_delivery_failed", {
+          deliveryId: deliveryIdFor(turn, result),
+        });
+      })
+      .finally(() => {
+        deliveryReadyMessageIds.delete(turn.messageId);
+        pendingDeliveryMessageIds.delete(turn.messageId);
+        pendingDeliveries.delete(pendingDelivery);
+        releaseTurn();
+      });
+    pendingDeliveries.add(pendingDelivery);
+  };
 
   setHandler(
     paymentLinkTurnUpdate,
@@ -147,40 +220,18 @@ export async function stripePaymentLinksTelegramWorkflow(
         releaseTurn = resolve;
       });
       await precedingTurn;
+      let deliveryScheduled = false;
       try {
-        let result: PaymentLinkTurnResult;
-        let resolution;
-        try {
-          resolution = await interpretPaymentLinkRequest({
-            currentMessage: turn.text,
-            messageId: turn.messageId,
-            ...(draft ? { draft } : {}),
-          });
-        } catch {
-          result = { status: "failed", reason: "unavailable" };
+        const result = await resolveTurn(turn);
+        if (deliveryHandshakeEnabled) {
+          scheduleDelivery(turn, result, releaseTurn);
+          deliveryScheduled = true;
+        } else {
           await deliverTurnResult(turn, result);
-          return result;
         }
-        if (resolution.kind === "conversation") {
-          result = { status: "conversation", message: resolution.message };
-          await deliverTurnResult(turn, result);
-          return result;
-        }
-        draft = resolution.draft;
-        if (resolution.kind === "clarification") {
-          result = { status: "clarification", message: resolution.message };
-          await deliverTurnResult(turn, result);
-          return result;
-        }
-
-        const command = commandFor(input.chatId, draft, resolution.details);
-        draft = undefined;
-        const creation = await executeCommand(command);
-        result = creation.result;
-        await deliverTurnResult(turn, result);
         return result;
       } finally {
-        releaseTurn();
+        if (!deliveryScheduled) releaseTurn();
       }
     },
     {
@@ -210,6 +261,9 @@ export async function stripePaymentLinksTelegramWorkflow(
     );
     if (turnAccepted) continue;
     await condition(allHandlersFinished);
+    if (deliveryHandshakeEnabled) {
+      await condition(() => pendingDeliveries.size === 0);
+    }
     if (acceptedTurns !== observedAcceptedTurns) continue;
     return;
   }

@@ -14,6 +14,8 @@ export const STRIPE_PAYMENT_LINKS_WORKFLOW_NAME =
   "stripePaymentLinksTelegramWorkflow";
 export const STRIPE_PAYMENT_LINKS_TURN_UPDATE =
   "processStripePaymentLinksTurn";
+export const STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL =
+  "stripePaymentLinksDeliveryReady";
 
 export interface StripePaymentLinksWorkflowInput {
   chatId: number;

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { StripePaymentLinksTemporalClient } from "../dist/temporal/client.js";
+import { STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL } from "../dist/temporal/contracts.js";
 
 const configuration = {
   temporal: {
@@ -20,12 +21,13 @@ const configuration = {
   },
 };
 
-test("waits for the durable turn to finish after Temporal accepts it", async () => {
+test("stops the draft before releasing durable Telegram delivery", async () => {
   let finishTurn;
   const turnFinished = new Promise(resolve => {
     finishTurn = resolve;
   });
   let resultRequested = false;
+  const events = [];
   const client = {
     async withDeadline(_deadline, operation) {
       return await operation();
@@ -37,6 +39,20 @@ test("waits for the durable turn to finish after Temporal accepts it", async () 
           async result() {
             resultRequested = true;
             await turnFinished;
+            events.push("result_ready");
+          },
+        };
+      },
+      getHandle(workflowId) {
+        assert.equal(workflowId, "stripe-payment-links:v2:telegram:1");
+        return {
+          async signal(signalName, messageId) {
+            assert.equal(
+              signalName,
+              STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL,
+            );
+            assert.equal(messageId, 2);
+            events.push("delivery_released");
           },
         };
       },
@@ -54,6 +70,8 @@ test("waits for the durable turn to finish after Temporal accepts it", async () 
       messageId: 2,
       senderUserId: 7,
       text: "September bootcamp 1500 EUR",
+    }, async () => {
+      events.push("draft_stopped");
     })
     .then(() => {
       submissionFinished = true;
@@ -62,8 +80,14 @@ test("waits for the durable turn to finish after Temporal accepts it", async () 
 
   assert.equal(resultRequested, true);
   assert.equal(submissionFinished, false);
+  assert.deepEqual(events, []);
 
   finishTurn();
   await submission;
   assert.equal(submissionFinished, true);
+  assert.deepEqual(events, [
+    "result_ready",
+    "draft_stopped",
+    "delivery_released",
+  ]);
 });

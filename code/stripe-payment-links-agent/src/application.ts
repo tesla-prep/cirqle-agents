@@ -24,6 +24,7 @@ export class StripePaymentLinksApplication {
 
   async handleTelegramText(
     input: TelegramPaymentLinkRequest,
+    beforeDelivery: () => Promise<void>,
   ): Promise<StripePaymentLinksApplicationResult> {
     const senderUserId = input.senderUserId;
     if (
@@ -49,12 +50,15 @@ export class StripePaymentLinksApplication {
 
     this.activeChats.add(input.chatId);
     try {
-      await this.temporal.submitTurn({
-        chatId: input.chatId,
-        messageId: input.messageId,
-        senderUserId,
-        text,
-      });
+      await this.temporal.submitTurn(
+        {
+          chatId: input.chatId,
+          messageId: input.messageId,
+          senderUserId,
+          text,
+        },
+        beforeDelivery,
+      );
       return { status: "accepted" };
     } finally {
       this.activeChats.delete(input.chatId);

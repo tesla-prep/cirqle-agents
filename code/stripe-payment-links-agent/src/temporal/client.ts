@@ -10,13 +10,14 @@ import { classifyTemporalClientFailure } from "@cirqle/orchestration";
 
 import type { StripePaymentLinksIngressConfiguration } from "../config.js";
 import {
+  STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL,
   STRIPE_PAYMENT_LINKS_TURN_UPDATE,
   STRIPE_PAYMENT_LINKS_WORKFLOW_NAME,
   type StripePaymentLinksTurnInput,
 } from "./contracts.js";
 
 function workflowId(chatId: number): string {
-  return `stripe-payment-links:telegram:${chatId}`;
+  return `stripe-payment-links:v2:telegram:${chatId}`;
 }
 
 export class StripePaymentLinksTemporalClient {
@@ -27,6 +28,7 @@ export class StripePaymentLinksTemporalClient {
 
   async submitTurn(
     input: StripePaymentLinksTurnInput,
+    beforeDelivery: () => Promise<void>,
   ): Promise<void> {
     const startWorkflowOperation = new WithStartWorkflowOperation(
       STRIPE_PAYMENT_LINKS_WORKFLOW_NAME,
@@ -62,6 +64,22 @@ export class StripePaymentLinksTemporalClient {
       await updateHandle.result();
     } catch (error) {
       classifyTemporalClientFailure(error);
+    }
+
+    await beforeDelivery();
+    try {
+      await this.withRpcDeadline(async () =>
+        await this.client.workflow
+          .getHandle(workflowId(input.chatId))
+          .signal(
+            STRIPE_PAYMENT_LINKS_DELIVERY_READY_SIGNAL,
+            input.messageId,
+          ),
+      );
+    } catch (error) {
+      console.warn("stripe_payment_links_delivery_ready_signal_failed", {
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      });
     }
   }
 
