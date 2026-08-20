@@ -71,14 +71,16 @@ export class GrammyTelegramPaymentLinkMessagePort
     replyToMessageId: number;
     body: string;
   }): Promise<number> {
-    const message = await this.api.sendMessage(input.chatId, input.body, {
-      parse_mode: "HTML",
-      link_preview_options: { is_disabled: true },
-      reply_parameters: {
-        message_id: input.replyToMessageId,
-        allow_sending_without_reply: true,
+    const message = await this.api.sendRichMessage(
+      input.chatId,
+      { html: input.body },
+      {
+        reply_parameters: {
+          message_id: input.replyToMessageId,
+          allow_sending_without_reply: true,
+        },
       },
-    });
+    );
     return message.message_id;
   }
 }
