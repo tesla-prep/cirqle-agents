@@ -60,11 +60,20 @@ function countEmoji(text: string): number {
 }
 
 function hasGreeting(text: string): boolean {
-  return /^(hello|hi|dear)\b/i.test(text.trim());
+  const candidate = text.trim();
+  return (
+    /^(hello|hi|dear)\b/i.test(candidate) ||
+    /^(здравствуйте|здравствуй|добрый день|доброе утро|добрый вечер|привет)(?:[!,.\s]|$)/iu.test(
+      candidate,
+    )
+  );
 }
 
 function hasSignoff(text: string): boolean {
-  return /(^|\n)(best|kind regards|regards|thanks|thank you)[,\s\n]/i.test(text);
+  return (
+    /(^|\n)(best|kind regards|regards|thanks|thank you)[,\s\n]/i.test(text) ||
+    /(^|\n)\s*(с уважением|спасибо)(?:[!,.\s]|$)/iu.test(text)
+  );
 }
 
 export function composeReceptionAcknowledgement(

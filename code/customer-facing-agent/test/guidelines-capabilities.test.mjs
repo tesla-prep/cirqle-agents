@@ -68,6 +68,22 @@ test("current Communication Guidelines approve the deterministic neutral acknowl
   }
 });
 
+test("email presentation accepts Russian greeting and signoff", () => {
+  const result = validateReplyPresentation({
+    candidate:
+      "Здравствуйте!\n\nТестовая стоимость обучения — 100 USD.\n\nС уважением,\nCIRQLE",
+    channel: "email",
+    customerUsedEmoji: false,
+    expectedResourceId: snapshot.resourceId,
+    evaluatedAt: "2026-08-18T10:01:00.000Z",
+    maxSnapshotAgeMs: 300_000,
+    snapshot,
+    mode: "agent",
+  });
+
+  assert.equal(result.approved, true);
+});
+
 test("presentation fails closed for stale rules and prohibited wording", () => {
   const stale = validateReplyPresentation({
     candidate: composeReceptionAcknowledgement("sms"),
