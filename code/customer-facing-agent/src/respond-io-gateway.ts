@@ -87,7 +87,7 @@ export class RespondIoGateway {
         return this.assignmentReceipt(input, "suppressed", null);
       }
     } catch {
-      return this.assignmentReceipt(input, "unknown", null);
+      throw new RespondIoGatewayError("unavailable");
     }
     try {
       const current = await this.client.contacts.get(identifier);
@@ -103,7 +103,7 @@ export class RespondIoGateway {
       }
       const verified = await this.client.contacts.get(identifier);
       if (verified.assignee?.id !== target) {
-        return this.assignmentReceipt(input, "unknown", null);
+        throw new RespondIoGatewayError("unavailable");
       }
       return this.assignmentReceipt(input, "confirmed", String(target));
     } catch {
@@ -113,9 +113,9 @@ export class RespondIoGateway {
           return this.assignmentReceipt(input, "confirmed", String(target));
         }
       } catch {
-        // The provider result remains unknown. Assignment is never replayed blindly.
+        // Temporal retries; every attempt reads the current owner before writing.
       }
-      return this.assignmentReceipt(input, "unknown", null);
+      throw new RespondIoGatewayError("unavailable");
     }
   }
 
