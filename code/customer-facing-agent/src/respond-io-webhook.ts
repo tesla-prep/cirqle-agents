@@ -94,6 +94,7 @@ const senderSchema = z
 const userSchema = z
   .object({ id: safePositiveInteger })
   .passthrough()
+  .nullable()
   .optional();
 const webhookSchema = z
   .object({

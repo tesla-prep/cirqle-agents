@@ -104,6 +104,7 @@ test("only an explicitly user-authored outgoing event creates operator provenanc
       event_id: "out-2",
       message: { ...incoming.message, traffic: "outgoing" },
       sender: { source: "api" },
+      user: null,
       source: "API",
     },
     options,
@@ -179,8 +180,8 @@ const liveDelivery = {
   },
 };
 
-test("a real Respond.io delivery nulls assignee.id and sender.userId", () => {
-  const result = normalizeRespondIoWebhook(liveDelivery, {
+test("a real Respond.io delivery accepts nullable provider actor fields", () => {
+  const result = normalizeRespondIoWebhook({ ...liveDelivery, user: null }, {
     ...options,
     allowedChannelIds: new Set([544301]),
     enabledChannels: new Set(["email"]),
