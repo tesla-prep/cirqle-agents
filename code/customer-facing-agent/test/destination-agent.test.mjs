@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { DestinationAgent } from "../dist/destination-agent.js";
-import { validateGroundedProposal } from "../dist/destination-responder.js";
+import {
+  DestinationResponder,
+  validateGroundedProposal,
+} from "../dist/destination-responder.js";
 import { initialDestinationConversationState } from "../dist/contracts.js";
 
 const source = {
@@ -34,6 +37,28 @@ function proposal(overrides = {}) {
     ...overrides,
   };
 }
+
+test("Destination responders receive the reply and handoff field contract", () => {
+  const instructions = [];
+  new DestinationResponder({
+    createAgent: input => {
+      instructions.push(input.instructions);
+      return input;
+    },
+  });
+
+  assert.equal(instructions.length, 2);
+  for (const value of instructions) {
+    assert.match(
+      value,
+      /For action "reply", reply must be\s+non-null and handoffReason must be null\./,
+    );
+    assert.match(
+      value,
+      /For action "handoff", reply must be\s+null and handoffReason must be non-null\./,
+    );
+  }
+});
 
 test("Sales replies require exact source evidence and cannot claim forbidden actions", () => {
   const base = {
