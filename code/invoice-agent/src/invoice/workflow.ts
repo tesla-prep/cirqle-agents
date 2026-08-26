@@ -16,6 +16,7 @@ import {
   INVOICE_TURN_UPDATE,
   type InvoiceConversationTurn,
   type InvoiceOutcome,
+  type InvoiceRevisionReference,
   type InvoiceTurnInput,
   type InvoiceTurnResult,
   type InvoiceWorkflowActivities,
@@ -70,7 +71,9 @@ const turnUpdate = defineUpdate<InvoiceTurnResult, [InvoiceTurnInput]>(
 const deliveryReadySignal = defineSignal<[number]>(
   INVOICE_DELIVERY_READY_SIGNAL,
 );
-const cancellationSignal = defineSignal(INVOICE_CANCELLATION_SIGNAL);
+const cancellationSignal = defineSignal<[InvoiceRevisionReference]>(
+  INVOICE_CANCELLATION_SIGNAL,
+);
 
 function boundedConversation(
   turns: InvoiceConversationTurn[],
@@ -92,9 +95,9 @@ function boundedConversation(
 
 export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void> {
   let turns: InvoiceConversationTurn[] = [];
-  let acceptedTurns = 0;
-  let cancellationRequested = false;
-  let terminalOutcome: Exclude<InvoiceOutcome, "active"> | undefined;
+  let completedTurns = 0;
+  let activeReference: InvoiceRevisionReference | undefined;
+  let cancellationReference: InvoiceRevisionReference | undefined;
   let turnBarrier: Promise<void> = Promise.resolve();
   const deliveryReadyMessageIds = new Set<number>();
   const pendingDeliveryMessageIds = new Set<number>();
@@ -105,15 +108,8 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
       deliveryReadyMessageIds.add(messageId);
     }
   });
-  setHandler(cancellationSignal, () => {
-    cancellationRequested = true;
-  });
-
-  const startup = projectionActivities.recordInvoiceRunState({
-    runId: input.runId,
-    state: "analyzing",
-    snapshotId: input.snapshotId,
-    inputRevisionId: input.inputRevisionId,
+  setHandler(cancellationSignal, (reference) => {
+    cancellationReference = reference;
   });
 
   const deliverTerminal = async (
@@ -121,8 +117,15 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
     result: InvoiceTurnResult,
   ): Promise<void> => {
     const outcome = result.outcome as Exclude<InvoiceOutcome, "active">;
+    const reference = result.invoiceReference;
+    if (!reference) {
+      throw ApplicationFailure.nonRetryable(
+        "A terminal invoice result has no source reference.",
+        "invoice_reference_missing",
+      );
+    }
     const finalized = await projectionActivities.finalizeInvoiceRun({
-      runId: input.runId,
+      runId: reference.runId,
       outcome,
     });
     const deliveryId: DeliveryId | undefined =
@@ -131,7 +134,7 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
     if (deliveryId) {
       try {
         const delivery = await projectionActivities.deliverInvoiceMessage({
-          runId: input.runId,
+          runId: reference.runId,
           deliveryId,
           workedMs: result.workedMs,
         });
@@ -151,10 +154,8 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
     }
     const state = deliveryRequiresOperator ? "operator_required" : outcome;
     await projectionActivities.recordInvoiceRunState({
-      runId: input.runId,
+      ...reference,
       state,
-      snapshotId: input.snapshotId,
-      inputRevisionId: input.inputRevisionId,
     });
   };
 
@@ -176,11 +177,12 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
         });
       } else {
         await deliverTerminal(turn, result);
+        activeReference = undefined;
       }
     })()
       .catch(() => {
         log.error("invoice_delivery_failed", {
-          runId: input.runId,
+          runId: result.invoiceReference?.runId ?? "none",
           messageId: turn.messageId,
         });
       })
@@ -197,61 +199,79 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
     result: InvoiceTurnResult,
   ): Promise<void> => {
     const outcome = result.outcome as Exclude<InvoiceOutcome, "active">;
+    const reference = result.invoiceReference;
+    if (!reference) {
+      throw ApplicationFailure.nonRetryable(
+        "A terminal invoice result has no source reference.",
+        "invoice_reference_missing",
+      );
+    }
     await projectionActivities.finalizeInvoiceRun({
-      runId: input.runId,
+      runId: reference.runId,
       outcome,
     });
     await projectionActivities.recordInvoiceRunState({
-      runId: input.runId,
+      ...reference,
       state: outcome,
-      snapshotId: input.snapshotId,
-      inputRevisionId: input.inputRevisionId,
     });
   };
 
   setHandler(
     turnUpdate,
     async (turn) => {
-      acceptedTurns += 1;
       const precedingTurn = turnBarrier;
       let releaseTurn = (): void => undefined;
       turnBarrier = new Promise<void>((resolve) => {
         releaseTurn = resolve;
       });
       await precedingTurn;
-      await startup;
       let releaseDeferred = false;
       try {
-        if (terminalOutcome || cancellationRequested) {
+        if (cancellationReference) {
           throw ApplicationFailure.nonRetryable(
             "Invoice conversation is already closing.",
             "invoice_conversation_closed",
           );
         }
+        const invoiceReference = turn.invoiceReference ?? activeReference;
+        if (invoiceReference) activeReference = invoiceReference;
         const result = await processInvoiceTurn({
-          runId: input.runId,
-          snapshotId: input.snapshotId,
-          inputRevisionId: input.inputRevisionId,
-          text: turn.text,
+          turn,
           conversation:
             turn.channel === "mcp"
               ? boundedConversation(turn.conversation)
               : turns,
+          ...(invoiceReference ? { invoiceReference } : {}),
         });
-        if (result.outcome !== "active") terminalOutcome = result.outcome;
+        if (result.outcome === "active") {
+          activeReference = result.invoiceReference ?? activeReference;
+        }
         if (turn.channel === "telegram") {
           turns = boundedConversation([
             ...turns,
-            { role: "user", text: turn.text },
+            {
+              role: "user",
+              text: turn.text,
+              sourceIdentity: {
+                channel: "telegram",
+                updateId: turn.updateId,
+                messageId: turn.messageId,
+                chatId: turn.chatId,
+                actorId: turn.senderUserId,
+                sentAt: turn.sentAt,
+              },
+            },
             { role: "assistant", text: result.message },
           ]);
           scheduleDelivery(turn, result, releaseTurn);
           releaseDeferred = true;
         } else if (result.outcome !== "active") {
           await finalizeMcpTerminal(result);
+          activeReference = undefined;
         }
         return result;
       } finally {
+        completedTurns += 1;
         if (!releaseDeferred) releaseTurn();
       }
     },
@@ -271,13 +291,18 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
           (turn.channel === "telegram" &&
             (input.channel !== "telegram" ||
               turn.chatId !== input.chatId ||
+              !Number.isSafeInteger(turn.updateId) ||
+              turn.updateId <= 0 ||
               !Number.isSafeInteger(turn.messageId) ||
               turn.messageId <= 0 ||
               !Number.isSafeInteger(turn.senderUserId) ||
-              turn.senderUserId <= 0)) ||
+              turn.senderUserId <= 0 ||
+              !Number.isSafeInteger(turn.sentAt) ||
+              turn.sentAt <= 0)) ||
           (turn.channel === "mcp" &&
             (input.channel !== "mcp" ||
               turn.actorId !== input.actorId ||
+              turn.requestId !== input.requestId ||
               turn.requestId.trim().length === 0 ||
               turn.requestId.length > 200 ||
               turn.conversation.length > 20))
@@ -291,30 +316,36 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
     },
   );
 
-  while (!terminalOutcome && !cancellationRequested) {
-    const observedAcceptedTurns = acceptedTurns;
+  let idleExpired = false;
+  while (!cancellationReference) {
+    if (input.channel === "mcp" && completedTurns > 0) break;
+    const observedCompletedTurns = completedTurns;
     const changed = await condition(
       () =>
-        acceptedTurns !== observedAcceptedTurns ||
-        terminalOutcome !== undefined ||
-        cancellationRequested,
+        completedTurns !== observedCompletedTurns ||
+        cancellationReference !== undefined,
       input.idleTimeoutMs,
     );
-    if (!changed) cancellationRequested = true;
+    if (!changed) {
+      idleExpired = true;
+      break;
+    }
   }
 
   await condition(allHandlersFinished);
   await condition(() => pendingDeliveries.size === 0);
-  if (cancellationRequested && !terminalOutcome) {
+  const closingReference = cancellationReference ??
+    (input.channel === "telegram" && idleExpired ? activeReference : undefined);
+  if (closingReference) {
     const finalized = await projectionActivities.finalizeInvoiceRun({
-      runId: input.runId,
+      runId: closingReference.runId,
       outcome: "cancelled",
     });
     let deliveryRequiresOperator = false;
     if (input.channel === "telegram" && finalized.deliveryId) {
       try {
         const delivery = await projectionActivities.deliverInvoiceMessage({
-          runId: input.runId,
+          runId: closingReference.runId,
           deliveryId: finalized.deliveryId,
           workedMs: 0,
         });
@@ -324,10 +355,8 @@ export async function invoiceWorkflow(input: InvoiceWorkflowInput): Promise<void
       }
     }
     await projectionActivities.recordInvoiceRunState({
-      runId: input.runId,
+      ...closingReference,
       state: deliveryRequiresOperator ? "operator_required" : "cancelled",
-      snapshotId: input.snapshotId,
-      inputRevisionId: input.inputRevisionId,
     });
   }
 }

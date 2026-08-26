@@ -13,7 +13,7 @@ import {
   finalizeResponseSchema,
   type DeliveryReservation,
 } from "./contracts.js";
-import { InvoiceHttpClient } from "./http-client.js";
+import { InvoiceIngressClient } from "./ingress-client.js";
 import type {
   DeliveryId,
   InputRevisionId,
@@ -26,8 +26,8 @@ import type {
   PaymentDraftActivityResult,
 } from "./workflow-contracts.js";
 
-export class InvoiceWorkerClient extends InvoiceHttpClient {
-  async preflight(): Promise<void> {
+export class InvoiceWorkerClient extends InvoiceIngressClient {
+  override async preflight(): Promise<void> {
     await this.request(
       "v1/invoice/preflight",
       { method: "GET" },

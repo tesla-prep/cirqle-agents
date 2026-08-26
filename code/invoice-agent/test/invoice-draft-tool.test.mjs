@@ -62,8 +62,13 @@ function harness({
 } = {}) {
   const events = [];
   const draftInputs = [];
+  const textSources = [];
   const service = new InvoiceDraftToolService({
     invoiceApi: {
+      async createTextSource(identity, text) {
+        textSources.push({ identity, text });
+        return { status: "created", ...reference };
+      },
       async loadAnalysisInput() {
         return {
           inputRevisionId: reference.inputRevisionId,
@@ -92,17 +97,31 @@ function harness({
       },
     },
   });
-  return { service, analysis, draftInputs, events };
+  return { service, analysis, draftInputs, events, textSources };
 }
 
-test("source analysis is read-only and separate from draft creation", async () => {
+test("source analysis records only technical analysis state", async () => {
   const { service, draftInputs, events } = harness();
 
   const result = await service.analyze(reference);
 
   assert.equal(result.status, "analysis_complete");
   assert.equal(draftInputs.length, 0);
-  assert.equal(events.length, 0);
+  assert.deepEqual(events, [["state", "analyzing"]]);
+});
+
+test("text source is opened lazily from the exact user message", async () => {
+  const { service, textSources } = harness();
+  const identity = {
+    channel: "mcp",
+    actorId: "entity-andrey",
+    requestId: "request-1",
+  };
+
+  const opened = await service.openTextSource(identity, "Invoice 14114");
+
+  assert.deepEqual(textSources, [{ identity, text: "Invoice 14114" }]);
+  assert.deepEqual(opened, reference);
 });
 
 test("an indirect answer can map a document value without storing the meta-answer", async () => {

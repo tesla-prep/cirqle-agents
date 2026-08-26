@@ -18,6 +18,7 @@ import {
   type PaymentDraftProvider,
 } from "./payment-draft-domain.js";
 import type { InvoiceWorkerClient } from "./invoice/worker-client.js";
+import type { InvoiceSourceIdentity } from "./invoice/source-identity.js";
 import type {
   DeliveryId,
   InputRevisionId,
@@ -37,6 +38,7 @@ const REQUIRED_DRAFT_FIELDS = [
 export const createInvoiceDraftToolInputSchema = z
   .object({
     provider: paymentDraftProviderSchema,
+    sourceText: z.string().trim().min(1).max(100_000).optional(),
     invoiceOverrides: invoiceDataSchema.partial().optional(),
     transferReasonCode: z.string().trim().min(1).max(100).optional(),
   })
@@ -63,6 +65,8 @@ export type CreateInvoiceDraftToolResult =
       deliveryId: DeliveryId;
     }
   | { status: "not_invoice"; reason: string }
+  | { status: "source_required"; reason: string }
+  | { status: "source_unavailable"; reason: string }
   | {
       status: "operator_required";
       provider: PaymentDraftProvider;
@@ -80,6 +84,7 @@ interface InvoiceDraftToolDependencies {
   invoiceApi: Pick<
     InvoiceWorkerClient,
     | "loadAnalysisInput"
+    | "createTextSource"
     | "recordRunState"
     | "saveDraftCreated"
     | "saveDraftOperatorRequired"
@@ -162,9 +167,27 @@ function providerQuestions(error: PaymentDraftToolError): {
 export class InvoiceDraftToolService {
   constructor(private readonly dependencies: InvoiceDraftToolDependencies) {}
 
+  async openTextSource(
+    identity: InvoiceSourceIdentity,
+    text: string,
+  ): Promise<InvoiceDraftReference | undefined> {
+    const source = await this.dependencies.invoiceApi.createTextSource(
+      identity,
+      text,
+    );
+    return source.status === "busy"
+      ? undefined
+      : {
+          runId: source.runId,
+          snapshotId: source.snapshotId,
+          inputRevisionId: source.inputRevisionId,
+        };
+  }
+
   async analyze(
     reference: InvoiceDraftReference,
   ): Promise<AnalyzeInvoiceResult> {
+    await this.recordState(reference, "analyzing");
     const analysisInput = await this.dependencies.invoiceApi.loadAnalysisInput(
       reference,
     );

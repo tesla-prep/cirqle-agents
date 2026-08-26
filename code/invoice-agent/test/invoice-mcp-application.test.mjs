@@ -71,9 +71,7 @@ test("stores an MCP attachment and submits caller-owned history to the canonical
   assert.deepEqual(temporalCalls[0].workflowInput, {
     channel: "mcp",
     actorId: "entity-andrey",
-    runId: "run-1",
-    snapshotId: "snapshot-1",
-    inputRevisionId: "revision-1",
+    requestId: "request-1",
     idleTimeoutMs: 60_000,
   });
   assert.deepEqual(temporalCalls[0].turn, {
@@ -82,7 +80,45 @@ test("stores an MCP attachment and submits caller-owned history to the canonical
     requestId: "request-1",
     text: "Analyze the attached invoice",
     conversation: [{ role: "assistant", text: "Send the invoice" }],
+    invoiceReference: {
+      runId: "run-1",
+      snapshotId: "snapshot-1",
+      inputRevisionId: "revision-1",
+    },
   });
+});
+
+test("an ordinary MCP message does not create an invoice source", async () => {
+  const temporalCalls = [];
+  const application = new InvoiceMcpApplication(
+    configuration,
+    {
+      async findOpenInvoiceRun() { return { status: "none" }; },
+      async createTextSource() {
+        throw new Error("ordinary text must not open an invoice source");
+      },
+    },
+    {
+      async submitMcpTurn(workflowInput, turn) {
+        temporalCalls.push({ workflowInput, turn });
+        return { message: "Hello!", workedMs: 1, outcome: "active" };
+      },
+    },
+  );
+
+  const result = await application.handleMcpConversation("entity-andrey", {
+    requestId: "request-greeting",
+    question: "Hello, what can you do?",
+  });
+
+  assert.equal(result.status, "answered");
+  assert.deepEqual(temporalCalls[0].workflowInput, {
+    channel: "mcp",
+    actorId: "entity-andrey",
+    requestId: "request-greeting",
+    idleTimeoutMs: 60_000,
+  });
+  assert.equal(temporalCalls[0].turn.invoiceReference, undefined);
 });
 
 test("routes a free-form follow-up to the open run without creating a new source", async () => {

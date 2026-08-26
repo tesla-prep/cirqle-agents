@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
@@ -7,6 +8,13 @@ import { InvoiceTemporalClient } from "../dist/invoice/workflow-client.js";
 
 test("uses one opaque Temporal update ID when an MCP request is replayed", async () => {
   const updates = [];
+  const requestId = "sensitive-caller-request-id";
+  const digest = createHash("sha256")
+    .update("entity-andrey")
+    .update("\u0000")
+    .update(requestId)
+    .digest("hex");
+  const workflowId = `invoice-agent:v2:mcp:${digest}`;
   const client = {
     async withDeadline(_deadline, operation) {
       return await operation();
@@ -17,7 +25,7 @@ test("uses one opaque Temporal update ID when an MCP request is replayed", async
         if (updates.length === 2) {
           throw new WorkflowExecutionAlreadyStartedError(
             "already completed",
-            "invoice:run-1",
+            workflowId,
             "invoiceWorkflow",
           );
         }
@@ -28,7 +36,7 @@ test("uses one opaque Temporal update ID when an MCP request is replayed", async
         };
       },
       getHandle(workflowId) {
-        assert.equal(workflowId, "invoice:run-1");
+        assert.equal(workflowId, `invoice-agent:v2:mcp:${digest}`);
         return {
           getUpdateHandle(updateId) {
             assert.equal(updateId, updates[0].options.updateId);
@@ -53,15 +61,13 @@ test("uses one opaque Temporal update ID when an MCP request is replayed", async
   const workflowInput = {
     channel: "mcp",
     actorId: "entity-andrey",
-    runId: "run-1",
-    snapshotId: "snapshot-1",
-    inputRevisionId: "revision-1",
+    requestId,
     idleTimeoutMs: 60_000,
   };
   const turn = {
     channel: "mcp",
     actorId: "entity-andrey",
-    requestId: "sensitive-caller-request-id",
+    requestId,
     text: "Use Wise",
     conversation: [],
   };
@@ -71,7 +77,7 @@ test("uses one opaque Temporal update ID when an MCP request is replayed", async
 
   assert.equal(updates.length, 2);
   assert.equal(updates[0].options.updateId, updates[1].options.updateId);
-  assert.match(updates[0].options.updateId, /^invoice:mcp:[a-f0-9]{64}$/);
+  assert.equal(updates[0].options.updateId, `${workflowId}:turn`);
   assert.equal(
     updates[0].options.updateId.includes("sensitive-caller-request-id"),
     false,

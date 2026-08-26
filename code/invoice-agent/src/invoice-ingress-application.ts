@@ -15,7 +15,10 @@ import {
   boundedInvoiceText,
   InvoiceInputError,
 } from "./invoice-input.js";
-import type { InvoiceWorkflowState } from "./invoice/workflow-contracts.js";
+import type {
+  InvoiceRevisionReference,
+  InvoiceWorkflowState,
+} from "./invoice/workflow-contracts.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 import type { InvoiceTelegramReply } from "./telegram-bot.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
@@ -126,99 +129,60 @@ export class InvoiceIngressApplication {
       authorizeTelegramSender(message, this.configuration.allowedTelegramUserIds);
       const actorId = telegramActorId(message);
       const command = parseCommand(message);
-      const openRun = await this.invoiceApi.findOpenInvoiceRun({
-        channel: "telegram",
-        updateId: message.updateId,
-        chatId: message.chatId,
-        actorId,
-      });
 
       if (command) {
+        const openRun = await this.invoiceApi.findOpenInvoiceRun({
+          channel: "telegram",
+          updateId: message.updateId,
+          chatId: message.chatId,
+          actorId,
+        });
         if (openRun.status === "none") return { kind: "no_active_run" };
         return await this.handleCommand(message, openRun, actorId, command);
       }
-      if (openRun.status === "open") {
-        if (openRun.state === "queued" || openRun.state === "analyzing") {
-          return await this.submitTurn(
-            message,
-            openRun,
-            actorId,
-            beforeDelivery,
-          );
-        }
-        return openRun.state === "creating_draft"
-          ? { kind: "draft_in_progress" }
-          : { kind: "busy" };
+      if (message.content.kind === "text") {
+        return await this.submitTurn(message, actorId, beforeDelivery);
       }
-      return await this.startRun(message, actorId, beforeDelivery);
+      const source = await this.createAttachmentSource(
+        message,
+        telegramSourceIdentity(message, actorId),
+      );
+      if (source.status === "busy") return { kind: "busy" };
+      return await this.submitTurn(message, actorId, beforeDelivery, source);
     } catch (error) {
       return mapIngressError(error);
     }
   }
 
-  private async startRun(
-    message: TelegramInboundMessage,
-    actorId: number,
-    beforeDelivery: () => Promise<void>,
-  ): Promise<InvoiceIngressResult> {
-    const identity = telegramSourceIdentity(message, actorId);
-    const source =
-      message.content.kind === "text"
-        ? await this.invoiceApi.createTextSource(
-            identity,
-            boundedInvoiceText(
-              message.content.text,
-              this.configuration.limits.maxTextCharacters,
-            ),
-          )
-        : await this.createAttachmentSource(message, identity);
-    if (source.status === "busy") return { kind: "busy" };
-    await this.temporal.submitTurn(
-      {
-        channel: "telegram",
-        runId: source.runId,
-        snapshotId: source.snapshotId,
-        inputRevisionId: source.inputRevisionId,
-        chatId: message.chatId,
-        idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
-      },
-      {
-        channel: "telegram",
-        chatId: message.chatId,
-        messageId: message.messageId,
-        senderUserId: actorId,
-        text: this.conversationText(message),
-      },
-      beforeDelivery,
-    );
-    return { kind: "accepted", silent: true };
-  }
-
   private async submitTurn(
     message: TelegramInboundMessage,
-    openRun: OpenInvoiceRun,
     actorId: number,
     beforeDelivery: () => Promise<void>,
+    invoiceReference?: InvoiceRevisionReference,
   ): Promise<InvoiceIngressResult> {
-    if (message.content.kind !== "text") return { kind: "busy" };
     await this.temporal.submitTurn(
       {
         channel: "telegram",
-        runId: openRun.runId,
-        snapshotId: openRun.snapshotId,
-        inputRevisionId: openRun.inputRevisionId,
         chatId: message.chatId,
         idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
       },
       {
         channel: "telegram",
+        updateId: message.updateId,
         chatId: message.chatId,
         messageId: message.messageId,
         senderUserId: actorId,
-        text: boundedInvoiceText(
-          message.content.text,
-          this.configuration.limits.maxTextCharacters,
-        ),
+        sentAt: message.sentAt,
+        text: this.conversationText(message),
+        ...(invoiceReference
+          ? {
+              invoiceReference: {
+                runId: invoiceReference.runId,
+                snapshotId: invoiceReference.snapshotId,
+                inputRevisionId: invoiceReference.inputRevisionId,
+              },
+            }
+          : {}),
       },
       beforeDelivery,
     );
@@ -288,7 +252,11 @@ export class InvoiceIngressApplication {
       identity: telegramActorIdentity(message, actorId),
       kind: command,
     });
-    await this.temporal.cancel(openRun.runId);
+    await this.temporal.cancel(message.chatId, {
+      runId: openRun.runId,
+      snapshotId: openRun.snapshotId,
+      inputRevisionId: openRun.inputRevisionId,
+    });
     return { kind: "command_accepted", command };
   }
 }

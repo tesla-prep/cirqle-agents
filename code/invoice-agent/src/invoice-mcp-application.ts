@@ -18,6 +18,10 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 
 class InvalidMcpInputError extends Error {}
 
+type ResolvedMcpSource =
+  | { status: "ready"; invoiceReference?: InvoiceRevisionReference }
+  | { status: "busy" };
+
 export type InvoiceMcpConversationResult =
   | {
       status: "answered";
@@ -74,15 +78,13 @@ export class InvoiceMcpApplication {
         actorId,
       });
       const source = await this.resolveSource(actorId, question, text, openRun);
-      if (source === undefined) return { status: "busy" };
+      if (source.status === "busy") return { status: "busy" };
 
       const result = await this.temporal.submitMcpTurn(
         {
           channel: "mcp",
           actorId,
-          runId: source.runId,
-          snapshotId: source.snapshotId,
-          inputRevisionId: source.inputRevisionId,
+          requestId: question.requestId,
           idleTimeoutMs: this.configuration.limits.workflowIdleTimeoutMs,
         },
         {
@@ -91,6 +93,9 @@ export class InvoiceMcpApplication {
           requestId: question.requestId,
           text,
           conversation: question.conversation ?? [],
+          ...(source.invoiceReference
+            ? { invoiceReference: source.invoiceReference }
+            : {}),
         },
       );
       return {
@@ -108,16 +113,28 @@ export class InvoiceMcpApplication {
     question: InvoiceQuestion,
     text: string,
     openRun: Awaited<ReturnType<InvoiceIngressClient["findOpenInvoiceRun"]>>,
-  ): Promise<InvoiceRevisionReference | undefined> {
+  ): Promise<ResolvedMcpSource> {
     if (
       openRun.status === "open" &&
       openRun.state !== "queued" &&
       openRun.state !== "analyzing"
     ) {
-      return undefined;
+      return { status: "busy" };
     }
-    if (openRun.status === "open" && question.attachment === undefined) {
-      return openRun;
+    if (openRun.status === "open") {
+      return question.attachment
+        ? { status: "busy" }
+        : {
+            status: "ready",
+            invoiceReference: {
+              runId: openRun.runId,
+              snapshotId: openRun.snapshotId,
+              inputRevisionId: openRun.inputRevisionId,
+            },
+          };
+    }
+    if (!question.attachment) {
+      return { status: "ready" };
     }
 
     const identity: McpInvoiceActorIdentity = {
@@ -125,14 +142,21 @@ export class InvoiceMcpApplication {
       actorId,
       requestId: question.requestId,
     };
-    const created = question.attachment
-      ? await this.createAttachmentSource(
-          identity,
-          question.attachment,
-          text,
-        )
-      : await this.invoiceApi.createTextSource(identity, text);
-    return created.status === "busy" ? undefined : created;
+    const created = await this.createAttachmentSource(
+      identity,
+      question.attachment,
+      text,
+    );
+    return created.status === "busy"
+      ? { status: "busy" }
+      : {
+          status: "ready",
+          invoiceReference: {
+            runId: created.runId,
+            snapshotId: created.snapshotId,
+            inputRevisionId: created.inputRevisionId,
+          },
+        };
   }
 
   private async createAttachmentSource(

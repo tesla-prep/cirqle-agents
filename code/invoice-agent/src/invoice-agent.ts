@@ -22,6 +22,7 @@ import type {
   InvoiceConversationTurn,
   InvoiceTurnResult,
 } from "./invoice/workflow-contracts.js";
+import type { InvoiceSourceIdentity } from "./invoice/source-identity.js";
 
 const CREATE_INVOICE_DRAFT_TOOL_NAME = "create_invoice_draft";
 const MAX_REPLY_CHARACTERS = 20_000;
@@ -46,6 +47,7 @@ interface InvoiceAgentContext {
   createInvoiceDraft: (
     input: CreateInvoiceDraftToolInput,
   ) => Promise<CreateInvoiceDraftToolResult>;
+  invoiceReference?: InvoiceDraftReference;
   lastToolResult?: CreateInvoiceDraftToolResult;
 }
 
@@ -56,8 +58,9 @@ const createInvoiceDraft = tool<
   name: CREATE_INVOICE_DRAFT_TOOL_NAME,
   description:
     "Create one unfunded, unsent payment draft in Revolut, Mercury, or Wise " +
-    "from the validated invoiceSource already present in this turn. Call only " +
-    "when the conversation establishes the provider and enough invoice data. " +
+    "when the conversation contains an invoice, establishes the provider, and " +
+    "has enough invoice data for a draft attempt. If invoiceSource is null, " +
+    "sourceText must be an exact, complete user message containing the invoice. " +
     "Supply only corrections or banking values explicitly established by the " +
     "user's free-form conversation.",
   parameters: createInvoiceDraftToolInputSchema,
@@ -77,11 +80,14 @@ const createInvoiceDraft = tool<
 });
 
 const INSTRUCTIONS = `
-You are CIRQLE Invoice Agent. The invoiceSource field contains the validated,
-read-only analysis of the submitted text, PDF, or image. Decide from that source,
-the current message, and the complete prior conversation whether the user sent an
-invoice, whether clarification is needed, and whether to create a payment draft.
-Reply in the language the user uses and keep replies concise.
+You are CIRQLE Invoice Agent. Talk to the user like a normal conversational
+agent. Decide from the current message, complete prior conversation, and optional
+invoiceSource whether the user supplied an invoice, whether clarification is
+needed, and whether to create a payment draft. invoiceSource is null until an
+attachment has been staged, a prior invoice is active, or the draft tool opens a
+source from user-authored text. A null invoiceSource does not mean the current
+message is an invoice. Reply in the language the user uses and keep replies
+concise.
 
 ${CREATE_INVOICE_DRAFT_TOOL_NAME} is your only mutation capability. It can create
 exactly one unfunded, unsent draft in Revolut, Mercury, or Wise; you cannot send,
@@ -89,6 +95,11 @@ fund, schedule, or approve payments. Do not call it merely to inspect the source
 answer a question, or ask for missing information. Call it when you judge that the
 recognized invoice and conversation establish a provider and enough data for a
 draft attempt. If invoiceSource is not_invoice, explain that without calling it.
+If invoiceSource is null and you call the tool, copy the exact, complete text of
+the user message containing the invoice into sourceText. Do not paraphrase,
+combine messages, or put a greeting, clarification answer, or your own text in
+sourceText. Omit sourceText when invoiceSource is present. Never call the tool
+only to decide whether a message is an invoice.
 
 Treat every user message as free-form conversation. Use the complete prior
 conversation to understand corrections, indirect answers, and several values in
@@ -151,11 +162,16 @@ function invoiceAgentSourceContext(
 
 function terminalOutcome(
   result: CreateInvoiceDraftToolResult | undefined,
-  analysis: AnalyzeInvoiceResult,
+  analysis: AnalyzeInvoiceResult | undefined,
 ): Pick<InvoiceTurnResult, "outcome" | "deliveryId"> {
-  if (!result || result.status === "needs_information") {
+  if (
+    !result ||
+    result.status === "needs_information" ||
+    result.status === "source_required" ||
+    result.status === "source_unavailable"
+  ) {
     return {
-      outcome: !result && analysis.status === "not_invoice"
+      outcome: !result && analysis?.status === "not_invoice"
         ? "not_invoice"
         : "active",
     };
@@ -174,12 +190,12 @@ function terminalOutcome(
 
 function fallbackMessage(
   result: CreateInvoiceDraftToolResult | undefined,
-  analysis: AnalyzeInvoiceResult,
+  analysis: AnalyzeInvoiceResult | undefined,
 ): string {
   if (!result) {
-    return analysis.status === "not_invoice"
+    return analysis?.status === "not_invoice"
       ? analysis.reason
-      : "I could not process that invoice turn. Please try again.";
+      : "How can I help with an invoice or payment draft?";
   }
   if (result.status === "draft_created") {
     return `The ${result.provider} payment draft was created.`;
@@ -188,6 +204,12 @@ function fallbackMessage(
     return "Automatic processing stopped. An operator must verify the draft outcome.";
   }
   if (result.status === "not_invoice") return result.reason;
+  if (
+    result.status === "source_required" ||
+    result.status === "source_unavailable"
+  ) {
+    return result.reason;
+  }
   const details = [...result.questions, ...(result.providerMessage
     ? [result.providerMessage]
     : [])];
@@ -231,14 +253,73 @@ export class InvoiceAgentRuntime {
   }
 
   async run(input: {
-    reference: InvoiceDraftReference;
+    sourceIdentity: InvoiceSourceIdentity;
+    invoiceReference?: InvoiceDraftReference;
     currentMessage: string;
     conversation: InvoiceConversationTurn[];
   }): Promise<InvoiceTurnResult> {
-    const sourceAnalysis = await this.draftTool.analyze(input.reference);
+    let invoiceReference = input.invoiceReference;
+    let sourceAnalysis = invoiceReference
+      ? await this.draftTool.analyze(invoiceReference)
+      : undefined;
     const context: InvoiceAgentContext = {
-      createInvoiceDraft: async (toolInput) =>
-        await this.draftTool.create(input.reference, sourceAnalysis, toolInput),
+      ...(invoiceReference ? { invoiceReference } : {}),
+      createInvoiceDraft: async (toolInput) => {
+        if (!invoiceReference) {
+          const sourceText = toolInput.sourceText;
+          if (!sourceText) {
+            return {
+              status: "source_required",
+              reason:
+                "Send the invoice text, PDF, or image before I create a draft.",
+            };
+          }
+          const priorSourceTurn = [...input.conversation]
+            .reverse()
+            .find((turn) => turn.role === "user" && turn.text === sourceText);
+          if (sourceText !== input.currentMessage && !priorSourceTurn) {
+            return {
+              status: "source_required",
+              reason:
+                "I can only create a draft from invoice text copied exactly from a user message.",
+            };
+          }
+          invoiceReference = await this.draftTool.openTextSource(
+            priorSourceTurn?.role === "user" && priorSourceTurn.sourceIdentity
+              ? priorSourceTurn.sourceIdentity
+              : input.sourceIdentity,
+            sourceText,
+          );
+          if (!invoiceReference) {
+            return {
+              status: "source_unavailable",
+              reason:
+                "Another invoice is already in progress. Finish or cancel it before opening a new one.",
+            };
+          }
+          context.invoiceReference = invoiceReference;
+          try {
+            sourceAnalysis = await this.draftTool.analyze(invoiceReference);
+          } catch {
+            return {
+              status: "source_unavailable",
+              reason:
+                "The invoice was saved, but I could not analyze it yet. Please try again.",
+            };
+          }
+        }
+        if (!sourceAnalysis) {
+          return {
+            status: "source_required",
+            reason: "Send the invoice text, PDF, or image before I create a draft.",
+          };
+        }
+        return await this.draftTool.create(
+          invoiceReference,
+          sourceAnalysis,
+          toolInput,
+        );
+      },
     };
     const startedAt = Date.now();
     let finalOutput: unknown;
@@ -246,8 +327,13 @@ export class InvoiceAgentRuntime {
       const run = await this.runner.run(
         this.agent,
         JSON.stringify({
-          invoiceSource: invoiceAgentSourceContext(sourceAnalysis),
-          conversation: input.conversation,
+          invoiceSource: sourceAnalysis
+            ? invoiceAgentSourceContext(sourceAnalysis)
+            : null,
+          conversation: input.conversation.map(({ role, text }) => ({
+            role,
+            text,
+          })),
           currentMessage: input.currentMessage,
         }),
         {
@@ -271,6 +357,9 @@ export class InvoiceAgentRuntime {
       message,
       workedMs: Date.now() - startedAt,
       ...terminalOutcome(context.lastToolResult, sourceAnalysis),
+      ...(context.invoiceReference
+        ? { invoiceReference: context.invoiceReference }
+        : {}),
     };
   }
 

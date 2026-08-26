@@ -82,13 +82,26 @@ export function createInvoiceActivities(
   return {
     async processInvoiceTurn(input) {
       try {
+        const sourceIdentity = input.turn.channel === "telegram"
+          ? {
+              channel: "telegram" as const,
+              updateId: input.turn.updateId,
+              messageId: input.turn.messageId,
+              chatId: input.turn.chatId,
+              actorId: input.turn.senderUserId,
+              sentAt: input.turn.sentAt,
+            }
+          : {
+              channel: "mcp" as const,
+              actorId: input.turn.actorId,
+              requestId: input.turn.requestId,
+            };
         return await dependencies.runtime.run({
-          reference: {
-            runId: input.runId,
-            snapshotId: input.snapshotId,
-            inputRevisionId: input.inputRevisionId,
-          },
-          currentMessage: input.text,
+          sourceIdentity,
+          ...(input.invoiceReference
+            ? { invoiceReference: input.invoiceReference }
+            : {}),
+          currentMessage: input.turn.text,
           conversation: input.conversation,
         });
       } catch (error) {

@@ -1,4 +1,5 @@
 import type { DeliveryId, InputRevisionId, RunId, SnapshotId } from "./identifiers.js";
+import type { InvoiceSourceIdentity } from "./source-identity.js";
 
 export const INVOICE_WORKFLOW_NAME = "invoiceWorkflow";
 export const INVOICE_TURN_UPDATE = "processInvoiceTurn";
@@ -17,31 +18,40 @@ export const INVOICE_WORKFLOW_STATES = [
 ] as const;
 export type InvoiceWorkflowState = (typeof INVOICE_WORKFLOW_STATES)[number];
 
-interface InvoiceWorkflowReference {
-  runId: RunId;
-  snapshotId: SnapshotId;
-  inputRevisionId: InputRevisionId;
+interface InvoiceConversationWorkflowInput {
   idleTimeoutMs: number;
 }
 
-export type InvoiceWorkflowInput = InvoiceWorkflowReference &
+export type InvoiceWorkflowInput = InvoiceConversationWorkflowInput &
   (
     | { channel: "telegram"; chatId: number }
-    | { channel: "mcp"; actorId: string }
+    | { channel: "mcp"; actorId: string; requestId: string }
   );
+
+export interface InvoiceRevisionReference {
+  runId: RunId;
+  snapshotId: SnapshotId;
+  inputRevisionId: InputRevisionId;
+}
 
 export interface TelegramInvoiceTurnInput {
   channel: "telegram";
+  updateId: number;
   chatId: number;
   messageId: number;
   senderUserId: number;
+  sentAt: number;
   text: string;
+  invoiceReference?: InvoiceRevisionReference;
 }
 
-export type InvoiceConversationTurn = {
-  role: "user" | "assistant";
-  text: string;
-};
+export type InvoiceConversationTurn =
+  | {
+      role: "user";
+      text: string;
+      sourceIdentity?: InvoiceSourceIdentity;
+    }
+  | { role: "assistant"; text: string };
 
 export interface McpInvoiceTurnInput {
   channel: "mcp";
@@ -49,6 +59,7 @@ export interface McpInvoiceTurnInput {
   requestId: string;
   text: string;
   conversation: InvoiceConversationTurn[];
+  invoiceReference?: InvoiceRevisionReference;
 }
 
 export type InvoiceTurnInput =
@@ -66,12 +77,7 @@ export interface InvoiceTurnResult {
   workedMs: number;
   outcome: InvoiceOutcome;
   deliveryId?: DeliveryId;
-}
-
-export interface InvoiceRevisionReference {
-  runId: RunId;
-  snapshotId: SnapshotId;
-  inputRevisionId: InputRevisionId;
+  invoiceReference?: InvoiceRevisionReference;
 }
 
 export interface InvoiceRunState extends InvoiceRevisionReference {
@@ -97,9 +103,10 @@ type InvoiceDeliveryActivityResult =
 
 export interface InvoiceWorkflowActivities {
   processInvoiceTurn(
-    input: InvoiceRevisionReference & {
-      text: string;
+    input: {
+      turn: InvoiceTurnInput;
       conversation: InvoiceConversationTurn[];
+      invoiceReference?: InvoiceRevisionReference;
     },
   ): Promise<InvoiceTurnResult>;
   deliverInvoiceConversationMessage(input: {

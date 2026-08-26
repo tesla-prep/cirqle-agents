@@ -39,18 +39,15 @@ const message = {
   content: { kind: "text", text: "It's mentioned in the invoice" },
 };
 
-test("an open conversational run forwards the whole reply without field binding", async () => {
+test("free-form text goes straight to the conversation without opening a source", async () => {
   const submitted = [];
   let deliveryReleased = false;
   const invoiceApi = {
     async findOpenInvoiceRun() {
-      return {
-        status: "open",
-        state: "analyzing",
-        runId: "run-1",
-        snapshotId: "snapshot-1",
-        inputRevisionId: "revision-1",
-      };
+      throw new Error("plain text must not query invoice runs");
+    },
+    async createTextSource() {
+      throw new Error("plain text must not open an invoice source");
     },
   };
   const temporal = {
@@ -78,23 +75,30 @@ test("an open conversational run forwards the whole reply without field binding"
   assert.equal(deliveryReleased, true);
   assert.equal(submitted.length, 1);
   assert.equal(submitted[0].turn.text, "It's mentioned in the invoice");
-  assert.equal(submitted[0].workflowInput.runId, "run-1");
+  assert.deepEqual(submitted[0].workflowInput, {
+    channel: "telegram",
+    chatId: 22,
+    idleTimeoutMs: 60_000,
+  });
+  assert.deepEqual(submitted[0].turn, {
+    channel: "telegram",
+    updateId: 11,
+    chatId: 22,
+    messageId: 33,
+    senderUserId: 7,
+    sentAt: 1_777_777,
+    text: "It's mentioned in the invoice",
+  });
 });
 
-test("a new text message starts the same agent without a front-door classifier", async () => {
+test("a greeting starts the same agent without becoming a potential invoice", async () => {
   const submitted = [];
   const invoiceApi = {
     async findOpenInvoiceRun() {
-      return { status: "none" };
+      throw new Error("a greeting must not query invoice runs");
     },
-    async createTextSource(_identity, text) {
-      assert.equal(text, "Create this invoice in Wise");
-      return {
-        status: "created",
-        runId: "run-2",
-        snapshotId: "snapshot-2",
-        inputRevisionId: "revision-2",
-      };
+    async createTextSource() {
+      throw new Error("a greeting must not open an invoice source");
     },
   };
   const temporal = {
@@ -112,10 +116,11 @@ test("a new text message starts the same agent without a front-door classifier",
 
   const result = await application.handle({
     ...message,
-    content: { kind: "text", text: "Create this invoice in Wise" },
+    content: { kind: "text", text: "Hello, what can you do?" },
   });
 
   assert.deepEqual(result, { kind: "accepted", silent: true });
   assert.equal(submitted.length, 1);
-  assert.equal(submitted[0].turn.text, "Create this invoice in Wise");
+  assert.equal(submitted[0].turn.text, "Hello, what can you do?");
+  assert.equal(submitted[0].turn.invoiceReference, undefined);
 });

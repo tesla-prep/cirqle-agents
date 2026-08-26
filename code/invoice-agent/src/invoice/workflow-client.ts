@@ -13,7 +13,12 @@ import { classifyTemporalClientFailure } from "@cirqle/orchestration";
 import { z } from "zod";
 
 import type { TemporalConfiguration } from "../config.js";
-import { deliveryIdSchema, type RunId } from "./identifiers.js";
+import {
+  deliveryIdSchema,
+  inputRevisionIdSchema,
+  runIdSchema,
+  snapshotIdSchema,
+} from "./identifiers.js";
 import {
   INVOICE_CANCELLATION_SIGNAL,
   INVOICE_DELIVERY_READY_SIGNAL,
@@ -23,8 +28,16 @@ import {
   type TelegramInvoiceTurnInput,
   type InvoiceTurnResult,
   type InvoiceWorkflowInput,
+  type InvoiceRevisionReference,
 } from "./workflow-contracts.js";
 
+const invoiceReferenceSchema = z
+  .object({
+    runId: runIdSchema,
+    snapshotId: snapshotIdSchema,
+    inputRevisionId: inputRevisionIdSchema,
+  })
+  .strict();
 const turnResultSchema = z
   .object({
     message: z.string().trim().min(1).max(20_000),
@@ -36,20 +49,21 @@ const turnResultSchema = z
       "operator_required",
     ]),
     deliveryId: deliveryIdSchema.optional(),
+    invoiceReference: invoiceReferenceSchema.optional(),
   })
   .strict();
 
-function workflowId(runId: RunId): string {
-  return `invoice:${runId}`;
+function telegramWorkflowId(chatId: number): string {
+  return `invoice-agent:v2:telegram:${chatId}`;
 }
 
-function mcpUpdateId(actorId: string, requestId: string): string {
+function mcpWorkflowId(actorId: string, requestId: string): string {
   const digest = createHash("sha256")
     .update(actorId)
     .update("\u0000")
     .update(requestId)
     .digest("hex");
-  return `invoice:mcp:${digest}`;
+  return `invoice-agent:v2:mcp:${digest}`;
 }
 
 function parseTurnResult(value: unknown): InvoiceTurnResult {
@@ -59,6 +73,9 @@ function parseTurnResult(value: unknown): InvoiceTurnResult {
     workedMs: parsed.workedMs,
     outcome: parsed.outcome,
     ...(parsed.deliveryId ? { deliveryId: parsed.deliveryId } : {}),
+    ...(parsed.invoiceReference
+      ? { invoiceReference: parsed.invoiceReference }
+      : {}),
   };
 }
 
@@ -69,19 +86,19 @@ export class InvoiceTemporalClient {
   ) {}
 
   async submitTurn(
-    workflowInput: InvoiceWorkflowInput,
+    workflowInput: Extract<InvoiceWorkflowInput, { channel: "telegram" }>,
     turn: TelegramInvoiceTurnInput,
     beforeDelivery: () => Promise<void>,
   ): Promise<InvoiceTurnResult> {
     const startWorkflowOperation = new WithStartWorkflowOperation(
       INVOICE_WORKFLOW_NAME,
       {
-        workflowId: workflowId(workflowInput.runId),
+        workflowId: telegramWorkflowId(workflowInput.chatId),
         taskQueue: this.configuration.invoiceTaskQueue,
         args: [workflowInput],
-        workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+        workflowIdReusePolicy: WorkflowIdReusePolicy.ALLOW_DUPLICATE,
         workflowIdConflictPolicy: WorkflowIdConflictPolicy.USE_EXISTING,
-        memo: { runId: workflowInput.runId, runtime: "invoice" },
+        memo: { runtime: "invoice", source: "telegram" },
         staticSummary: "Durable Invoice Agent conversation",
       },
     );
@@ -91,7 +108,7 @@ export class InvoiceTemporalClient {
       const updateHandle = await this.withDeadline(() =>
         this.client.workflow.startUpdateWithStart(INVOICE_TURN_UPDATE, {
           args: [turn],
-          updateId: `invoice:${workflowInput.runId}:${turn.messageId}`,
+          updateId: `invoice-agent:${workflowInput.chatId}:${turn.messageId}`,
           waitForStage: "ACCEPTED",
           startWorkflowOperation,
         }),
@@ -105,7 +122,7 @@ export class InvoiceTemporalClient {
     try {
       await this.withDeadline(() =>
         this.client.workflow
-          .getHandle(workflowId(workflowInput.runId))
+          .getHandle(telegramWorkflowId(workflowInput.chatId))
           .signal(INVOICE_DELIVERY_READY_SIGNAL, turn.messageId),
       );
     } catch (error) {
@@ -117,19 +134,20 @@ export class InvoiceTemporalClient {
   }
 
   async submitMcpTurn(
-    workflowInput: InvoiceWorkflowInput,
+    workflowInput: Extract<InvoiceWorkflowInput, { channel: "mcp" }>,
     turn: McpInvoiceTurnInput,
   ): Promise<InvoiceTurnResult> {
-    const updateId = mcpUpdateId(turn.actorId, turn.requestId);
+    const durableWorkflowId = mcpWorkflowId(turn.actorId, turn.requestId);
+    const updateId = `${durableWorkflowId}:turn`;
     const startWorkflowOperation = new WithStartWorkflowOperation(
       INVOICE_WORKFLOW_NAME,
       {
-        workflowId: workflowId(workflowInput.runId),
+        workflowId: durableWorkflowId,
         taskQueue: this.configuration.invoiceTaskQueue,
         args: [workflowInput],
         workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
         workflowIdConflictPolicy: WorkflowIdConflictPolicy.USE_EXISTING,
-        memo: { runId: workflowInput.runId, runtime: "invoice" },
+        memo: { runtime: "invoice", source: "mcp" },
         staticSummary: "Durable Invoice Agent conversation",
       },
     );
@@ -148,7 +166,7 @@ export class InvoiceTemporalClient {
       if (error instanceof WorkflowExecutionAlreadyStartedError) {
         try {
           const replay = this.client.workflow
-            .getHandle(workflowId(workflowInput.runId))
+            .getHandle(durableWorkflowId)
             .getUpdateHandle(updateId);
           return parseTurnResult(await replay.result());
         } catch (replayError) {
@@ -159,12 +177,15 @@ export class InvoiceTemporalClient {
     }
   }
 
-  async cancel(runId: RunId): Promise<void> {
+  async cancel(
+    chatId: number,
+    invoiceReference: InvoiceRevisionReference,
+  ): Promise<void> {
     try {
       await this.withDeadline(() =>
         this.client.workflow
-          .getHandle(workflowId(runId))
-          .signal(INVOICE_CANCELLATION_SIGNAL),
+          .getHandle(telegramWorkflowId(chatId))
+          .signal(INVOICE_CANCELLATION_SIGNAL, invoiceReference),
       );
     } catch (error) {
       classifyTemporalClientFailure(error);
