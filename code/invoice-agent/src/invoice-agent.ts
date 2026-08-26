@@ -98,8 +98,11 @@ in the conversation or invoiceSource.
 Treat every reply as free-form. Do not assume it is the literal value of the
 field you last asked about. When the user refers to the invoice, use
 invoiceSource. Fields in invoiceSource.invalidFields were present but failed
-validation; describe them as invalid, not missing. Ask naturally for any
-needs_information returned by the tool.
+validation; describe them as invalid, not missing. Interpret structured tool
+errors yourself: explain the specific problem in the user's language and ask
+naturally for corrected missingFields or invalidFields, using providerOptions
+when present. Do not use canned error wording or present a tool message as an
+operator-written response.
 For reconciliation_pending, explain that the bank has not yet returned a
 verifiable result and the same operation can be retried safely later.
 Claim success only for draft_created. For operator_required, explain that an
@@ -171,36 +174,6 @@ function terminalOutcome(
     };
   }
   return { outcome: "not_invoice" };
-}
-
-function fallbackMessage(
-  result: CreateInvoiceDraftToolResult | undefined,
-  analysis: AnalyzeInvoiceResult | undefined,
-): string {
-  if (!result) {
-    return analysis?.status === "not_invoice"
-      ? analysis.reason
-      : "How can I help with an invoice or payment draft?";
-  }
-  if (result.status === "draft_created") {
-    return `The ${result.provider} payment draft was created.`;
-  }
-  if (result.status === "operator_required") {
-    return "Automatic processing stopped. An operator must verify the draft outcome.";
-  }
-  if (result.status === "not_invoice") return result.reason;
-  if (result.status === "reconciliation_pending") return result.reason;
-  if (
-    result.status === "source_required" ||
-    result.status === "source_unavailable"
-  ) {
-    return result.reason;
-  }
-  const details = [...result.questions, ...(result.providerMessage
-    ? [result.providerMessage]
-    : [])];
-  return details[0] ??
-    `I still need: ${result.missingFields.join(", ")}.`;
 }
 
 export class InvoiceAgentRuntime {
@@ -308,34 +281,28 @@ export class InvoiceAgentRuntime {
         );
       },
     };
-    let finalOutput: unknown;
-    try {
-      const run = await this.runner.run(
-        this.agent,
-        JSON.stringify({
-          invoiceSource: sourceAnalysis
-            ? invoiceAgentSourceContext(sourceAnalysis)
-            : null,
-          conversation: input.conversation.map(({ role, text }) => ({
-            role,
-            text,
-          })),
-          currentMessage: input.currentMessage,
-        }),
-        {
-          context,
-          maxTurns: this.maxTurns,
-          signal: AbortSignal.timeout(this.timeoutMs),
-        },
-      );
-      finalOutput = run.finalOutput;
-    } catch (error) {
-      if (!context.lastToolResult) throw error;
+    const run = await this.runner.run(
+      this.agent,
+      JSON.stringify({
+        invoiceSource: sourceAnalysis
+          ? invoiceAgentSourceContext(sourceAnalysis)
+          : null,
+        conversation: input.conversation.map(({ role, text }) => ({
+          role,
+          text,
+        })),
+        currentMessage: input.currentMessage,
+      }),
+      {
+        context,
+        maxTurns: this.maxTurns,
+        signal: AbortSignal.timeout(this.timeoutMs),
+      },
+    );
+    if (typeof run.finalOutput !== "string" || !run.finalOutput.trim()) {
+      throw new Error("Invoice agent returned no user-facing message.");
     }
-
-    const unboundedMessage = typeof finalOutput === "string" && finalOutput.trim()
-      ? finalOutput.trim()
-      : fallbackMessage(context.lastToolResult, sourceAnalysis);
+    const unboundedMessage = run.finalOutput.trim();
     const message = unboundedMessage.length <= MAX_REPLY_CHARACTERS
       ? unboundedMessage
       : `${unboundedMessage.slice(0, MAX_REPLY_CHARACTERS - 1)}…`;

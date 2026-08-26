@@ -55,9 +55,14 @@ export type CreateInvoiceDraftToolResult =
       status: "needs_information";
       invoice: InvoiceData;
       missingFields: string[];
+      invalidFields: string[];
       questions: string[];
       providerErrorCode?: string;
       providerMessage?: string;
+      providerOptions?: {
+        fieldValues?: Partial<Record<InvoiceField, string[]>>;
+        transferReasons?: Array<{ code: string; description: string }>;
+      };
     }
   | {
       status: "draft_created";
@@ -162,29 +167,37 @@ function isReconciliationCandidate(error: unknown): boolean {
     error.code !== "tool_missing";
 }
 
-function providerQuestions(error: PaymentDraftToolError): {
+function providerClarification(error: PaymentDraftToolError): {
   missingFields: string[];
-  questions: string[];
+  invalidFields: string[];
+  providerOptions?: Extract<
+    CreateInvoiceDraftToolResult,
+    { status: "needs_information" }
+  >["providerOptions"];
 } {
   const banking = parseBankingClarification(error.details);
   if (banking) {
     return {
-      missingFields: banking.fields,
-      questions: banking.questions.map((question) => question.question),
+      missingFields: banking.missingFields,
+      invalidFields: banking.invalidFields,
+      ...(Object.keys(banking.availableOptions).length > 0
+        ? { providerOptions: { fieldValues: banking.availableOptions } }
+        : {}),
     };
   }
   const reasons = parseTransferReasonOptions(error.details);
   if (reasons) {
     return {
-      missingFields: ["transferReasonCode"],
-      questions: [
-        `Choose a transfer reason: ${reasons
-          .map((reason) => `${reason.code} (${reason.description})`)
-          .join(", ")}.`,
-      ],
+      missingFields: error.code === "revolut_transfer_reason_required"
+        ? ["transferReasonCode"]
+        : [],
+      invalidFields: error.code === "revolut_transfer_reason_invalid"
+        ? ["transferReasonCode"]
+        : [],
+      providerOptions: { transferReasons: reasons },
     };
   }
-  return { missingFields: [], questions: [] };
+  return { missingFields: [], invalidFields: [] };
 }
 
 export class InvoiceDraftToolService {
@@ -259,6 +272,9 @@ export class InvoiceDraftToolService {
         status: "needs_information",
         invoice,
         missingFields,
+        invalidFields: (analysis.invalidFields ?? []).filter((field) =>
+          invoice[field] !== null
+        ),
         questions: analyzerQuestions(analysis, invoice),
       };
     }
@@ -290,14 +306,18 @@ export class InvoiceDraftToolService {
         isRecoverableProviderError(error)
       ) {
         await this.recordState(reference, "analyzing");
-        const clarification = providerQuestions(error);
+        const clarification = providerClarification(error);
         return {
           status: "needs_information",
           invoice,
           missingFields: clarification.missingFields,
-          questions: clarification.questions,
+          invalidFields: clarification.invalidFields,
+          questions: [],
           providerErrorCode: error.code,
           providerMessage: error.safeMessage,
+          ...(clarification.providerOptions
+            ? { providerOptions: clarification.providerOptions }
+            : {}),
         };
       }
       if (isReconciliationCandidate(error)) {
