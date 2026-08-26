@@ -1,7 +1,5 @@
-import {
-  setSensitiveDataLoggingEnabled,
-  setTracingDisabled,
-} from "@openai/agents";
+import type { Server } from "node:http";
+
 import { connectTemporalClient } from "@cirqle/orchestration";
 
 import {
@@ -9,12 +7,12 @@ import {
   readInvoiceIngressConfiguration,
 } from "./config.js";
 import { InvoiceIngressClient } from "./invoice/ingress-client.js";
-import { createInvoiceConversationAgent } from "./invoice-conversation-agent.js";
-import { InvoiceConversationRuntime } from "./invoice-conversation-runtime.js";
 import {
   InvoiceIngressApplication,
   invoiceIngressResultToTelegramReply,
 } from "./invoice-ingress-application.js";
+import { InvoiceMcpApplication } from "./invoice-mcp-application.js";
+import { createInvoiceInboundMcpHttpServer } from "./inbound-mcp-server.js";
 import { getSafeErrorName } from "./safe-error-name.js";
 import {
   consoleTelegramIngressLogger,
@@ -24,10 +22,18 @@ import {
 import { cleanupStaleInvoiceMedia } from "./telegram-media.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
 
-async function run(): Promise<void> {
-  setTracingDisabled(true);
-  setSensitiveDataLoggingEnabled(false);
+async function listen(
+  server: Server,
+  host: string,
+  port: number,
+): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(port, host, resolve);
+  });
+}
 
+async function run(): Promise<void> {
   const configuration = readInvoiceIngressConfiguration();
   await cleanupStaleInvoiceMedia(60 * 60 * 1_000);
   const temporalConnection = await connectTemporalClient(
@@ -35,28 +41,39 @@ async function run(): Promise<void> {
   );
   const invoiceApi = new InvoiceIngressClient(configuration.invoiceApi);
   await invoiceApi.preflight();
-  const conversation = new InvoiceConversationRuntime(
-    configuration,
-    createInvoiceConversationAgent(configuration.gbrainModelName),
+  const temporal = new InvoiceTemporalClient(
+    temporalConnection.client,
+    configuration.temporal,
   );
   const application = new InvoiceIngressApplication(
     configuration,
     invoiceApi,
-    new InvoiceTemporalClient(temporalConnection.client, configuration.temporal),
-    conversation,
+    temporal,
+  );
+  const mcpApplication = new InvoiceMcpApplication(
+    configuration,
+    invoiceApi,
+    temporal,
+  );
+  const inboundMcpServer = createInvoiceInboundMcpHttpServer(
+    configuration,
+    mcpApplication,
   );
   const logger = consoleTelegramIngressLogger;
   const bot = createInvoiceTelegramBot({
     token: configuration.telegramBotToken,
     modelName: configuration.gbrainModelName,
-    onInboundMessage: async (message) => {
+    onInboundMessage: async (message, beforeDelivery) => {
       logger.info("telegram_message_received", { kind: message.content.kind });
-      return invoiceIngressResultToTelegramReply(await application.handle(message));
+      return invoiceIngressResultToTelegramReply(
+        await application.handle(message, beforeDelivery),
+      );
     },
   });
 
   registerTelegramBotErrorBoundary(bot, logger);
 
+  let inboundMcpListening = false;
   let shutdownPromise: Promise<void> | undefined;
   const shutdown = (signal?: NodeJS.Signals): Promise<void> => {
     shutdownPromise ??= (async () => {
@@ -70,7 +87,11 @@ async function run(): Promise<void> {
         });
       });
       await stopBot;
-      await conversation.close();
+      if (inboundMcpListening) {
+        await new Promise<void>((resolve) => {
+          inboundMcpServer.close(() => resolve());
+        });
+      }
       await temporalConnection.close();
     })();
     return shutdownPromise;
@@ -84,6 +105,17 @@ async function run(): Promise<void> {
   });
 
   try {
+    await listen(
+      inboundMcpServer,
+      configuration.mcp.host,
+      configuration.mcp.port,
+    );
+    inboundMcpListening = true;
+    logger.info("invoice_agent_mcp_started", {
+      host: configuration.mcp.host,
+      port: configuration.mcp.port,
+      path: "/mcp",
+    });
     await bot.start({
       allowed_updates: ["message"],
       onStart: () => {

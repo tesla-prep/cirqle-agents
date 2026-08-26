@@ -1,26 +1,14 @@
-import type {
-  CommandId,
-  DeliveryId,
-  InputRevisionId,
-  RunId,
-  SnapshotId,
-} from "./identifiers.js";
-import type { PaymentDraftProvider } from "../payment-draft-domain.js";
+import type { DeliveryId, InputRevisionId, RunId, SnapshotId } from "./identifiers.js";
+import type { InvoiceSourceIdentity } from "./source-identity.js";
 
 export const INVOICE_WORKFLOW_NAME = "invoiceWorkflow";
-export const INVOICE_WORKFLOW_QUERY = "getInvoiceWorkflowStatus";
-export const INVOICE_WORKFLOW_SIGNALS = {
-  clarification: "invoiceClarification",
-  provider: "invoiceProviderSelected",
-  rejection: "invoiceRejection",
-  cancellation: "invoiceCancellation",
-} as const;
+export const INVOICE_TURN_UPDATE = "processInvoiceTurn";
+export const INVOICE_DELIVERY_READY_SIGNAL = "invoiceDeliveryReady";
+export const INVOICE_CANCELLATION_SIGNAL = "invoiceCancellation";
 
 export const INVOICE_WORKFLOW_STATES = [
   "queued",
   "analyzing",
-  "awaiting_clarification",
-  "awaiting_provider",
   "creating_draft",
   "completed",
   "not_invoice",
@@ -30,46 +18,15 @@ export const INVOICE_WORKFLOW_STATES = [
 ] as const;
 export type InvoiceWorkflowState = (typeof INVOICE_WORKFLOW_STATES)[number];
 
-export const INVOICE_WORKFLOW_NEXT_ACTIONS = [
-  "wait",
-  "clarify",
-  "choose_provider",
-  "draft_in_progress",
-  "none",
-  "operator",
-] as const;
-export type InvoiceWorkflowNextAction =
-  (typeof INVOICE_WORKFLOW_NEXT_ACTIONS)[number];
-
-export interface InvoiceWorkflowInput {
-  runId: RunId;
-  snapshotId: SnapshotId;
-  inputRevisionId: InputRevisionId;
-  draftProvider?: PaymentDraftProvider;
+interface InvoiceConversationWorkflowInput {
   idleTimeoutMs: number;
 }
 
-export interface InvoiceClarificationSignal {
-  commandId: CommandId;
-  snapshotId: SnapshotId;
-  inputRevisionId: InputRevisionId;
-}
-
-export interface InvoiceCommandSignal {
-  commandId: CommandId;
-}
-
-export interface InvoiceProviderSignal extends InvoiceClarificationSignal {
-  provider: PaymentDraftProvider;
-}
-
-export interface InvoiceWorkflowStatus {
-  runId: RunId;
-  state: InvoiceWorkflowState;
-  snapshotId: SnapshotId;
-  inputRevisionId: InputRevisionId;
-  nextAction: InvoiceWorkflowNextAction;
-}
+export type InvoiceWorkflowInput = InvoiceConversationWorkflowInput &
+  (
+    | { channel: "telegram"; chatId: number }
+    | { channel: "mcp"; actorId: string; requestId: string }
+  );
 
 export interface InvoiceRevisionReference {
   runId: RunId;
@@ -77,36 +34,55 @@ export interface InvoiceRevisionReference {
   inputRevisionId: InputRevisionId;
 }
 
-export type InvoiceAnalysisActivityResult =
-  | {
-      status: "needs_clarification";
-      deliveryId: DeliveryId;
-    }
-  | {
-      status: "analysis_complete";
-      deliveryId: DeliveryId;
-    }
-  | {
-      status: "not_invoice";
-      deliveryId: DeliveryId;
-    };
+export interface TelegramInvoiceTurnInput {
+  channel: "telegram";
+  updateId: number;
+  chatId: number;
+  messageId: number;
+  senderUserId: number;
+  sentAt: number;
+  text: string;
+  invoiceReference?: InvoiceRevisionReference;
+}
 
-export type PaymentDraftActivityResult =
+export type InvoiceConversationTurn =
   | {
-      status: "draft_created";
-      deliveryId: DeliveryId;
+      role: "user";
+      text: string;
+      sourceIdentity?: InvoiceSourceIdentity;
     }
-  | {
-      status: "needs_clarification";
-      snapshotId: SnapshotId;
-      inputRevisionId: InputRevisionId;
-      deliveryId: DeliveryId;
-      resumeAfterClarification: "analysis" | "draft";
-    }
-  | {
-      status: "operator_required";
-      deliveryId?: DeliveryId;
-    };
+  | { role: "assistant"; text: string };
+
+export interface McpInvoiceTurnInput {
+  channel: "mcp";
+  actorId: string;
+  requestId: string;
+  text: string;
+  conversation: InvoiceConversationTurn[];
+  invoiceReference?: InvoiceRevisionReference;
+}
+
+export type InvoiceTurnInput =
+  | TelegramInvoiceTurnInput
+  | McpInvoiceTurnInput;
+
+export type InvoiceOutcome =
+  | "active"
+  | "completed"
+  | "not_invoice"
+  | "operator_required";
+
+export interface InvoiceTurnResult {
+  message: string;
+  workedMs: number;
+  outcome: InvoiceOutcome;
+  deliveryId?: DeliveryId;
+  invoiceReference?: InvoiceRevisionReference;
+}
+
+export interface InvoiceRunState extends InvoiceRevisionReference {
+  state: InvoiceWorkflowState;
+}
 
 export type DraftOperatorReason =
   | "auth"
@@ -115,27 +91,29 @@ export type DraftOperatorReason =
   | "invalid_output"
   | "provider"
   | "unknown_outcome"
-  | "unsupported_data"
   | "verification";
+
+export type PaymentDraftActivityResult =
+  | { status: "draft_created"; deliveryId: DeliveryId }
+  | { status: "operator_required"; deliveryId?: DeliveryId };
 
 type InvoiceDeliveryActivityResult =
   | { status: "delivered" }
   | { status: "operator_required" };
 
-interface FinalizeInvoiceRunActivityResult {
-  deliveryId?: DeliveryId;
-}
-
 export interface InvoiceWorkflowActivities {
-  recordInvoiceRunState(input: InvoiceWorkflowStatus): Promise<void>;
-  analyzeInvoice(
-    input: InvoiceRevisionReference,
-  ): Promise<InvoiceAnalysisActivityResult>;
-  createPaymentDraft(
-    input: InvoiceRevisionReference & {
-      provider: PaymentDraftProvider;
+  processInvoiceTurn(
+    input: {
+      turn: InvoiceTurnInput;
+      conversation: InvoiceConversationTurn[];
+      invoiceReference?: InvoiceRevisionReference;
     },
-  ): Promise<PaymentDraftActivityResult>;
+  ): Promise<InvoiceTurnResult>;
+  deliverInvoiceConversationMessage(input: {
+    chatId: number;
+    result: InvoiceTurnResult;
+  }): Promise<void>;
+  recordInvoiceRunState(input: InvoiceRunState): Promise<void>;
   deliverInvoiceMessage(input: {
     runId: RunId;
     deliveryId: DeliveryId;
@@ -143,6 +121,11 @@ export interface InvoiceWorkflowActivities {
   }): Promise<InvoiceDeliveryActivityResult>;
   finalizeInvoiceRun(input: {
     runId: RunId;
-    outcome: "cancelled" | "completed" | "not_invoice" | "operator_required" | "failed";
-  }): Promise<FinalizeInvoiceRunActivityResult>;
+    outcome:
+      | "cancelled"
+      | "completed"
+      | "not_invoice"
+      | "operator_required"
+      | "failed";
+  }): Promise<{ deliveryId?: DeliveryId }>;
 }

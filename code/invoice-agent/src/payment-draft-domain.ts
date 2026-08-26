@@ -4,27 +4,6 @@ import type { InvoiceData, InvoiceField } from "./invoice-domain.js";
 
 export const paymentDraftProviderSchema = z.enum(["revolut", "mercury", "wise"]);
 export type PaymentDraftProvider = z.infer<typeof paymentDraftProviderSchema>;
-export const paymentDraftProviders = paymentDraftProviderSchema.options;
-
-const paymentDraftProviderAliases: Readonly<
-  Record<PaymentDraftProvider, ReadonlySet<string>>
-> = {
-  revolut: new Set(["revolut", "револют", "революте", "ревалют", "ревалюте"]),
-  mercury: new Set(["mercury", "меркури", "меркурий", "меркурии"]),
-  wise: new Set(["wise", "вайз", "вайзе", "вайс", "вайсе", "уайз", "уайзе"]),
-};
-
-export function paymentDraftProviderFromText(
-  text: string,
-): PaymentDraftProvider | undefined {
-  const words = new Set(
-    text.normalize("NFKC").toLocaleLowerCase("ru-RU").match(/[\p{L}\p{N}]+/gu) ?? [],
-  );
-  const providers = paymentDraftProviders.filter((provider) =>
-    [...paymentDraftProviderAliases[provider]].some((alias) => words.has(alias)),
-  );
-  return providers.length === 1 ? providers[0] : undefined;
-}
 
 export const paymentDraftToolNames = {
   revolut: "create_revolut_invoice_payment_draft",
@@ -95,7 +74,7 @@ export const paymentDraftResultSchema = z.discriminatedUnion("provider", [
 export const paymentDraftErrorEnvelopeSchema = z
   .object({
     error: z.enum(paymentDraftErrorCodes),
-    message: z.string(),
+    message: z.string().trim().min(1).max(2_000),
     details: z.record(z.string(), z.unknown()).optional(),
   })
   .passthrough();
@@ -125,6 +104,7 @@ export class PaymentDraftToolError extends Error {
   constructor(
     readonly provider: PaymentDraftProvider,
     readonly code: PaymentDraftErrorCode,
+    readonly safeMessage: string,
     readonly details?: Readonly<Record<string, unknown>>,
   ) {
     super(`${provider} payment-draft tool failed: ${code}.`);
