@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import {
-  InvoiceAgentRuntime,
-  invoiceAgentSourceContext,
-} from "../dist/invoice-agent.js";
+import { InvoiceAgentRuntime } from "../dist/invoice-agent.js";
 
 const reference = {
   runId: "run-1",
@@ -52,13 +49,9 @@ function analysis() {
   };
 }
 
-test("source context distinguishes invalid fields from absent values", () => {
-  assert.deepEqual(invoiceAgentSourceContext(analysis()).invalidFields, ["iban"]);
-  assert.equal(invoiceAgentSourceContext(analysis()).invoice.iban, null);
-});
-
 test("workedMs includes invoice analysis before the model turn", async () => {
   let now = 1_000;
+  let modelInput;
   const originalNow = Date.now;
   Date.now = () => now;
   const runtime = new InvoiceAgentRuntime(
@@ -76,8 +69,9 @@ test("workedMs includes invoice analysis before the model turn", async () => {
     },
   );
   runtime.runner = {
-    async run() {
+    async run(_agent, input) {
       now += 5_000;
+      modelInput = JSON.parse(input);
       return { finalOutput: "Which bank should I use?" };
     },
   };
@@ -96,6 +90,8 @@ test("workedMs includes invoice analysis before the model turn", async () => {
 
     assert.equal(result.workedMs, 45_000);
     assert.equal(result.message, "Which bank should I use?");
+    assert.deepEqual(modelInput.invoiceSource.invalidFields, ["iban"]);
+    assert.equal(modelInput.invoiceSource.invoice.iban, null);
   } finally {
     Date.now = originalNow;
     await runtime.close();

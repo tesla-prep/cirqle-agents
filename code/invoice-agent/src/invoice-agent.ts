@@ -112,7 +112,7 @@ function boundedSourceText(text: string): string {
     : `${text.slice(0, MAX_SOURCE_CONTEXT_TEXT_CHARACTERS - 1)}…`;
 }
 
-export function invoiceAgentSourceContext(
+function invoiceAgentSourceContext(
   analysis: AnalyzeInvoiceResult,
 ): InvoiceAgentSourceContext {
   if (analysis.status === "not_invoice") {
