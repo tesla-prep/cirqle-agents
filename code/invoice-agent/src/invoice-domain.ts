@@ -51,7 +51,7 @@ const inputRevisionIdSchema = z
 
 const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
 
-const invoiceDataSchema = z
+export const invoiceDataSchema = z
   .object({
     supplierName: nullableInvoiceValueSchema,
     supplierAddress: nullableInvoiceValueSchema,

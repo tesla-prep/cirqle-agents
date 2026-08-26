@@ -18,7 +18,6 @@
       "entry": [
         "src/main.ts",
         "src/worker-main.ts",
-        "src/mcp-main.ts",
         "src/config-check.ts",
         "src/invoice/workflows.ts"
       ],

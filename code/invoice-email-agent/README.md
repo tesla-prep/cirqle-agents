@@ -1,5 +1,9 @@
 # Invoice Agent Email Service (Jeff)
 
+> Статус: не развёрнут. Текущий Invoice Agent больше не публикует legacy Jeff
+> API; перед включением этот adapter нужно перевести на новый conversational
+> ingress.
+
 Jeff — отдельный сервис вокруг Invoice Agent. Он принимает письма из уже
 существующего Gmail-ящика, ведёт переписку с отправителем, отправляет ограниченные
 review-пакеты в приватный finance Telegram и передаёт готовый инвойс в Invoice

@@ -59,6 +59,7 @@ export interface InvoiceTelegramReply {
 
 type OnTelegramInboundMessage = (
   message: TelegramInboundMessage,
+  beforeDelivery: () => Promise<void>,
 ) => Promise<InvoiceTelegramReply | undefined>;
 
 interface CreateInvoiceTelegramBotOptions {
@@ -136,7 +137,7 @@ export function createInvoiceTelegramBot({
 
     let reply: InvoiceTelegramReply | undefined;
     try {
-      reply = await onInboundMessage(album);
+      reply = await onInboundMessage(album, async () => undefined);
     } catch (error) {
       try {
         await pending.replyContext.reply(FAILED_MESSAGE);
@@ -213,7 +214,10 @@ export function createInvoiceTelegramBot({
       let reply: InvoiceTelegramReply | undefined;
       try {
         await thinkingDraft.start();
-        reply = await onInboundMessage(inboundMessage);
+        reply = await onInboundMessage(
+          inboundMessage,
+          async () => await thinkingDraft.stop(),
+        );
       } catch (error) {
         await thinkingDraft.stop();
         await context.reply(FAILED_MESSAGE);
