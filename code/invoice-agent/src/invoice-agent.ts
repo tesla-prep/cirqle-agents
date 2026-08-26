@@ -36,6 +36,7 @@ type InvoiceAgentSourceContext =
       missingFields: InvoiceField[];
       questions: string[];
       blockingAmbiguities: string[];
+      invalidFields: InvoiceField[];
       fieldAssessments: Array<{
         field: InvoiceField;
         confidence: "high" | "medium" | "low";
@@ -96,7 +97,9 @@ in the conversation or invoiceSource.
 
 Treat every reply as free-form. Do not assume it is the literal value of the
 field you last asked about. When the user refers to the invoice, use
-invoiceSource. Ask naturally for any needs_information returned by the tool.
+invoiceSource. Fields in invoiceSource.invalidFields were present but failed
+validation; describe them as invalid, not missing. Ask naturally for any
+needs_information returned by the tool.
 For reconciliation_pending, explain that the bank has not yet returned a
 verifiable result and the same operation can be retried safely later.
 Claim success only for draft_created. For operator_required, explain that an
@@ -109,7 +112,7 @@ function boundedSourceText(text: string): string {
     : `${text.slice(0, MAX_SOURCE_CONTEXT_TEXT_CHARACTERS - 1)}…`;
 }
 
-function invoiceAgentSourceContext(
+export function invoiceAgentSourceContext(
   analysis: AnalyzeInvoiceResult,
 ): InvoiceAgentSourceContext {
   if (analysis.status === "not_invoice") {
@@ -131,6 +134,10 @@ function invoiceAgentSourceContext(
     blockingAmbiguities: analysis.blockingAmbiguities
       .slice(0, MAX_SOURCE_CONTEXT_ITEMS)
       .map(boundedSourceText),
+    invalidFields: (analysis.invalidFields ?? []).slice(
+      0,
+      MAX_SOURCE_CONTEXT_ITEMS,
+    ),
     fieldAssessments: analysis.fieldAssessments
       .slice(0, MAX_SOURCE_CONTEXT_ITEMS)
       .map(({ field, confidence }) => ({ field, confidence })),
@@ -237,6 +244,7 @@ export class InvoiceAgentRuntime {
     currentMessage: string;
     conversation: InvoiceConversationTurn[];
   }): Promise<InvoiceTurnResult> {
+    const startedAt = Date.now();
     let invoiceReference = input.invoiceReference;
     let sourceAnalysis = invoiceReference
       ? await this.draftTool.analyze(invoiceReference)
@@ -300,7 +308,6 @@ export class InvoiceAgentRuntime {
         );
       },
     };
-    const startedAt = Date.now();
     let finalOutput: unknown;
     try {
       const run = await this.runner.run(

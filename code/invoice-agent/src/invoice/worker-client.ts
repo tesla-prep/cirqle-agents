@@ -1,11 +1,12 @@
-import type { AnalyzeInvoiceInput } from "../invoice-domain.js";
+import type { AnalyzeInvoiceResult } from "../invoice-domain.js";
 import {
   paymentDraftResultSchema,
   type PaymentDraftProvider,
   type PaymentDraftResult,
 } from "../payment-draft-domain.js";
 import {
-  analysisInputResponseSchema,
+  analysisCacheResponseSchema,
+  cacheAnalysisResponseSchema,
   deliveryReservationSchema,
   draftCreatedResponseSchema,
   draftOperatorResponseSchema,
@@ -49,17 +50,32 @@ export class InvoiceWorkerClient extends InvoiceIngressClient {
     );
   }
 
-  async loadAnalysisInput(options: {
+  async loadAnalysisCache(options: {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
-  }): Promise<AnalyzeInvoiceInput> {
+  }) {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/analysis-input:load`,
+      `v1/invoice/${encodeURIComponent(runId)}/analysis-cache/load`,
       "POST",
       body,
-      analysisInputResponseSchema,
+      analysisCacheResponseSchema,
+    );
+  }
+
+  async cacheAnalysisResult(options: {
+    runId: RunId;
+    snapshotId: SnapshotId;
+    inputRevisionId: InputRevisionId;
+    result: AnalyzeInvoiceResult;
+  }): Promise<void> {
+    const { runId, ...body } = options;
+    await this.jsonRequest(
+      `v1/invoice/${encodeURIComponent(runId)}/analysis-cache`,
+      "PUT",
+      body,
+      cacheAnalysisResponseSchema,
     );
   }
 

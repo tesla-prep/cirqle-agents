@@ -35,9 +35,10 @@ Revolut создаёт payment draft, Mercury — запрос платежа в
   изображение.
 - Temporal хранит ограниченную историю реплик и обеспечивает сериализацию
   ходов, отмену и надёжную доставку.
-- Worker анализирует уже открытый source, запускает один `InvoiceAgent` и по
-  решению агента лениво открывает source из точного пользовательского текста и
-  вызывает нужный payment-draft MCP adapter.
+- Worker один раз анализирует каждую immutable source revision, повторно
+  использует результат из GBrain, запускает один `InvoiceAgent` и по решению
+  агента лениво открывает source из точного пользовательского текста и вызывает
+  нужный payment-draft MCP adapter.
 - GBrain хранит source, техническую проекцию run, provider receipts и delivery
   records. Состояния `queued`, `analyzing` и `creating_draft` не определяют
   смысл следующей пользовательской реплики.
