@@ -35,7 +35,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
     return await this.jsonRequest(
       "v1/invoice/sources/text",
       "POST",
-      { identity, text },
+      { identity, text, supersedeOpenRun: true },
       createSourceResponseSchema,
     );
   }
@@ -51,6 +51,7 @@ export class InvoiceIngressClient extends InvoiceHttpClient {
       JSON.stringify({
         identity,
         mediaType: attachment.mediaType,
+        supersedeOpenRun: true,
         ...(supplementalText ? { supplementalText } : {}),
       }),
     );

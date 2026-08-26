@@ -117,21 +117,20 @@ export class InvoiceMcpApplication {
     if (
       openRun.status === "open" &&
       openRun.state !== "queued" &&
-      openRun.state !== "analyzing"
+      openRun.state !== "analyzing" &&
+      !question.attachment
     ) {
       return { status: "busy" };
     }
-    if (openRun.status === "open") {
-      return question.attachment
-        ? { status: "busy" }
-        : {
-            status: "ready",
-            invoiceReference: {
-              runId: openRun.runId,
-              snapshotId: openRun.snapshotId,
-              inputRevisionId: openRun.inputRevisionId,
-            },
-          };
+    if (openRun.status === "open" && !question.attachment) {
+      return {
+        status: "ready",
+        invoiceReference: {
+          runId: openRun.runId,
+          snapshotId: openRun.snapshotId,
+          inputRevisionId: openRun.inputRevisionId,
+        },
+      };
     }
     if (!question.attachment) {
       return { status: "ready" };
