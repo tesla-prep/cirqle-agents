@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { InvoiceDraftToolService } from "../dist/invoice-draft-tool.js";
+import { McpIntegrationError } from "../dist/mcp-clients.js";
 import { PaymentDraftToolError } from "../dist/payment-draft-domain.js";
 
 const reference = {
@@ -63,7 +64,11 @@ function harness({
   const events = [];
   const draftInputs = [];
   const textSources = [];
+  const waits = [];
   const service = new InvoiceDraftToolService({
+    async wait(milliseconds) {
+      waits.push(milliseconds);
+    },
     invoiceApi: {
       async createTextSource(identity, text) {
         textSources.push({ identity, text });
@@ -97,7 +102,7 @@ function harness({
       },
     },
   });
-  return { service, analysis, draftInputs, events, textSources };
+  return { service, analysis, draftInputs, events, textSources, waits };
 }
 
 test("source analysis records only technical analysis state", async () => {
@@ -266,9 +271,21 @@ test("provider validation details remain recoverable agent context", async () =>
   ]);
 });
 
-test("an unknown provider outcome is persisted for operator review", async () => {
-  const { service, analysis, events } = harness({
-    createDraft: async () => {
+test("an unknown outcome is recovered through an idempotent provider replay", async () => {
+  let attempt = 0;
+  const { service, analysis, draftInputs, events, waits } = harness({
+    createDraft: async ({ provider, inputRevisionId }) => {
+      attempt += 1;
+      if (attempt > 1) {
+        return {
+          schemaVersion: "1",
+          status: "draft_created",
+          provider,
+          inputRevisionId,
+          draftId: "draft-reconciled",
+          idempotentReplay: true,
+        };
+      }
       throw new PaymentDraftToolError(
         "wise",
         "wise_draft_outcome_unknown",
@@ -280,13 +297,97 @@ test("an unknown provider outcome is persisted for operator review", async () =>
   const result = await service.create(reference, analysis, { provider: "wise" });
 
   assert.deepEqual(result, {
-    status: "operator_required",
+    status: "draft_created",
     provider: "wise",
-    reason: "unknown_outcome",
-    deliveryId: "delivery-operator",
+    draftId: "draft-reconciled",
+    idempotentReplay: true,
+    deliveryId: "delivery-1",
   });
+  assert.equal(draftInputs.length, 2);
+  assert.deepEqual(waits, [1_000]);
   assert.deepEqual(events, [
     ["state", "creating_draft"],
-    ["operator", "unknown_outcome"],
+    ["receipt", "draft-reconciled"],
+  ]);
+});
+
+test("persistent ambiguity remains retryable without operator escalation", async () => {
+  const { service, analysis, draftInputs, events, waits } = harness({
+    createDraft: async () => {
+      throw new PaymentDraftToolError(
+        "wise",
+        "wise_draft_outcome_unknown",
+        "The provider response could not be verified.",
+      );
+    },
+  });
+
+  const result = await service.create(reference, analysis, { provider: "wise" });
+
+  assert.equal(result.status, "reconciliation_pending");
+  assert.equal(result.provider, "wise");
+  assert.equal(draftInputs.length, 3);
+  assert.deepEqual(waits, [1_000, 3_000]);
+  assert.deepEqual(events, [
+    ["state", "creating_draft"],
+    ["state", "analyzing"],
+  ]);
+});
+
+test("an ambiguous MCP timeout is reconciled with the same draft request", async () => {
+  let attempt = 0;
+  const { service, analysis, draftInputs, events, waits } = harness({
+    createDraft: async ({ provider, inputRevisionId }) => {
+      attempt += 1;
+      if (attempt === 1) throw new McpIntegrationError("timeout");
+      return {
+        schemaVersion: "1",
+        status: "draft_created",
+        provider,
+        inputRevisionId,
+        draftId: "draft-after-timeout",
+        idempotentReplay: true,
+      };
+    },
+  });
+
+  const result = await service.create(reference, analysis, { provider: "wise" });
+
+  assert.equal(result.status, "draft_created");
+  assert.equal(result.draftId, "draft-after-timeout");
+  assert.equal(result.idempotentReplay, true);
+  assert.equal(draftInputs.length, 2);
+  assert.equal(draftInputs[0].inputRevisionId, draftInputs[1].inputRevisionId);
+  assert.deepEqual(waits, [1_000]);
+  assert.deepEqual(events, [
+    ["state", "creating_draft"],
+    ["receipt", "draft-after-timeout"],
+  ]);
+});
+
+test("an idempotency conflict is never retried", async () => {
+  const { service, analysis, draftInputs, events, waits } = harness({
+    createDraft: async () => {
+      throw new PaymentDraftToolError(
+        "revolut",
+        "idempotency_conflict",
+        "The revision is already bound to different payment data.",
+      );
+    },
+  });
+
+  const result = await service.create(
+    reference,
+    analysis,
+    { provider: "revolut" },
+  );
+
+  assert.equal(result.status, "operator_required");
+  assert.equal(result.reason, "idempotency");
+  assert.equal(draftInputs.length, 1);
+  assert.deepEqual(waits, []);
+  assert.deepEqual(events, [
+    ["state", "creating_draft"],
+    ["operator", "idempotency"],
   ]);
 });

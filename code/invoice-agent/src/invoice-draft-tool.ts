@@ -34,6 +34,8 @@ const REQUIRED_DRAFT_FIELDS = [
   "currency",
   "paymentReference",
 ] as const satisfies readonly InvoiceField[];
+const RECONCILIATION_DELAYS_MS = [1_000, 3_000] as const;
+const RECONCILIATION_ATTEMPT_TIMEOUT_MS = 20_000;
 
 export const createInvoiceDraftToolInputSchema = z
   .object({
@@ -68,6 +70,11 @@ export type CreateInvoiceDraftToolResult =
   | { status: "source_required"; reason: string }
   | { status: "source_unavailable"; reason: string }
   | {
+      status: "reconciliation_pending";
+      provider: PaymentDraftProvider;
+      reason: string;
+    }
+  | {
       status: "operator_required";
       provider: PaymentDraftProvider;
       reason: DraftOperatorReason;
@@ -90,6 +97,7 @@ interface InvoiceDraftToolDependencies {
     | "saveDraftOperatorRequired"
   >;
   mcp: Pick<InvoiceMcpConnections, "analyzeInvoice" | "createInvoicePaymentDraft">;
+  wait?: (milliseconds: number) => Promise<void>;
 }
 
 function mergeInvoice(
@@ -139,6 +147,20 @@ function isRecoverableProviderError(error: PaymentDraftToolError): boolean {
   );
 }
 
+function isReconciliationCandidate(error: unknown): boolean {
+  if (error instanceof PaymentDraftToolError) {
+    return (
+      error.code === "draft_creation_in_progress" ||
+      error.code === "revolut_counterparty_creation_in_progress" ||
+      error.code.endsWith("_outcome_unknown") ||
+      error.code.endsWith("_verification_failed")
+    );
+  }
+  return error instanceof McpIntegrationError &&
+    error.code !== "auth" &&
+    error.code !== "tool_missing";
+}
+
 function providerQuestions(error: PaymentDraftToolError): {
   missingFields: string[];
   questions: string[];
@@ -165,7 +187,13 @@ function providerQuestions(error: PaymentDraftToolError): {
 }
 
 export class InvoiceDraftToolService {
-  constructor(private readonly dependencies: InvoiceDraftToolDependencies) {}
+  private readonly wait: (milliseconds: number) => Promise<void>;
+
+  constructor(private readonly dependencies: InvoiceDraftToolDependencies) {
+    this.wait = dependencies.wait ?? (async (milliseconds) => {
+      await new Promise<void>((resolve) => setTimeout(resolve, milliseconds));
+    });
+  }
 
   async openTextSource(
     identity: InvoiceSourceIdentity,
@@ -226,7 +254,7 @@ export class InvoiceDraftToolService {
 
     await this.recordState(reference, "creating_draft");
     try {
-      const result = await this.dependencies.mcp.createInvoicePaymentDraft({
+      const result = await this.createWithReconciliation({
         provider: input.provider,
         inputRevisionId: reference.inputRevisionId,
         invoice,
@@ -261,6 +289,15 @@ export class InvoiceDraftToolService {
           providerMessage: error.safeMessage,
         };
       }
+      if (isReconciliationCandidate(error)) {
+        await this.recordState(reference, "analyzing");
+        return {
+          status: "reconciliation_pending",
+          provider: input.provider,
+          reason:
+            "The bank has not yet returned a draft that can be verified. The same operation can be retried safely later.",
+        };
+      }
 
       const reason = error instanceof PaymentDraftToolError
         ? operatorReason(error)
@@ -274,6 +311,29 @@ export class InvoiceDraftToolService {
         input.provider,
         reason,
       );
+    }
+  }
+
+  private async createWithReconciliation(
+    input: Parameters<InvoiceMcpConnections["createInvoicePaymentDraft"]>[0],
+  ) {
+    let reconciliationAttempt = 0;
+    while (true) {
+      try {
+        return await this.dependencies.mcp.createInvoicePaymentDraft({
+          ...input,
+          ...(reconciliationAttempt > 0
+            ? { signal: AbortSignal.timeout(RECONCILIATION_ATTEMPT_TIMEOUT_MS) }
+            : {}),
+        });
+      } catch (error) {
+        const delay = RECONCILIATION_DELAYS_MS[reconciliationAttempt];
+        if (!isReconciliationCandidate(error) || delay === undefined) {
+          throw error;
+        }
+        reconciliationAttempt += 1;
+        await this.wait(delay);
+      }
     }
   }
 
