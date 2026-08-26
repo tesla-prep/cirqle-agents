@@ -90,7 +90,8 @@ export interface InvoiceDraftReference {
 interface InvoiceDraftToolDependencies {
   invoiceApi: Pick<
     InvoiceWorkerClient,
-    | "loadAnalysisInput"
+    | "loadAnalysisCache"
+    | "cacheAnalysisResult"
     | "createTextSource"
     | "recordRunState"
     | "saveDraftCreated"
@@ -215,14 +216,24 @@ export class InvoiceDraftToolService {
   async analyze(
     reference: InvoiceDraftReference,
   ): Promise<AnalyzeInvoiceResult> {
-    await this.recordState(reference, "analyzing");
-    const analysisInput = await this.dependencies.invoiceApi.loadAnalysisInput(
+    const cached = await this.dependencies.invoiceApi.loadAnalysisCache(
       reference,
     );
+    if (cached.status === "ready") return cached.result;
+    await this.recordState(reference, "analyzing");
+    const analysisInput = cached.input;
     if (analysisInput.inputRevisionId !== reference.inputRevisionId) {
       throw new Error("Invoice analysis input revision does not match the run.");
     }
-    return await this.dependencies.mcp.analyzeInvoice(analysisInput);
+    const result = await this.dependencies.mcp.analyzeInvoice(analysisInput);
+    if (result.inputRevisionId !== reference.inputRevisionId) {
+      throw new Error("Invoice analysis result revision does not match the run.");
+    }
+    await this.dependencies.invoiceApi.cacheAnalysisResult({
+      ...reference,
+      result,
+    });
+    return result;
   }
 
   async create(

@@ -65,6 +65,9 @@ function harness({
   const draftInputs = [];
   const textSources = [];
   const waits = [];
+  const cacheWrites = [];
+  let analysisCalls = 0;
+  let cachedAnalysis;
   const service = new InvoiceDraftToolService({
     async wait(milliseconds) {
       waits.push(milliseconds);
@@ -74,11 +77,20 @@ function harness({
         textSources.push({ identity, text });
         return { status: "created", ...reference };
       },
-      async loadAnalysisInput() {
-        return {
-          inputRevisionId: reference.inputRevisionId,
-          text: "Invoice 14114",
-        };
+      async loadAnalysisCache() {
+        return cachedAnalysis
+          ? { status: "ready", result: cachedAnalysis }
+          : {
+              status: "missing",
+              input: {
+                inputRevisionId: reference.inputRevisionId,
+                text: "Invoice 14114",
+              },
+            };
+      },
+      async cacheAnalysisResult({ result }) {
+        cachedAnalysis = result;
+        cacheWrites.push(result.inputRevisionId);
       },
       async recordRunState(status) {
         events.push(["state", status.state]);
@@ -94,6 +106,7 @@ function harness({
     },
     mcp: {
       async analyzeInvoice() {
+        analysisCalls += 1;
         return analysis;
       },
       async createInvoicePaymentDraft(input) {
@@ -102,15 +115,28 @@ function harness({
       },
     },
   });
-  return { service, analysis, draftInputs, events, textSources, waits };
+  return {
+    service,
+    analysis,
+    analysisCalls: () => analysisCalls,
+    cacheWrites,
+    draftInputs,
+    events,
+    textSources,
+    waits,
+  };
 }
 
-test("source analysis records only technical analysis state", async () => {
-  const { service, draftInputs, events } = harness();
+test("source analysis is cached by immutable revision", async () => {
+  const { service, analysisCalls, cacheWrites, draftInputs, events } = harness();
 
-  const result = await service.analyze(reference);
+  const first = await service.analyze(reference);
+  const second = await service.analyze(reference);
 
-  assert.equal(result.status, "analysis_complete");
+  assert.equal(first.status, "analysis_complete");
+  assert.deepEqual(second, first);
+  assert.equal(analysisCalls(), 1);
+  assert.deepEqual(cacheWrites, [reference.inputRevisionId]);
   assert.equal(draftInputs.length, 0);
   assert.deepEqual(events, [["state", "analyzing"]]);
 });

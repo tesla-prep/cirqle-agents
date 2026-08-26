@@ -1,6 +1,9 @@
 import { z } from "zod";
 
-import { analyzeInvoiceInputSchema } from "../invoice-domain.js";
+import {
+  analyzeInvoiceInputSchema,
+  analyzeInvoiceResultSchema,
+} from "../invoice-domain.js";
 import { paymentDraftProviderSchema } from "../payment-draft-domain.js";
 import {
   commandIdSchema,
@@ -46,7 +49,23 @@ export const commandResponseSchema = z
     commandId: commandIdSchema,
   })
   .strict();
-export const analysisInputResponseSchema = analyzeInvoiceInputSchema;
+export const analysisCacheResponseSchema = z.discriminatedUnion("status", [
+  z
+    .object({
+      status: z.literal("ready"),
+      result: analyzeInvoiceResultSchema,
+    })
+    .strict(),
+  z
+    .object({
+      status: z.literal("missing"),
+      input: analyzeInvoiceInputSchema,
+    })
+    .strict(),
+]);
+export const cacheAnalysisResponseSchema = z
+  .object({ status: z.enum(["stored", "existing"]) })
+  .strict();
 export const draftCreatedResponseSchema = z
   .object({ deliveryId: deliveryIdSchema })
   .strict();
