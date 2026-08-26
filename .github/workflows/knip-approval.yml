@@ -14,7 +14,7 @@ permissions:
 jobs:
   knip:
     name: Knip Approval
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, nebius-prod]
 
     steps:
       - uses: actions/checkout@v6

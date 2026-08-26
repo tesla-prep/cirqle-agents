@@ -29,7 +29,7 @@ jobs:
   deploy:
     name: Deploy production services (effects disabled by default)
     if: github.ref == 'refs/heads/main' && vars.STRIPE_PAYMENT_LINKS_DEPLOY_ENABLED == 'true'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, nebius-prod]
     timeout-minutes: 15
     environment: production
     env:
