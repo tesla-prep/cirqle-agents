@@ -168,6 +168,63 @@ test("routes a free-form follow-up to the open run without creating a new source
   });
 });
 
+test("a new MCP attachment supersedes an earlier source awaiting information", async () => {
+  const sourceCalls = [];
+  const temporalCalls = [];
+  const invoiceApi = {
+    async findOpenInvoiceRun() {
+      return {
+        status: "open",
+        state: "analyzing",
+        runId: "run-old",
+        snapshotId: "snapshot-old",
+        inputRevisionId: "revision-old",
+      };
+    },
+    async createAttachmentSource(identity, attachment, supplementalText) {
+      sourceCalls.push({ identity, attachment, supplementalText });
+      return {
+        status: "created",
+        runId: "run-new",
+        snapshotId: "snapshot-new",
+        inputRevisionId: "revision-new",
+      };
+    },
+  };
+  const temporal = {
+    async submitMcpTurn(_workflowInput, turn) {
+      temporalCalls.push(turn);
+      return {
+        message: "I'll use the new invoice.",
+        workedMs: 4,
+        outcome: "active",
+      };
+    },
+  };
+  const application = new InvoiceMcpApplication(
+    configuration,
+    invoiceApi,
+    temporal,
+  );
+
+  const result = await application.handleMcpConversation("entity-andrey", {
+    requestId: "request-new-invoice",
+    question: "Use this invoice instead",
+    attachment: {
+      mediaType: "application/pdf",
+      contentBase64: "JVBERg==",
+    },
+  });
+
+  assert.equal(result.status, "answered");
+  assert.equal(sourceCalls.length, 1);
+  assert.deepEqual(temporalCalls[0].invoiceReference, {
+    runId: "run-new",
+    snapshotId: "snapshot-new",
+    inputRevisionId: "revision-new",
+  });
+});
+
 test("rejects an attachment above the MCP context limit before starting a workflow", async () => {
   let temporalStarted = false;
   const application = new InvoiceMcpApplication(
