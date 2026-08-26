@@ -152,7 +152,9 @@ const providerFieldToInvoiceField = {
 
 export interface BankingClarification {
   fields: InvoiceField[];
-  questions: Array<{ field: InvoiceField; question: string }>;
+  missingFields: InvoiceField[];
+  invalidFields: InvoiceField[];
+  availableOptions: Partial<Record<InvoiceField, string[]>>;
 }
 
 function stringArray(value: unknown): string[] | undefined {
@@ -164,52 +166,13 @@ function unique<T>(values: T[]): T[] {
   return [...new Set(values)];
 }
 
-function bankingQuestion(
-  field: InvoiceField,
-  availableOptions: Readonly<Record<string, unknown>> | undefined,
-  providerNames: string[],
-): string {
-  const prompt: Record<InvoiceField, string> = {
-    supplierName: "Provide the supplier name.",
-    supplierAddress: "Provide the supplier address.",
-    supplierTaxId: "Provide the supplier tax number.",
-    supplierRegistrationId: "Provide the supplier registration number.",
-    paymentRecipientName: "Provide the payment recipient name.",
-    paymentRecipientEmail: "Provide the payment recipient email.",
-    paymentRecipientAccountType: "Provide the recipient account type.",
-    paymentRecipientAddressLine1: "Provide the recipient street and building number.",
-    paymentRecipientAddressCity: "Provide the recipient city.",
-    paymentRecipientAddressState: "Provide the recipient state or region.",
-    paymentRecipientAddressPostCode: "Provide the recipient post code.",
-    paymentRecipientAddressCountry: "Provide the two-letter ISO country code of the recipient address.",
-    invoiceNumber: "Provide the invoice number.",
-    invoiceDate: "Provide the invoice date.",
-    amount: "Provide the payment amount.",
-    currency: "Provide the payment currency.",
-    dueDate: "Provide the due date.",
-    paymentReference: "Provide the payment reference.",
-    paymentPurpose: "Provide the payment purpose.",
-    iban: "Provide the recipient IBAN.",
-    bicSwift: "Provide the BIC/SWIFT of the recipient bank.",
-    accountNumber: "Provide the recipient bank account number.",
-    routingCode: "Provide the routing code of the recipient bank.",
-    bankName: "Provide the recipient bank name.",
-    bankCountry: "Provide the two-letter ISO country code of the recipient bank.",
-  };
-  const options = unique(providerNames.flatMap((name) => stringArray(availableOptions?.[name]) ?? []));
-  return options.length > 0
-    ? `${prompt[field]} Allowed values: ${options.join(", ")}.`
-    : prompt[field];
-}
-
 export function parseBankingClarification(
   details: Readonly<Record<string, unknown>> | undefined,
 ): BankingClarification | undefined {
   if (!details) return undefined;
-  const requested = unique([
-    ...(stringArray(details.missingFields) ?? []),
-    ...(stringArray(details.invalidFields) ?? []),
-  ]);
+  const requestedMissing = unique(stringArray(details.missingFields) ?? []);
+  const requestedInvalid = unique(stringArray(details.invalidFields) ?? []);
+  const requested = unique([...requestedMissing, ...requestedInvalid]);
   if (requested.length === 0) return undefined;
   const mapped = requested.map(
     (field) => providerFieldToInvoiceField[field as keyof typeof providerFieldToInvoiceField],
@@ -217,21 +180,31 @@ export function parseBankingClarification(
   if (mapped.some((field) => field === undefined)) return undefined;
   const availableOptions = z.record(z.string(), z.unknown()).safeParse(details.availableOptions);
   const fields = unique(mapped as InvoiceField[]);
+  const mappedFields = (providerFields: string[]) => unique(providerFields.map(
+    (field) => providerFieldToInvoiceField[
+      field as keyof typeof providerFieldToInvoiceField
+    ],
+  ) as InvoiceField[]);
+  const mappedOptions: Partial<Record<InvoiceField, string[]>> = {};
+  if (availableOptions.success) {
+    for (const [providerField, values] of Object.entries(availableOptions.data)) {
+      const field = providerFieldToInvoiceField[
+        providerField as keyof typeof providerFieldToInvoiceField
+      ];
+      const parsedValues = stringArray(values);
+      if (field && parsedValues?.length) {
+        mappedOptions[field] = unique([
+          ...(mappedOptions[field] ?? []),
+          ...parsedValues,
+        ]);
+      }
+    }
+  }
   return {
     fields,
-    questions: fields.map((field) => ({
-      field,
-      question: bankingQuestion(
-        field,
-        availableOptions.success ? availableOptions.data : undefined,
-        requested.filter(
-          (providerField) =>
-            providerFieldToInvoiceField[
-              providerField as keyof typeof providerFieldToInvoiceField
-            ] === field,
-        ),
-      ),
-    })),
+    missingFields: mappedFields(requestedMissing),
+    invalidFields: mappedFields(requestedInvalid),
+    availableOptions: mappedOptions,
   };
 }
 

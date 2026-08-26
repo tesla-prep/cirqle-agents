@@ -290,7 +290,39 @@ test("provider validation details remain recoverable agent context", async () =>
 
   assert.equal(result.status, "needs_information");
   assert.deepEqual(result.missingFields, ["accountNumber", "routingCode"]);
-  assert.equal(result.questions.length, 2);
+  assert.deepEqual(result.invalidFields, []);
+  assert.deepEqual(result.questions, []);
+  assert.deepEqual(events, [
+    ["state", "creating_draft"],
+    ["state", "analyzing"],
+  ]);
+});
+
+test("provider validation distinguishes invalid data from missing data", async () => {
+  const { service, analysis, events } = harness({
+    createDraft: async () => {
+      throw new PaymentDraftToolError(
+        "mercury",
+        "invalid_params",
+        "Invoice routingCode is not a valid US ABA routing number.",
+        { invalidFields: ["routingCode"] },
+      );
+    },
+  });
+
+  const result = await service.create(
+    reference,
+    analysis,
+    { provider: "mercury" },
+  );
+
+  assert.equal(result.status, "needs_information");
+  assert.deepEqual(result.missingFields, []);
+  assert.deepEqual(result.invalidFields, ["routingCode"]);
+  assert.equal(
+    result.providerMessage,
+    "Invoice routingCode is not a valid US ABA routing number.",
+  );
   assert.deepEqual(events, [
     ["state", "creating_draft"],
     ["state", "analyzing"],

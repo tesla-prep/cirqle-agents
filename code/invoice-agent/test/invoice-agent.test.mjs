@@ -97,3 +97,42 @@ test("workedMs includes invoice analysis before the model turn", async () => {
     await runtime.close();
   }
 });
+
+test("the runtime never substitutes a canned user-facing message", async () => {
+  const runtime = new InvoiceAgentRuntime(
+    {
+      gbrainModelAuthToken: "synthetic-token",
+      gbrainModelBaseUrl: "https://gbrain.invalid/v1",
+      gbrainModelName: "synthetic-model",
+      limits: { maxModelTurns: 2, runTimeoutMs: 60_000 },
+    },
+    {
+      async analyze() {
+        return analysis();
+      },
+    },
+  );
+  runtime.runner = {
+    async run() {
+      return { finalOutput: "" };
+    },
+  };
+
+  try {
+    await assert.rejects(
+      runtime.run({
+        sourceIdentity: {
+          channel: "mcp",
+          actorId: "synthetic-client",
+          requestId: "synthetic-request",
+        },
+        invoiceReference: reference,
+        currentMessage: "Create a draft",
+        conversation: [],
+      }),
+      /returned no user-facing message/,
+    );
+  } finally {
+    await runtime.close();
+  }
+});
