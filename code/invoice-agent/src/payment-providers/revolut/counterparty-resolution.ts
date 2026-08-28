@@ -306,11 +306,10 @@ export async function resolveCounterparty(
   engine: PaymentDraftDatabase,
   client: RevolutClient,
   invoice: ValidatedInvoice,
-  fields: RevolutCounterpartyField[],
+  createRequest: CreateRevolutCounterpartyRequest,
   existing: ResolvedCounterparty | null,
 ): Promise<ResolvedCounterparty> {
   if (existing) return verifyCounterparty(client, existing.counterpartyId, invoice);
-  const createRequest = buildCounterpartyRequest(fields, invoice);
 
   const recipientFingerprint = fingerprint(
     invoice.normalizedRecipientName,

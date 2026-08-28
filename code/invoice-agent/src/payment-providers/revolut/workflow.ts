@@ -9,6 +9,7 @@ import {
   type RevolutPaymentDraft,
 } from './client.js';
 import {
+  buildCounterpartyRequest,
   chooseExactCounterparty,
   findExactCounterparties,
   mapCounterpartyFieldValue,
@@ -170,7 +171,7 @@ export async function createRevolutInvoicePaymentDraft(
     context.engine,
     client,
     invoice,
-    preconditions.fields,
+    buildCounterpartyRequest(preconditions.fields, invoice),
     existingCounterparty,
   );
 
