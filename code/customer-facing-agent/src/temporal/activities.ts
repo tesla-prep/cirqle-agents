@@ -28,6 +28,8 @@ export function createCustomerFacingActivities(input: {
         phone: turn.identifiers.phone,
         crmIdentity: turn.identifiers.crmIdentity,
       }),
+    getCurrentProviderOwner: async contactId =>
+      await input.respondIo.getCurrentProviderOwner(contactId),
     recordAutomationPermission: async record =>
       await input.capabilities.recordAutomationPermission(record),
     recordRoutingDecision: async decision =>
@@ -76,6 +78,8 @@ export function createCustomerFacingActivities(input: {
         recordedAt: command.recordedAt,
         turn: command.turn,
       }),
+    addInternalHandoffComment: async command =>
+      await input.respondIo.addInternalComment(command),
     recordConversationOutcome: async outcome =>
       await input.capabilities.recordConversationOutcome(outcome),
     prepareRecoveryNudge: async command =>

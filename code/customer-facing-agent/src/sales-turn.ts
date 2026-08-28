@@ -8,12 +8,7 @@ import type {
 } from "./contracts.js";
 import {
   salesOutcome,
-  salesPolicyHandoffOutcome,
 } from "./conversation-outcomes.js";
-import {
-  negativeCustomerSentiment,
-  salesRequiresHuman,
-} from "./customer-guardrails.js";
 import { validateGroundedProposal } from "./destination-responder.js";
 import {
   approvePresentation,
@@ -22,6 +17,7 @@ import {
   type DestinationTurnContext,
   type DestinationTurnInput,
 } from "./destination-turn.js";
+import { salesAutomationFromContent } from "./sales-conversion-goals.js";
 
 /** A new generation starts qualification over: earlier answers may be stale. */
 function salesStateForGeneration(
@@ -71,33 +67,29 @@ export async function prepareSalesTurn(
   content: AgentContentSnapshot,
   guidelines: CommunicationGuidelinesSnapshot,
 ): Promise<DestinationTurnResult> {
-  const configuration = context.configuration.salesAutomation;
+  const configuration = salesAutomationFromContent(
+    content,
+    context.configuration.salesAutomation,
+  );
   const state = salesStateForGeneration(
     input.state,
     input.conversationGenerationId,
   );
   const active = { ...input, state };
   const customerText = input.turn.text;
-  if (negativeCustomerSentiment(customerText)) {
+  const handoff = await context.responder.assessHandoff({
+    destination: "sales",
+    turn: input.turn,
+    history: input.history,
+  });
+  if (handoff.action === "handoff") {
     return handoffTurn(
       active,
       decisionId,
-      "negative_or_uncertain_sentiment",
-      content.snapshotId,
-    );
-  }
-  if (salesRequiresHuman(customerText)) {
-    return handoffTurn(
-      active,
-      decisionId,
-      "policy_requires_human",
+      handoff.reason ?? "policy_requires_human",
       content.snapshotId,
       {
-        crmOutcome: salesPolicyHandoffOutcome(
-          decisionId,
-          input.turn,
-          customerText,
-        ),
+        summaryEnglish: handoff.summaryEnglish,
       },
     );
   }
@@ -125,14 +117,23 @@ export async function prepareSalesTurn(
     sources,
     customerText,
     allowedQualificationFields: new Set(configuration.qualificationFields),
-    allowedConversionGoals: new Set(configuration.conversionGoalIds),
+    allowedConversionGoals: new Set(
+      configuration.conversionGoals
+        .filter(goal => goal.enabled)
+        .map(goal => goal.id),
+    ),
   });
-  if (
-    !grounding.approved ||
-    proposal.action === "handoff" ||
-    proposal.reply == null
-  ) {
+  if (!grounding.approved) {
     return handoffTurn(input, decisionId, "grounding_failed", content.snapshotId);
+  }
+  if (proposal.action === "handoff" || proposal.reply == null) {
+    return handoffTurn(
+      active,
+      decisionId,
+      "policy_requires_human",
+      content.snapshotId,
+      { summaryEnglish: proposal.handoffReason },
+    );
   }
   const qualification = { ...state.sales.qualification };
   for (const [field, value] of Object.entries(proposal.qualificationUpdates)) {
@@ -145,13 +146,20 @@ export async function prepareSalesTurn(
   }
   const selectedGoalId =
     proposal.conversionGoalId ?? state.sales.selectedGoalId;
+  const selectedGoal = proposal.conversionGoalId == null
+    ? null
+    : configuration.conversionGoals.find(
+        goal => goal.enabled && goal.id === proposal.conversionGoalId,
+      ) ?? null;
   const goalChanged =
     state.sales.selectedGoalId != null &&
     proposal.conversionGoalId != null &&
     proposal.conversionGoalId !== state.sales.selectedGoalId;
-  const goalMissesRequiredFields =
-    selectedGoalId != null &&
-    configuration.requiredQualificationFields.some(
+  const goalMissesRequiredFields = selectedGoal != null &&
+    [
+      ...configuration.requiredQualificationFields,
+      ...selectedGoal.requiredQualificationFields,
+    ].some(
       field => qualification[field] == null,
     );
   const asksAnsweredField =
@@ -163,6 +171,29 @@ export async function prepareSalesTurn(
       decisionId,
       "policy_requires_human",
       content.snapshotId,
+    );
+  }
+  const nextState: DestinationConversationState = {
+    ...state,
+    sales: {
+      ...state.sales,
+      conversationGenerationId: input.conversationGenerationId,
+      qualification,
+      selectedGoalId,
+    },
+  };
+  if (selectedGoal != null) {
+    return handoffTurn(
+      { ...input, state: nextState },
+      decisionId,
+      "policy_requires_human",
+      content.snapshotId,
+      {
+        state: nextState,
+        summaryEnglish:
+          `The customer reached the "${selectedGoal.name}" conversion goal. ` +
+          selectedGoal.eligibility,
+      },
     );
   }
   const presentation = approvePresentation(
@@ -181,15 +212,7 @@ export async function prepareSalesTurn(
   }
   const asksQualification = proposal.reply.includes("?");
   return {
-    state: {
-      ...state,
-      sales: {
-        ...state.sales,
-        conversationGenerationId: input.conversationGenerationId,
-        qualification,
-        selectedGoalId,
-      },
-    },
+    state: nextState,
     plan: {
       decisionId,
       destination: "sales",

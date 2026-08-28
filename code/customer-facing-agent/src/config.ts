@@ -335,11 +335,19 @@ export type RespondIoAssigneeConfiguration = {
 export type SalesAutomationConfiguration = {
   qualificationFields: readonly string[];
   requiredQualificationFields: readonly string[];
-  conversionGoalIds: readonly string[];
+  conversionGoals: readonly SalesConversionGoalConfiguration[];
   recoveryPolicy: {
     chatDelayMinutes: number;
     emailDelayMinutes: number;
   };
+};
+
+export type SalesConversionGoalConfiguration = {
+  id: string;
+  name: string;
+  enabled: boolean;
+  eligibility: string;
+  requiredQualificationFields: readonly string[];
 };
 
 export type CustomerFacingConfiguration = {
@@ -585,9 +593,15 @@ export function readCustomerFacingConfiguration(
         requiredQualificationFields: inspectConfigurationList(
           value.CUSTOMER_FACING_SALES_REQUIRED_QUALIFICATION_FIELDS,
         ).items,
-        conversionGoalIds: inspectConfigurationList(
+        conversionGoals: inspectConfigurationList(
           value.CUSTOMER_FACING_SALES_CONVERSION_GOAL_IDS,
-        ).items,
+        ).items.map(id => ({
+          id,
+          name: id,
+          enabled: true,
+          eligibility: "A sales manager should review this outcome.",
+          requiredQualificationFields: [],
+        })),
         recoveryPolicy: {
           chatDelayMinutes:
             value.CUSTOMER_FACING_SALES_CHAT_FOLLOW_UP_MINUTES,

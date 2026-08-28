@@ -13,7 +13,10 @@ import type {
   InboundCustomerMessage,
   RoutingHistoryEntry,
 } from "./contracts.js";
-import { handoffOutcome } from "./conversation-outcomes.js";
+import {
+  formatHandoffContext,
+  handoffOutcome,
+} from "./conversation-outcomes.js";
 import type {
   DestinationResponder,
   GroundingSource,
@@ -93,9 +96,8 @@ function contentText(payload: unknown): string {
 }
 
 /**
- * Hands the turn to a person. Rollout and capability gaps are the agent's own
- * problem, so they carry no CRM outcome; every other reason is a real
- * conversation a person now owns.
+ * Hands the turn to a person and builds the same internal context for both
+ * Respond.io and CRM, including when the reason is an unavailable capability.
  */
 export function handoffTurn(
   input: DestinationTurnInput,
@@ -104,29 +106,43 @@ export function handoffTurn(
   contentSnapshotId: string | null,
   options: {
     state?: DestinationConversationState;
-    acknowledgement?: Extract<
-      DestinationTurnPlan,
-      { status: "handoff" }
-    >["acknowledgement"];
     crmOutcome?: ConversationOutcome;
+    summaryEnglish?: string | null;
   } = {},
 ): DestinationTurnResult {
+  const state = options.state ?? input.state;
+  const handoffContext = formatHandoffContext({
+    destination: input.destination,
+    reason,
+    ...(options.summaryEnglish !== undefined
+      ? { summaryEnglish: options.summaryEnglish }
+      : {}),
+    turn: input.turn,
+    state,
+  });
   return {
-    state: options.state ?? input.state,
+    state,
     plan: {
       decisionId,
       destination: input.destination,
       status: "handoff",
+      handoffContext,
       reason,
       contentSnapshotId,
       guidelinesResourceVersion: null,
       crmOutcome:
         options.crmOutcome ??
-        (reason === "rollout_disabled" || reason === "capability_unavailable"
-          ? null
-          : handoffOutcome(decisionId, input.destination, input.turn)),
+        handoffOutcome(
+          decisionId,
+          input.destination,
+          input.turn,
+          handoffContext,
+          input.destination === "support"
+            ? state.support.identityBinding?.customerRecordId ?? null
+            : null,
+          state,
+        ),
       recoveryNudge: null,
-      acknowledgement: options.acknowledgement ?? null,
     },
   };
 }

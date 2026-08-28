@@ -9,6 +9,7 @@ import type { CustomerFacingConfiguration } from "./config.js";
 import {
   providerEffectReceipt,
   type InboundCustomerMessage,
+  type ProviderOwner,
   type ProviderEffectReceipt,
   type ReceptionDestination,
   type RoutingHistoryEntry,
@@ -68,6 +69,21 @@ export class RespondIoGateway {
       if (error instanceof RespondIoGatewayError) throw error;
       throw new RespondIoGatewayError("auth");
     }
+  }
+
+  async getCurrentProviderOwner(
+    contactId: number,
+  ): Promise<ProviderOwner> {
+    const contact = await this.client.contacts.get(contactIdentifier(contactId));
+    const assigneeId = contact.assignee?.id;
+    if (assigneeId == null) return "unassigned";
+    if (assigneeId === this.assignees.reception) return "reception";
+    if (assigneeId === this.assignees.sales) return "sales";
+    if (assigneeId === this.assignees.support) return "support";
+    if (Object.values(this.assignees.humanByChannel).includes(assigneeId)) {
+      return "human";
+    }
+    return "unrecognized";
   }
 
   async ensureAssignment(input: {
@@ -138,6 +154,15 @@ export class RespondIoGateway {
     recordedAt: string;
   }): Promise<ProviderEffectReceipt> {
     return this.sendReply(input, "agent_reply");
+  }
+
+  async addInternalComment(input: {
+    contactId: number;
+    text: string;
+  }): Promise<void> {
+    await this.client.comments.create(contactIdentifier(input.contactId), {
+      text: input.text,
+    });
   }
 
   private async sendReply(

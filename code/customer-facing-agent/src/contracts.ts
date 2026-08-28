@@ -287,8 +287,8 @@ type CustomerIdentityBinding = {
 
 type SupportIdentityChallenge = {
   conversationGenerationId: string;
-  customerRecordId: string;
-  sourceVersion: string;
+  customerRecordId: string | null;
+  sourceVersion: string | null;
   pendingTurn: InboundCustomerMessage;
 };
 
@@ -310,6 +310,7 @@ export type DestinationConversationState = {
     identityChallenge: SupportIdentityChallenge | null;
     deescalationLatched: boolean;
     deescalationGenerationId: string | null;
+    diagnosticQuestionsAsked: readonly string[];
   };
 };
 
@@ -325,6 +326,7 @@ export const initialDestinationConversationState: DestinationConversationState =
     identityChallenge: null,
     deescalationLatched: false,
     deescalationGenerationId: null,
+    diagnosticQuestionsAsked: [],
   },
 };
 
@@ -365,13 +367,14 @@ export type DestinationTurnPlan =
     })
   | (DestinationPlanBase & {
       status: "handoff";
-      acknowledgement: {
-        text: string;
-        guidelinesResourceVersion: string;
-      } | null;
+      handoffContext: string;
       reason:
         | "rollout_disabled"
         | "content_not_ready"
+        | "explicit_human_request"
+        | "callback_requested"
+        | "ready_to_pay"
+        | "objection"
         | "identity_unavailable"
         | "identity_ambiguous"
         | "commercial_or_account_action"

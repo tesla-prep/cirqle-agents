@@ -60,6 +60,7 @@ const {
   assessReceptionPurpose,
   getRespondRoutingHistory,
   getCustomerRoutingStatus,
+  getCurrentProviderOwner,
   prepareReceptionAcknowledgement,
 } = proxyActivities<
   Pick<
@@ -67,6 +68,7 @@ const {
     | "assessReceptionPurpose"
     | "getRespondRoutingHistory"
     | "getCustomerRoutingStatus"
+    | "getCurrentProviderOwner"
     | "prepareReceptionAcknowledgement"
   >
 >(READ_OPTIONS);
@@ -109,6 +111,10 @@ const { sendRespondAcknowledgement, sendAgentReply } = proxyActivities<
   Pick<CustomerFacingActivities, "sendRespondAcknowledgement" | "sendAgentReply">
 >(SEND_ONCE_OPTIONS);
 
+const { addInternalHandoffComment } = proxyActivities<
+  Pick<CustomerFacingActivities, "addInternalHandoffComment">
+>(SEND_ONCE_OPTIONS);
+
 const {
   reconcileAgentReply,
   reconcileRespondAcknowledgement,
@@ -138,6 +144,7 @@ const activities: CustomerFacingActivities = {
   assessReceptionPurpose,
   getRespondRoutingHistory,
   getCustomerRoutingStatus,
+  getCurrentProviderOwner,
   prepareReceptionAcknowledgement,
   recordAutomationPermission,
   recordRoutingDecision,
@@ -146,6 +153,7 @@ const activities: CustomerFacingActivities = {
   recordDestinationActivation,
   ensureRespondAssignment,
   ensureDestinationHandoff,
+  addInternalHandoffComment,
   recordConversationOutcome,
   prepareDestinationTurn,
   revalidateDestinationReply,

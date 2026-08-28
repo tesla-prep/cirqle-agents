@@ -19,13 +19,6 @@ export function identityChallengeCopy(channel: CommunicationChannel): string {
   );
 }
 
-export function deescalationCopy(channel: CommunicationChannel): string {
-  return frameForChannel(
-    channel,
-    "I’m sorry this has been frustrating. I’ll bring in a member of our team to help.",
-  );
-}
-
 export function recoveryNudgeCopy(channel: CommunicationChannel): string {
   return frameForChannel(channel, "Would you like to continue?");
 }

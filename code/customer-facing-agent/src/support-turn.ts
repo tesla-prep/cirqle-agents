@@ -1,4 +1,4 @@
-import { deescalationCopy, identityChallengeCopy } from "./channel-copy.js";
+import { identityChallengeCopy } from "./channel-copy.js";
 import type { CommunicationGuidelinesSnapshot } from "./communication-guidelines.js";
 import type {
   AgentContentSnapshot,
@@ -9,13 +9,7 @@ import type {
 } from "./contracts.js";
 import { supportOutcome } from "./conversation-outcomes.js";
 import {
-  commercialOrAccountAction,
-  negativeCustomerSentiment,
-} from "./customer-guardrails.js";
-import {
-  customerIdentifiers,
   identityFromText,
-  matchesRecordIdentity,
 } from "./customer-identity.js";
 import { validateGroundedProposal } from "./destination-responder.js";
 import type { GroundingSource } from "./destination-responder.js";
@@ -59,6 +53,7 @@ function supportStateForGeneration(
         identityChallenge: null,
         deescalationLatched: false,
         deescalationGenerationId: conversationGenerationId,
+        diagnosticQuestionsAsked: [],
       };
 }
 
@@ -86,7 +81,10 @@ async function resolveIdentity(
       email: null,
       phone: null,
       crmIdentity: `hubspot:${existing.customerRecordId}`,
-    });
+    }).catch(() => null);
+    if (record == null) {
+      return { kind: "ready", binding: existing, record: null, turn: input.turn };
+    }
     if (record.outcome === "ambiguous") {
       return { kind: "handoff", reason: "identity_ambiguous" };
     }
@@ -117,7 +115,8 @@ async function resolveIdentity(
     }
     if (
       record.outcome !== "matched" ||
-      record.record.recordId !== challenge.customerRecordId
+      (challenge.customerRecordId != null &&
+        record.record.recordId !== challenge.customerRecordId)
     ) {
       return { kind: "handoff", reason: "identity_unavailable" };
     }
@@ -144,44 +143,40 @@ async function resolveIdentity(
   if (record.outcome === "ambiguous") {
     return { kind: "handoff", reason: "identity_ambiguous" };
   }
-  if (record.outcome !== "matched" || customerIdentifiers(record).length === 0) {
-    return { kind: "handoff", reason: "identity_unavailable" };
-  }
-  if (matchesRecordIdentity(input.turn.text, record)) {
+  if (record.outcome === "no_match") {
     return {
-      kind: "ready",
-      binding: {
+      kind: "challenge",
+      challenge: {
         conversationGenerationId: input.conversationGenerationId,
-        providerContactReference: String(input.turn.contactId),
-        customerRecordId: record.record.recordId,
+        customerRecordId: null,
         sourceVersion: record.sourceVersion,
-        confirmedAt: input.evaluatedAt,
+        pendingTurn: input.turn,
       },
-      record,
-      turn: input.turn,
     };
   }
+  if (record.outcome !== "matched") {
+    return { kind: "handoff", reason: "identity_unavailable" };
+  }
   return {
-    kind: "challenge",
-    challenge: {
+    kind: "ready",
+    binding: {
       conversationGenerationId: input.conversationGenerationId,
+      providerContactReference: String(input.turn.contactId),
       customerRecordId: record.record.recordId,
       sourceVersion: record.sourceVersion,
-      pendingTurn: input.turn,
+      confirmedAt: input.evaluatedAt,
     },
+    record,
+    turn: input.turn,
   };
 }
 
-/** Once a customer is upset, the agent apologises and stops answering. */
 function deescalationHandoff(
-  context: DestinationTurnContext,
   input: DestinationTurnInput,
   decisionId: string,
   contentSnapshotId: string,
-  guidelines: CommunicationGuidelinesSnapshot,
+  summaryEnglish: string | null,
 ): DestinationTurnResult {
-  const text = deescalationCopy(input.turn.channel);
-  const presentation = approvePresentation(context, input, text, guidelines);
   return handoffTurn(
     input,
     decisionId,
@@ -197,9 +192,7 @@ function deescalationHandoff(
           deescalationGenerationId: input.conversationGenerationId,
         },
       },
-      acknowledgement: presentation.approved
-        ? { text, guidelinesResourceVersion: presentation.resourceVersion }
-        : null,
+      summaryEnglish,
     },
   );
 }
@@ -216,23 +209,34 @@ export async function prepareSupportTurn(
     input.conversationGenerationId,
   );
   const active = { ...input, state: { ...input.state, support } };
-  const customerText = input.turn.text;
-  if (support.deescalationLatched || negativeCustomerSentiment(customerText)) {
+  if (support.deescalationLatched) {
     return deescalationHandoff(
-      context,
       active,
       decisionId,
       content.snapshotId,
-      guidelines,
+      "A previous negative or uncertain turn already stopped automation.",
     );
   }
-  if (commercialOrAccountAction(customerText)) {
-    return handoffTurn(
-      active,
-      decisionId,
-      "commercial_or_account_action",
-      content.snapshotId,
-    );
+  const handoff = await context.responder.assessHandoff({
+    destination: "support",
+    turn: input.turn,
+    history: input.history,
+  });
+  if (handoff.action === "handoff") {
+    return handoff.reason === "negative_or_uncertain_sentiment"
+      ? deescalationHandoff(
+          active,
+          decisionId,
+          content.snapshotId,
+          handoff.summaryEnglish,
+        )
+      : handoffTurn(
+          active,
+          decisionId,
+          handoff.reason ?? "policy_requires_human",
+          content.snapshotId,
+          { summaryEnglish: handoff.summaryEnglish },
+        );
   }
   const identity = await resolveIdentity(context, active);
   if (identity.kind === "handoff") {
@@ -277,20 +281,26 @@ export async function prepareSupportTurn(
   if (identity.record != null) {
     sources.push(customerRecordSource(identity.record));
   }
-  await context.capabilities.recordCustomerIdentityBinding(identity.binding);
-  const knowledge = await context.capabilities.searchCustomerKnowledge({
-    query: turn.text,
-    contactId: turn.contactId,
-    conversationGenerationId: input.conversationGenerationId,
-    customerRecordId: identity.binding.customerRecordId,
-    identityBindingConfirmedAt: identity.binding.confirmedAt,
-  });
-  sources.push(
-    ...knowledge.results.map(result => ({
-      sourceId: `gbrain:${knowledge.snapshotId}:${result.sourceId}:${result.contentHash}`,
-      text: result.text,
-    })),
-  );
+  await context.capabilities
+    .recordCustomerIdentityBinding(identity.binding)
+    .catch(() => undefined);
+  const knowledge = await context.capabilities
+    .searchCustomerKnowledge({
+      query: turn.text,
+      contactId: turn.contactId,
+      conversationGenerationId: input.conversationGenerationId,
+      customerRecordId: identity.binding.customerRecordId,
+      identityBindingConfirmedAt: identity.binding.confirmedAt,
+    })
+    .catch(() => null);
+  if (knowledge != null) {
+    sources.push(
+      ...knowledge.results.map(result => ({
+        sourceId: `gbrain:${knowledge.snapshotId}:${result.sourceId}:${result.contentHash}`,
+        text: result.text,
+      })),
+    );
+  }
   const proposal = await context.responder.respond({
     destination: "support",
     turn,
@@ -302,11 +312,11 @@ export async function prepareSupportTurn(
   });
   if (proposal.sentiment === "negative" || proposal.sentiment === "uncertain") {
     return deescalationHandoff(
-      context,
       active,
       decisionId,
       content.snapshotId,
-      guidelines,
+      proposal.handoffReason ??
+        "The response assessment found negative or uncertain sentiment.",
     );
   }
   const grounding = validateGroundedProposal({
@@ -321,6 +331,16 @@ export async function prepareSupportTurn(
     !grounding.approved ||
     proposal.action === "handoff" ||
     proposal.reply == null
+  ) {
+    return handoffTurn(input, decisionId, "grounding_failed", content.snapshotId);
+  }
+  const diagnosticQuestion = questionFrom(proposal.reply);
+  if (
+    diagnosticQuestion != null &&
+    support.diagnosticQuestionsAsked.some(
+      question => normalizedQuestion(question) ===
+        normalizedQuestion(diagnosticQuestion),
+    )
   ) {
     return handoffTurn(input, decisionId, "grounding_failed", content.snapshotId);
   }
@@ -346,13 +366,16 @@ export async function prepareSupportTurn(
         identityChallenge: null,
         deescalationLatched: false,
         deescalationGenerationId: input.conversationGenerationId,
+        diagnosticQuestionsAsked: diagnosticQuestion != null
+          ? [...support.diagnosticQuestionsAsked, diagnosticQuestion].slice(-20)
+          : support.diagnosticQuestionsAsked,
       },
     },
     plan: {
       decisionId,
       destination: "support",
       status: "reply",
-      reason: proposal.reply.includes("?")
+      reason: diagnosticQuestion != null
         ? "qualification_question"
         : "grounded_answer",
       text: proposal.reply,
@@ -366,4 +389,19 @@ export async function prepareSupportTurn(
       recoveryNudge: null,
     },
   };
+}
+
+function questionFrom(text: string): string | null {
+  const end = text.indexOf("?");
+  if (end < 0) return null;
+  const start = Math.max(
+    text.lastIndexOf(".", end),
+    text.lastIndexOf("!", end),
+    text.lastIndexOf("\n", end),
+  );
+  return text.slice(start + 1, end + 1).trim() || null;
+}
+
+function normalizedQuestion(text: string): string {
+  return text.toLocaleLowerCase().replace(/\s+/g, " ").trim();
 }

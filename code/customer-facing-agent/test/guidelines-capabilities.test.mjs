@@ -294,7 +294,7 @@ test("every remote tool is granted by exactly one capability server", () => {
   );
 });
 
-test("Agent Content enforces required Sales Knowledge and optional Support Knowledge", () => {
+test("Agent Content accepts optional Sales Automation Settings and Support Knowledge", () => {
   const version = slot => {
     const payload = slot;
     return {
@@ -316,12 +316,11 @@ test("Agent Content enforces required Sales Knowledge and optional Support Knowl
   };
 
   assert.equal(validateAgentContentSnapshot(snapshot, "sales"), snapshot);
-  assert.throws(
+  assert.doesNotThrow(
     () => validateAgentContentSnapshot({
       ...snapshot,
       versions: [...snapshot.versions, version("sales_configuration")],
     }, "sales"),
-    CustomerCapabilityError,
   );
   assert.doesNotThrow(() => validateAgentContentSnapshot({
     ...snapshot,

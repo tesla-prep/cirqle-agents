@@ -88,6 +88,7 @@ export class CustomerConversation {
   private destinationState: DestinationConversationState;
   private lastDestinationPlan: DestinationTurnPlan | null;
   private pending: PendingRecoveryNudge | null;
+  private latestCustomerTurn: InboundCustomerMessage | null;
   private lastFailure: string | null;
 
   constructor(
@@ -106,10 +107,20 @@ export class CustomerConversation {
     this.processedEvents = carry?.processedEventCount ?? 0;
     this.lastRoutingDecision = carry?.lastRoutingDecision ?? null;
     this.lastDestinationActivation = carry?.lastDestinationActivation ?? null;
-    this.destinationState =
-      carry?.destinationState ?? initialDestinationConversationState;
+    const carriedDestinationState = carry?.destinationState;
+    this.destinationState = carriedDestinationState == null
+      ? initialDestinationConversationState
+      : {
+          ...carriedDestinationState,
+          support: {
+            ...carriedDestinationState.support,
+            diagnosticQuestionsAsked:
+              carriedDestinationState.support.diagnosticQuestionsAsked ?? [],
+          },
+        };
     this.lastDestinationPlan = carry?.lastDestinationPlan ?? null;
     this.pending = carry?.pendingRecoveryNudge ?? null;
+    this.latestCustomerTurn = carry?.latestCustomerTurn ?? null;
     this.lastFailure = carry?.lastFailure ?? null;
   }
 
@@ -172,6 +183,7 @@ export class CustomerConversation {
       destinationState: this.destinationState,
       lastDestinationPlan: this.lastDestinationPlan,
       pendingRecoveryNudge: this.pending,
+      latestCustomerTurn: this.latestCustomerTurn,
       lastFailure: this.lastFailure,
     };
   }
@@ -186,22 +198,15 @@ export class CustomerConversation {
   }
 
   private async processEvent(event: CustomerConversationEvent): Promise<void> {
+    if (event.kind === "assignment_changed") {
+      await this.processAssignmentChange(event);
+      return;
+    }
     this.humanControl = applyProviderAssignment(
       this.humanControl,
       event.providerOwner,
       event.occurredAt,
     );
-    if (event.kind === "assignment_changed") {
-      this.automatedOwner = this.humanControl.humanControlled
-        ? null
-        : event.providerOwner === "sales" || event.providerOwner === "support"
-          ? event.providerOwner
-          : null;
-      if (this.humanControl.humanControlled) {
-        await this.persistHumanControl(event, false, this.takeoverReason());
-      }
-      return;
-    }
     if (event.kind === "operator_message") {
       this.humanControl = applyOperatorTakeover(
         this.humanControl,
@@ -212,6 +217,7 @@ export class CustomerConversation {
       return;
     }
     if (this.processedTurnIds.has(event.turnId)) return;
+    this.latestCustomerTurn = event;
     this.pending = null;
     this.processedTurnIds.add(event.turnId);
     this.generation = advanceConversationGeneration(
@@ -266,6 +272,83 @@ export class CustomerConversation {
       return;
     }
     await this.processReceptionTurn(event, this.generation.id);
+  }
+
+  private async processAssignmentChange(
+    event: Extract<CustomerConversationEvent, { kind: "assignment_changed" }>,
+  ): Promise<void> {
+    let verifiedOwner: CustomerConversationEvent["providerOwner"];
+    try {
+      verifiedOwner = await this.activities.getCurrentProviderOwner(
+        event.contactId,
+      );
+    } catch {
+      this.lastFailure = "assignment_verification_unavailable";
+      return;
+    }
+    if (verifiedOwner !== event.providerOwner) return;
+    const previousOwner = this.automatedOwner;
+    const wasHumanControlled = this.humanControl.humanControlled;
+    const destination =
+      event.providerOwner === "reception" ||
+      event.providerOwner === "sales" ||
+      event.providerOwner === "support"
+        ? event.providerOwner
+        : null;
+    if (destination == null) {
+      this.humanControl = applyProviderAssignment(
+        this.humanControl,
+        event.providerOwner,
+        event.occurredAt,
+      );
+      this.automatedOwner = null;
+      if (this.humanControl.humanControlled) {
+        await this.persistHumanControl(event, false, this.takeoverReason());
+      }
+      return;
+    }
+
+    this.humanControl = initialHumanControlState;
+    this.takeoverBarrier = false;
+    this.automatedOwner = destination === "reception" ? null : destination;
+    if (
+      !(await this.persistHumanControl(event, true, "automation_available")) ||
+      this.latestCustomerTurn == null ||
+      (!wasHumanControlled &&
+        destination !== "reception" &&
+        previousOwner === destination)
+    ) {
+      return;
+    }
+    const generationId =
+      this.generation?.id ?? `generation:${this.latestCustomerTurn.eventId}`;
+    this.destinationState = {
+      ...this.destinationState,
+      support: {
+        ...this.destinationState.support,
+        deescalationLatched: false,
+        deescalationGenerationId: generationId,
+      },
+    };
+    const reroutedTurn: InboundCustomerMessage = {
+      ...this.latestCustomerTurn,
+      eventId: `${this.latestCustomerTurn.eventId}:reroute:${event.eventId}`,
+      providerOwner: destination,
+    };
+    if (destination === "reception") {
+      await this.processReceptionTurn(reroutedTurn, generationId);
+      return;
+    }
+    const activation = createAssignedOwnerActivation({
+      destination,
+      conversationGenerationId: generationId,
+      originalTurn: reroutedTurn,
+      activatedAt: this.now(),
+      existingActivationIds: this.activationIds,
+    });
+    if (activation && (await this.activateDestination(activation))) {
+      await this.processDestinationTurn(activation);
+    }
   }
 
   private takeoverReason(): AutomationPermissionRecord["reason"] {
@@ -403,68 +486,6 @@ export class CustomerConversation {
     }
   }
 
-  private async sendHandoffAcknowledgement(
-    plan: Extract<DestinationTurnPlan, { status: "handoff" }>,
-    activation: DestinationActivation,
-  ): Promise<void> {
-    const acknowledgement = plan.acknowledgement;
-    if (
-      acknowledgement == null ||
-      plan.contentSnapshotId == null ||
-      this.takeoverBarrier
-    ) {
-      return;
-    }
-    let approved: boolean;
-    try {
-      approved = await this.activities.revalidateDestinationReply({
-        destination: plan.destination,
-        reason: "identity_confirmation",
-        conversationGenerationId: activation.conversationGenerationId,
-        turn: activation.originalTurn,
-        state: this.destinationState,
-        text: acknowledgement.text,
-        contentSnapshotId: plan.contentSnapshotId,
-        guidelinesResourceVersion: acknowledgement.guidelinesResourceVersion,
-        evaluatedAt: this.now(),
-      });
-    } catch {
-      this.lastFailure = "handoff_acknowledgement_policy_unavailable";
-      return;
-    }
-    if (!approved || this.takeoverBarrier) {
-      this.lastFailure = this.takeoverBarrier
-        ? "human_takeover_pending"
-        : "handoff_acknowledgement_rejected";
-      return;
-    }
-    const decisionId = `${plan.decisionId}:handoff-acknowledgement`;
-    const recordedAt = this.now();
-    const command = {
-      decisionId,
-      turn: activation.originalTurn,
-      text: acknowledgement.text,
-      guidelinesResourceVersion: acknowledgement.guidelinesResourceVersion,
-      recordedAt,
-    };
-    const receipt = await this.deliverEffect({
-      decisionId,
-      kind: "agent_reply",
-      guidelinesResourceVersion: acknowledgement.guidelinesResourceVersion,
-      recordedAt,
-      failurePrefix: "handoff_acknowledgement",
-      send: async () =>
-        await this.activities.sendAgentReply({
-          ...command,
-          expectedOwner: plan.destination,
-        }),
-      reconcile: async () => await this.activities.reconcileAgentReply(command),
-    });
-    if (receipt != null && receipt.status !== "confirmed") {
-      this.lastFailure = "handoff_acknowledgement_not_confirmed";
-    }
-  }
-
   private async processDestinationTurn(
     activation: DestinationActivation,
   ): Promise<boolean> {
@@ -515,7 +536,7 @@ export class CustomerConversation {
     plan: Extract<DestinationTurnPlan, { status: "handoff" }>,
     activation: DestinationActivation,
   ): Promise<boolean> {
-    await this.sendHandoffAcknowledgement(plan, activation);
+    await this.acknowledge(plan.decisionId, activation.originalTurn);
     try {
       await this.activities.recordEffectIntent(
         providerEffectIntent({
@@ -552,6 +573,14 @@ export class CustomerConversation {
     );
     this.takeoverBarrier = true;
     this.automatedOwner = null;
+    try {
+      await this.activities.addInternalHandoffComment({
+        contactId: activation.originalTurn.contactId,
+        text: plan.handoffContext,
+      });
+    } catch {
+      this.lastFailure = "handoff_comment_unavailable";
+    }
     await this.persistConversationOutcome(plan);
     return true;
   }
@@ -646,7 +675,7 @@ export class CustomerConversation {
   }
 
   private async acknowledge(
-    decision: ReceptionRoutingDecision,
+    decisionId: string,
     turn: InboundCustomerMessage,
   ): Promise<void> {
     const recordedAt = this.now();
@@ -656,7 +685,7 @@ export class CustomerConversation {
       try {
         await this.activities.recordEffectReceipt(
           providerEffectReceipt({
-            decisionId: decision.decisionId,
+            decisionId,
             kind: "acknowledgement",
             status: "suppressed",
             guidelinesResourceVersion,
@@ -688,14 +717,14 @@ export class CustomerConversation {
       return;
     }
     const command = {
-      decisionId: decision.decisionId,
+      decisionId,
       turn,
       text: prepared.text,
       guidelinesResourceVersion: prepared.guidelinesResourceVersion,
       recordedAt,
     };
     const receipt = await this.deliverEffect({
-      decisionId: decision.decisionId,
+      decisionId,
       kind: "acknowledgement",
       guidelinesResourceVersion: prepared.guidelinesResourceVersion,
       recordedAt,
@@ -761,6 +790,9 @@ export class CustomerConversation {
       this.automatedOwner = null;
       return;
     }
+    if (decision.destination === "human") {
+      await this.acknowledge(decision.decisionId, turn);
+    }
     let assignmentReceipt: ProviderEffectReceipt;
     try {
       await this.activities.recordEffectIntent(
@@ -815,7 +847,7 @@ export class CustomerConversation {
     });
     if (!activation || !(await this.activateDestination(activation))) return;
     if (!(await this.processDestinationTurn(activation))) {
-      await this.acknowledge(decision, turn);
+      await this.acknowledge(decision.decisionId, turn);
     }
   }
 

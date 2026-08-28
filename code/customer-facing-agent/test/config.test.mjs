@@ -148,7 +148,15 @@ test("Sales automation settings are deployment-owned and validated before enable
   assert.deepEqual(configuration.salesAutomation, {
     qualificationFields: ["start_month", "study_goal"],
     requiredQualificationFields: ["start_month"],
-    conversionGoalIds: ["book_call"],
+    conversionGoals: [
+      {
+        id: "book_call",
+        name: "book_call",
+        enabled: true,
+        eligibility: "A sales manager should review this outcome.",
+        requiredQualificationFields: [],
+      },
+    ],
     recoveryPolicy: { chatDelayMinutes: 90, emailDelayMinutes: 1_440 },
   });
 
