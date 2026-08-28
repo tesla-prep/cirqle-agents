@@ -41,11 +41,26 @@ function analysis() {
   return {
     schemaVersion: "1",
     inputRevisionId: reference.inputRevisionId,
-    status: "analysis_complete",
-    invoice,
+    status: "needs_clarification",
+    partialInvoice: { ...invoice, paymentRecipientName: null },
+    missingFields: ["paymentRecipientName"],
+    questions: [{
+      field: "paymentRecipientName",
+      question: "Who should receive the payment?",
+    }],
     invalidFields: ["iban"],
-    fieldAssessments: [],
-    blockingAmbiguities: [],
+    fieldAssessments: [{
+      field: "supplierName",
+      confidence: "high",
+      evidence: [{
+        source: "document",
+        page: 1,
+        text: "FROM Rochelle Miranda",
+      }],
+    }],
+    blockingAmbiguities: [
+      "The supplier may or may not be the payment recipient.",
+    ],
   };
 }
 
@@ -92,6 +107,22 @@ test("workedMs includes invoice analysis before the model turn", async () => {
     assert.equal(result.message, "Which bank should I use?");
     assert.deepEqual(modelInput.invoiceSource.invalidFields, ["iban"]);
     assert.equal(modelInput.invoiceSource.invoice.iban, null);
+    assert.deepEqual(modelInput.invoiceSource.questions, [{
+      field: "paymentRecipientName",
+      question: "Who should receive the payment?",
+    }]);
+    assert.deepEqual(modelInput.invoiceSource.fieldAssessments, [{
+      field: "supplierName",
+      evidence: [{
+        source: "document",
+        page: 1,
+        text: "FROM Rochelle Miranda",
+      }],
+    }]);
+    assert.equal(
+      Object.hasOwn(modelInput.invoiceSource.fieldAssessments[0], "confidence"),
+      false,
+    );
   } finally {
     Date.now = originalNow;
     await runtime.close();
@@ -165,6 +196,22 @@ test("the model receives three direct bank tools and no generic draft tool", asy
     assert.ok(revolutTool.parameters.properties.transferReasonCode);
     assert.equal(mercuryTool.parameters.properties.transferReasonCode, undefined);
     assert.equal(wiseTool.parameters.properties.transferReasonCode, undefined);
+    assert.match(
+      runtime.agent.instructions,
+      /Never store a phrase that refers to the invoice as a field value/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /If the requested field is null and invoiceSource\s+contains only a related field/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /ask the user to\s+confirm it before adding an override/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /If several values could apply, name the candidates/,
+    );
   } finally {
     await runtime.close();
   }

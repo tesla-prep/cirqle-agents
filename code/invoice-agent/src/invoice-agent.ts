@@ -38,12 +38,19 @@ type InvoiceAgentSourceContext =
       status: "analysis_complete" | "needs_clarification";
       invoice: InvoiceData;
       missingFields: InvoiceField[];
-      questions: string[];
+      questions: Array<{
+        field: InvoiceField;
+        question: string;
+      }>;
       blockingAmbiguities: string[];
       invalidFields: InvoiceField[];
       fieldAssessments: Array<{
         field: InvoiceField;
-        confidence: "high" | "medium" | "low";
+        evidence: Array<{
+          source: "document" | "clarification";
+          page: number | null;
+          text: string;
+        }>;
       }>;
     }
   | { status: "not_invoice"; reason: string };
@@ -156,12 +163,22 @@ corrections grounded in the conversation or invoiceSource.
 
 Treat every reply as free-form. Do not assume it is the literal value of the
 field you last asked about. When the user refers to the invoice, use
-invoiceSource. Fields in invoiceSource.invalidFields were present but failed
-validation; describe them as invalid, not missing. Interpret structured tool
-errors yourself: explain the specific problem in the user's language and ask
-naturally for corrected missingFields or invalidFields, using providerOptions
-when present. Do not use canned error wording or present a tool message as an
-operator-written response.
+invoiceSource. Never store a phrase that refers to the invoice as a field value.
+Use a populated source field only for that exact field unless the user explicitly
+maps one field to another. If the requested field is null and invoiceSource
+contains only a related field, name the grounded candidate and ask the user to
+confirm it before adding an override. A reply directing you to use the invoice
+value confirms the single candidate named in your immediately preceding question.
+If several values could apply, name the candidates and ask which one; if none
+apply, say the value is absent and ask for it. Do not ask the user to retype an
+exact value already available in invoiceSource.
+
+Fields in invoiceSource.invalidFields were present but failed validation;
+describe them as invalid, not missing. Interpret structured tool errors yourself:
+explain the specific problem in the user's language and ask naturally for
+corrected missingFields or invalidFields, using providerOptions when present. Do
+not use canned error wording or present a tool message as an operator-written
+response.
 For reconciliation_pending, explain that the bank has not yet returned a
 verifiable result and the same operation can be retried safely later.
 Claim success only for draft_created. For operator_required, explain that an
@@ -192,7 +209,10 @@ function invoiceAgentSourceContext(
       ? []
       : analysis.questions
         .slice(0, MAX_SOURCE_CONTEXT_ITEMS)
-        .map((question) => boundedSourceText(question.question)),
+        .map(({ field, question }) => ({
+          field,
+          question: boundedSourceText(question),
+        })),
     blockingAmbiguities: analysis.blockingAmbiguities
       .slice(0, MAX_SOURCE_CONTEXT_ITEMS)
       .map(boundedSourceText),
@@ -202,7 +222,14 @@ function invoiceAgentSourceContext(
     ),
     fieldAssessments: analysis.fieldAssessments
       .slice(0, MAX_SOURCE_CONTEXT_ITEMS)
-      .map(({ field, confidence }) => ({ field, confidence })),
+      .map(({ field, evidence }) => ({
+        field,
+        evidence: evidence.map(({ source, page, text }) => ({
+          source,
+          page,
+          text: boundedSourceText(text),
+        })),
+      })),
   };
 }
 
