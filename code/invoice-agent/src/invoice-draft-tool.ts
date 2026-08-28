@@ -175,6 +175,7 @@ function isRecoverableProviderError(error: PaymentDraftToolError): boolean {
   return (
     error.code === "invalid_params" ||
     error.code === "rate_limited" ||
+    error.code === "mercury_recipient_not_found" ||
     error.code.endsWith("_details_required") ||
     error.code === "revolut_transfer_reason_required" ||
     error.code === "revolut_transfer_reason_invalid"

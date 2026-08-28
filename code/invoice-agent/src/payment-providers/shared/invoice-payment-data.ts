@@ -1,6 +1,5 @@
 import type { InvoiceData } from '../../invoice-domain.js';
-import { hasControlCharacters } from '../shared/text.js';
-import { RevolutDraftError } from './errors.js';
+import { hasControlCharacters } from './text.js';
 
 export interface ValidatedInvoice {
   invoice: InvoiceData;
@@ -16,12 +15,22 @@ export interface ValidatedInvoice {
   routingCode?: string | undefined;
   country: string;
   recipientEmail?: string | undefined;
-  recipientAccountType?: 'CHECKING' | 'SAVINGS' | undefined;
+  recipientAccountType?: string | undefined;
   recipientAddressLine1?: string | undefined;
   recipientAddressCity?: string | undefined;
   recipientAddressState?: string | undefined;
   recipientAddressPostCode?: string | undefined;
   recipientAddressCountry?: string | undefined;
+}
+
+export class InvoicePaymentDataError extends Error {
+  constructor(
+    message: string,
+    public readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'InvoicePaymentDataError';
+  }
 }
 
 export function normalizeName(value: string): string {
@@ -74,36 +83,25 @@ function validIban(value: string): boolean {
   return remainder === 1;
 }
 
-function validAbaRouting(value: string): boolean {
-  if (!/^\d{9}$/.test(value) || /^0{9}$/.test(value)) return false;
-  const digits = [...value].map(Number);
-  return (3 * (digits[0]! + digits[3]! + digits[6]!)
-    + 7 * (digits[1]! + digits[4]! + digits[7]!)
-    + digits[2]! + digits[5]! + digits[8]!) % 10 === 0;
-}
-
 export function validateInvoice(invoice: InvoiceData): ValidatedInvoice {
   const recipientName = invoice.paymentRecipientName?.trim();
   const exactAmount = invoice.amount ? exactJsonNumber(invoice.amount.trim()) : null;
   const currency = invoice.currency?.trim();
   const reference = invoice.paymentReference?.trim();
   if (!recipientName || !exactAmount || !currency || !reference) {
-    throw new RevolutDraftError(
-      'invalid_params',
+    throw new InvoicePaymentDataError(
       'Invoice must contain paymentRecipientName, a positive exact decimal amount, currency, and paymentReference',
     );
   }
   if (!/^[A-Z]{3}$/.test(currency)) {
-    throw new RevolutDraftError(
-      'invalid_params',
+    throw new InvoicePaymentDataError(
       'Invoice currency must be an uppercase ISO currency code',
       { invalidFields: ['currency'] },
     );
   }
-  if (reference.length > 140 || hasControlCharacters(reference)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice paymentReference is invalid or too long',
+  if (hasControlCharacters(reference)) {
+    throw new InvoicePaymentDataError(
+      'Invoice paymentReference contains unsupported control characters',
       { invalidFields: ['paymentReference'] },
     );
   }
@@ -113,102 +111,30 @@ export function validateInvoice(invoice: InvoiceData): ValidatedInvoice {
   const accountNumber = invoice.accountNumber ? normalizeIdentifier(invoice.accountNumber) : undefined;
   const routingCode = invoice.routingCode ? normalizeIdentifier(invoice.routingCode) : undefined;
   const bankCountry = invoice.bankCountry?.trim().toUpperCase();
-  const recipientEmail = invoice.paymentRecipientEmail?.trim().toLowerCase();
-  const rawRecipientAccountType = invoice.paymentRecipientAccountType?.trim().toUpperCase();
-  const recipientAccountType = rawRecipientAccountType === 'CHECKING' || rawRecipientAccountType === 'SAVINGS'
-    ? rawRecipientAccountType
-    : undefined;
-  const recipientAddressLine1 = invoice.paymentRecipientAddressLine1?.trim();
-  const recipientAddressCity = invoice.paymentRecipientAddressCity?.trim();
-  const recipientAddressState = invoice.paymentRecipientAddressState?.trim();
-  const recipientAddressPostCode = invoice.paymentRecipientAddressPostCode?.trim();
   const recipientAddressCountry = invoice.paymentRecipientAddressCountry?.trim().toUpperCase();
   if (iban && !validIban(iban)) {
-    throw new RevolutDraftError(
-      'invalid_params',
+    throw new InvoicePaymentDataError(
       'Invoice IBAN is invalid',
       { invalidFields: ['iban'] },
     );
   }
-  if (bic && !/^[A-Z]{6}[A-Z0-9]{2}(?:[A-Z0-9]{3})?$/.test(bic)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice BIC/SWIFT is invalid',
-      { invalidFields: ['bicSwift'] },
-    );
-  }
-  if (!iban && (!accountNumber || !routingCode)) {
-    throw new RevolutDraftError('invalid_params', 'Invoice must contain IBAN or accountNumber with routingCode');
-  }
-  if (accountNumber && !/^[A-Z0-9]{3,34}$/.test(accountNumber)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice accountNumber is invalid',
-      { invalidFields: ['accountNumber'] },
-    );
-  }
-  if (routingCode && !/^[A-Z0-9]{3,20}$/.test(routingCode)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice routingCode is invalid',
-      { invalidFields: ['routingCode'] },
-    );
-  }
-  if (bankCountry === 'US' && routingCode && !validAbaRouting(routingCode)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice routingCode is not a valid US ABA routing number',
-      { invalidFields: ['routingCode'] },
-    );
-  }
   if (bankCountry && !/^[A-Z]{2}$/.test(bankCountry)) {
-    throw new RevolutDraftError(
-      'invalid_params',
+    throw new InvoicePaymentDataError(
       'Invoice bankCountry must be a two-letter ISO country code',
       { invalidFields: ['bankCountry'] },
     );
   }
-  if (recipientEmail && !/^[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/i.test(recipientEmail)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice paymentRecipientEmail is invalid',
-      { invalidFields: ['paymentRecipientEmail'] },
-    );
-  }
-  if (rawRecipientAccountType && !recipientAccountType) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice paymentRecipientAccountType is invalid',
-      { invalidFields: ['paymentRecipientAccountType'] },
-    );
-  }
   if (recipientAddressCountry && !/^[A-Z]{2}$/.test(recipientAddressCountry)) {
-    throw new RevolutDraftError(
-      'invalid_params',
+    throw new InvoicePaymentDataError(
       'Invoice paymentRecipientAddressCountry must be a two-letter ISO country code',
       { invalidFields: ['paymentRecipientAddressCountry'] },
     );
   }
-  if (recipientAddressCountry === 'US' && recipientAddressState && !/^[A-Za-z]{2}$/.test(recipientAddressState)) {
-    throw new RevolutDraftError(
-      'invalid_params',
-      'Invoice US paymentRecipientAddressState is invalid',
-      { invalidFields: ['paymentRecipientAddressState'] },
-    );
-  }
 
-  const ibanCountry = iban?.slice(0, 2);
-  const bicCountry = bic?.slice(4, 6);
-  const routingCountry = routingCode && validAbaRouting(routingCode) ? 'US' : undefined;
-  const countries = [bankCountry, ibanCountry, bicCountry, routingCountry].filter(Boolean);
-  if (new Set(countries).size > 1) {
-    throw new RevolutDraftError('invalid_params', 'Invoice bank country conflicts with the validated bank identifiers');
-  }
-  const country = bankCountry ?? ibanCountry ?? bicCountry ?? routingCountry;
+  const country = bankCountry ?? iban?.slice(0, 2) ?? bic?.slice(4, 6);
   if (!country) {
-    throw new RevolutDraftError(
-      'revolut_counterparty_details_required',
-      'A bank country cannot be determined from the validated invoice identifiers',
+    throw new InvoicePaymentDataError(
+      'A bank country is required to discover the provider payment requirements',
       { missingFields: ['bankCountry'] },
     );
   }
@@ -226,12 +152,12 @@ export function validateInvoice(invoice: InvoiceData): ValidatedInvoice {
     accountNumber,
     routingCode,
     country,
-    recipientEmail,
-    recipientAccountType,
-    recipientAddressLine1,
-    recipientAddressCity,
-    recipientAddressState: recipientAddressState?.toUpperCase(),
-    recipientAddressPostCode,
+    recipientEmail: invoice.paymentRecipientEmail?.trim().toLowerCase(),
+    recipientAccountType: invoice.paymentRecipientAccountType?.trim().toUpperCase(),
+    recipientAddressLine1: invoice.paymentRecipientAddressLine1?.trim(),
+    recipientAddressCity: invoice.paymentRecipientAddressCity?.trim(),
+    recipientAddressState: invoice.paymentRecipientAddressState?.trim(),
+    recipientAddressPostCode: invoice.paymentRecipientAddressPostCode?.trim(),
     recipientAddressCountry,
   };
 }

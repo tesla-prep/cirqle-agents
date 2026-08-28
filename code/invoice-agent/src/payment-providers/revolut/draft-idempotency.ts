@@ -5,7 +5,7 @@ import {
   type RevolutPaymentDraft,
 } from './client.js';
 import { RevolutDraftError, safeProviderRead } from './errors.js';
-import { canonicalDecimal } from './invoice-validation.js';
+import { canonicalDecimal } from '../shared/invoice-payment-data.js';
 
 export interface DraftReceiptRow {
   oauth_client_id: string;
