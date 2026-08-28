@@ -9,85 +9,39 @@ const reference = {
   inputRevisionId: "revision-1",
 };
 
-const invoice = {
-  supplierName: "Synthetic Supplier Ltd",
-  supplierAddress: null,
-  supplierTaxId: null,
-  supplierRegistrationId: null,
-  paymentRecipientName: "Synthetic Supplier Ltd",
-  paymentRecipientEmail: null,
-  paymentRecipientAccountType: null,
-  paymentRecipientAddressLine1: null,
-  paymentRecipientAddressCity: null,
-  paymentRecipientAddressState: null,
-  paymentRecipientAddressPostCode: null,
-  paymentRecipientAddressCountry: null,
-  invoiceNumber: "INV-100",
-  invoiceDate: null,
-  amount: "125.00",
-  currency: "EUR",
-  dueDate: null,
-  paymentReference: "INV-100",
-  paymentPurpose: null,
-  iban: null,
-  bicSwift: null,
-  accountNumber: null,
-  routingCode: null,
-  bankName: null,
-  bankCountry: null,
-};
-
-function analysis() {
+function configuration() {
   return {
-    schemaVersion: "1",
-    inputRevisionId: reference.inputRevisionId,
-    status: "needs_clarification",
-    partialInvoice: { ...invoice, paymentRecipientName: null },
-    missingFields: ["paymentRecipientName"],
-    questions: [{
-      field: "paymentRecipientName",
-      question: "Who should receive the payment?",
-    }],
-    invalidFields: ["iban"],
-    fieldAssessments: [{
-      field: "supplierName",
-      confidence: "high",
-      evidence: [{
-        source: "document",
-        page: 1,
-        text: "FROM Rochelle Miranda",
-      }],
-    }],
-    blockingAmbiguities: [
-      "The supplier may or may not be the payment recipient.",
-    ],
+    gbrainModelAuthToken: "synthetic-token",
+    gbrainModelBaseUrl: "https://gbrain.invalid/v1",
+    gbrainModelName: "synthetic-model",
+    limits: { maxModelTurns: 2, runTimeoutMs: 60_000 },
   };
 }
 
-test("workedMs includes invoice analysis before the model turn", async () => {
+test("workedMs includes loading the raw invoice before the model turn", async () => {
   let now = 1_000;
   let modelInput;
   const originalNow = Date.now;
   Date.now = () => now;
-  const runtime = new InvoiceAgentRuntime(
-    {
-      gbrainModelAuthToken: "synthetic-token",
-      gbrainModelBaseUrl: "https://gbrain.invalid/v1",
-      gbrainModelName: "synthetic-model",
-      limits: { maxModelTurns: 2, runTimeoutMs: 60_000 },
+  const pdf = Buffer.from("%PDF-1.7\nsynthetic invoice");
+  const runtime = new InvoiceAgentRuntime(configuration(), {
+    async loadSource() {
+      now += 40_000;
+      return {
+        kind: "attachment",
+        inputRevisionId: reference.inputRevisionId,
+        mediaType: "application/pdf",
+        byteLength: pdf.length,
+        supplementalText: "Use Revolut",
+        bytes: pdf,
+      };
     },
-    {
-      async analyze() {
-        now += 40_000;
-        return analysis();
-      },
-    },
-  );
+  });
   runtime.runner = {
     async run(_agent, input) {
       now += 5_000;
-      modelInput = JSON.parse(input);
-      return { finalOutput: "Which bank should I use?" };
+      modelInput = input;
+      return { finalOutput: "Which amount should I use?" };
     },
   };
 
@@ -104,50 +58,78 @@ test("workedMs includes invoice analysis before the model turn", async () => {
     });
 
     assert.equal(result.workedMs, 45_000);
-    assert.equal(result.message, "Which bank should I use?");
-    assert.deepEqual(modelInput.invoiceSource.invalidFields, ["iban"]);
-    assert.equal(modelInput.invoiceSource.invoice.iban, null);
-    assert.deepEqual(modelInput.invoiceSource.questions, [{
-      field: "paymentRecipientName",
-      question: "Who should receive the payment?",
-    }]);
-    assert.deepEqual(modelInput.invoiceSource.fieldAssessments, [{
-      field: "supplierName",
-      evidence: [{
-        source: "document",
-        page: 1,
-        text: "FROM Rochelle Miranda",
-      }],
-    }]);
-    assert.equal(
-      Object.hasOwn(modelInput.invoiceSource.fieldAssessments[0], "confidence"),
-      false,
-    );
+    assert.equal(result.message, "Which amount should I use?");
+    assert.equal(modelInput.length, 1);
+    const text = JSON.parse(modelInput[0].content[0].text);
+    assert.deepEqual(text.savedInvoiceSource, {
+      kind: "attachment",
+      mediaType: "application/pdf",
+      supplementalText: "Use Revolut",
+    });
+    assert.deepEqual(modelInput[0].content[1], {
+      type: "input_file",
+      file: `data:application/pdf;base64,${pdf.toString("base64")}`,
+      filename: "invoice.pdf",
+    });
   } finally {
     Date.now = originalNow;
     await runtime.close();
   }
 });
 
-test("the runtime never substitutes a canned user-facing message", async () => {
-  const runtime = new InvoiceAgentRuntime(
-    {
-      gbrainModelAuthToken: "synthetic-token",
-      gbrainModelBaseUrl: "https://gbrain.invalid/v1",
-      gbrainModelName: "synthetic-model",
-      limits: { maxModelTurns: 2, runTimeoutMs: 60_000 },
+test("an image source is passed as native model image input", async () => {
+  const image = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
+  const runtime = new InvoiceAgentRuntime(configuration(), {
+    async loadSource() {
+      return {
+        kind: "attachment",
+        inputRevisionId: reference.inputRevisionId,
+        mediaType: "image/png",
+        byteLength: image.length,
+        bytes: image,
+      };
     },
-    {
-      async analyze() {
-        return analysis();
-      },
-    },
-  );
+  });
+  let modelInput;
   runtime.runner = {
-    async run() {
-      return { finalOutput: "" };
+    async run(_agent, input) {
+      modelInput = input;
+      return { finalOutput: "I need the bank choice." };
     },
   };
+
+  try {
+    await runtime.run({
+      sourceIdentity: {
+        channel: "mcp",
+        actorId: "synthetic-client",
+        requestId: "synthetic-request",
+      },
+      invoiceReference: reference,
+      currentMessage: "Read this",
+      conversation: [],
+    });
+    assert.deepEqual(modelInput[0].content[1], {
+      type: "input_image",
+      image: `data:image/png;base64,${image.toString("base64")}`,
+      detail: "high",
+    });
+  } finally {
+    await runtime.close();
+  }
+});
+
+test("the runtime never substitutes a canned user-facing message", async () => {
+  const runtime = new InvoiceAgentRuntime(configuration(), {
+    async loadSource() {
+      return {
+        kind: "text",
+        inputRevisionId: reference.inputRevisionId,
+        text: "Invoice INV-100",
+      };
+    },
+  });
+  runtime.runner = { async run() { return { finalOutput: "" }; } };
 
   try {
     await assert.rejects(
@@ -168,16 +150,8 @@ test("the runtime never substitutes a canned user-facing message", async () => {
   }
 });
 
-test("the model receives three direct bank tools and no generic draft tool", async () => {
-  const runtime = new InvoiceAgentRuntime(
-    {
-      gbrainModelAuthToken: "synthetic-token",
-      gbrainModelBaseUrl: "https://gbrain.invalid/v1",
-      gbrainModelName: "synthetic-model",
-      limits: { maxModelTurns: 2, runTimeoutMs: 60_000 },
-    },
-    {},
-  );
+test("the model receives three direct bank tools and no analyzer tool", async () => {
+  const runtime = new InvoiceAgentRuntime(configuration(), {});
 
   try {
     const [revolutTool, mercuryTool, wiseTool] = runtime.agent.tools;
@@ -190,28 +164,27 @@ test("the model receives three direct bank tools and no generic draft tool", asy
       ],
     );
     assert.equal(
-      revolutTool.parameters.properties.invoiceOverrides.anyOf[0].type,
+      revolutTool.parameters.properties.invoiceFields.anyOf[0].type,
       "array",
     );
     assert.ok(revolutTool.parameters.properties.transferReasonCode);
     assert.equal(mercuryTool.parameters.properties.transferReasonCode, undefined);
     assert.equal(wiseTool.parameters.properties.transferReasonCode, undefined);
-    assert.match(
-      runtime.agent.instructions,
-      /Never store a phrase that refers to the invoice as a field value/,
-    );
-    assert.match(
-      runtime.agent.instructions,
-      /If the requested field is null and invoiceSource\s+contains only a related field/,
-    );
-    assert.match(
-      runtime.agent.instructions,
-      /ask the user to\s+confirm it before adding an override/,
-    );
-    assert.match(
-      runtime.agent.instructions,
-      /If several values could apply, name the candidates/,
-    );
+    for (const bankTool of runtime.agent.tools) {
+      assert.match(
+        bankTool.description,
+        /A missing paymentReference is generated automatically/,
+      );
+      assert.match(
+        bankTool.description,
+        /supplierName is optional when paymentRecipientName is known/,
+      );
+    }
+    assert.match(runtime.agent.instructions, /Analyze invoice text and media yourself/);
+    assert.match(runtime.agent.instructions, /multiple\s+plausible payment amounts/);
+    assert.match(runtime.agent.instructions, /include every concrete value/);
+    assert.match(runtime.agent.instructions, /do not substitute a related invoice value/);
+    assert.doesNotMatch(runtime.agent.instructions, /analyze_invoice|invoiceOverrides/);
   } finally {
     await runtime.close();
   }

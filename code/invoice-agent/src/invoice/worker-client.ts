@@ -1,20 +1,20 @@
-import type { AnalyzeInvoiceResult } from "../invoice-domain.js";
 import {
   paymentDraftResultSchema,
   type PaymentDraftProvider,
   type PaymentDraftResult,
 } from "../payment-draft-domain.js";
 import {
-  analysisCacheResponseSchema,
-  cacheAnalysisResponseSchema,
   deliveryReservationSchema,
   draftCreatedResponseSchema,
   draftOperatorResponseSchema,
   emptyResponseSchema,
   finalizeResponseSchema,
+  invoiceSourceResponseSchema,
   type DeliveryReservation,
+  type InvoiceSourceMetadata,
 } from "./contracts.js";
 import { InvoiceIngressClient } from "./ingress-client.js";
+import { InvoiceHttpError } from "./http-client.js";
 import type {
   DeliveryId,
   InputRevisionId,
@@ -26,6 +26,37 @@ import type {
   InvoiceRunState,
   PaymentDraftActivityResult,
 } from "./workflow-contracts.js";
+
+const MAX_SOURCE_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+
+export type InvoiceSourceContent =
+  | Extract<InvoiceSourceMetadata, { kind: "text" }>
+  | (Extract<InvoiceSourceMetadata, { kind: "attachment" }> & {
+      bytes: Buffer;
+    });
+
+async function boundedAttachment(response: Response, expectedBytes: number): Promise<Buffer> {
+  if (!response.body || expectedBytes > MAX_SOURCE_ATTACHMENT_BYTES) {
+    throw new InvoiceHttpError("contract");
+  }
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let byteLength = 0;
+  while (true) {
+    const chunk = await reader.read();
+    if (chunk.done) break;
+    byteLength += chunk.value.byteLength;
+    if (byteLength > expectedBytes || byteLength > MAX_SOURCE_ATTACHMENT_BYTES) {
+      await reader.cancel();
+      throw new InvoiceHttpError("contract");
+    }
+    chunks.push(chunk.value);
+  }
+  if (byteLength !== expectedBytes) {
+    throw new InvoiceHttpError("contract");
+  }
+  return Buffer.concat(chunks);
+}
 
 export class InvoiceWorkerClient extends InvoiceIngressClient {
   override async preflight(): Promise<void> {
@@ -50,33 +81,37 @@ export class InvoiceWorkerClient extends InvoiceIngressClient {
     );
   }
 
-  async loadAnalysisCache(options: {
+  async loadSource(options: {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
-  }) {
+  }): Promise<InvoiceSourceContent> {
     const { runId, ...body } = options;
-    return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/analysis-cache/load`,
+    const metadata = await this.jsonRequest(
+      `v1/invoice/${encodeURIComponent(runId)}/source:load`,
       "POST",
       body,
-      analysisCacheResponseSchema,
+      invoiceSourceResponseSchema,
     );
-  }
-
-  async cacheAnalysisResult(options: {
-    runId: RunId;
-    snapshotId: SnapshotId;
-    inputRevisionId: InputRevisionId;
-    result: AnalyzeInvoiceResult;
-  }): Promise<void> {
-    const { runId, ...body } = options;
-    await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/analysis-cache`,
-      "PUT",
-      body,
-      cacheAnalysisResponseSchema,
+    if (metadata.kind === "text") return metadata;
+    const response = await this.rawRequest(
+      `v1/invoice/${encodeURIComponent(runId)}/source-attachment:load`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      },
     );
+    const contentType = response.headers.get("content-type")?.split(";", 1)[0];
+    const contentLength = Number(response.headers.get("content-length"));
+    if (contentType !== metadata.mediaType || contentLength !== metadata.byteLength) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new InvoiceHttpError("contract");
+    }
+    return {
+      ...metadata,
+      bytes: await boundedAttachment(response, metadata.byteLength),
+    };
   }
 
   async saveDraftCreated(options: {

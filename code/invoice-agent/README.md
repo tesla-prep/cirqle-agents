@@ -11,14 +11,21 @@ Mercury или Wise в одной реплике. Следующий ответ 
 один из трёх банковских tools. Только при этом вызове исходный текст
 пользовательского сообщения неизменно сохраняется в GBrain и анализируется. PDF и изображения
 сохраняются до модельного хода, потому что их байты нельзя помещать в историю
-Temporal; их валидированный анализ передаётся агенту как `invoiceSource`.
+Temporal; Worker загружает исходные байты и передаёт их основному агенту как
+native PDF/image input через GBrain Model Gateway. Отдельного invoice analyzer
+и промежуточного структурированного результата нет. Агент уточняет только
+отсутствующие или неоднозначные существенные данные и не требует подтверждения
+всех распознанных полей. Если в инвойсе нет банковского
+`paymentReference`, tool формирует его из номера, назначения или даты инвойса.
+Название поставщика не требуется, если получатель платежа уже известен.
 
 У агента три mutation tools: `create_revolut_invoice_payment_draft`,
 `create_mercury_invoice_payment_draft` и `create_wise_invoice_payment_draft`.
-Они не используются для чтения документа. Каждый tool применяет только
-подтверждённые пользователем исправления и напрямую вызывает банковский API
-через принадлежащий Invoice Agent provider adapter. Фраза вроде «это есть в инвойсе»
-ссылается на `invoiceSource`, а не сохраняется как значение поля.
+Они не используются для чтения документа. При вызове агент передаёт все
+конкретные значения, которые извлёк из исходника и разговора, а tool напрямую
+вызывает банковский API через принадлежащий Invoice Agent provider adapter.
+Фраза вроде «это есть в инвойсе» остаётся контекстом разговора, а не значением
+банковского поля.
 
 Revolut создаёт payment draft, Mercury — запрос платежа в ожидании отдельного
 одобрения, Wise — неподтверждённый и непрофинансированный transfer. Агент не
@@ -36,10 +43,10 @@ Revolut создаёт payment draft, Mercury — запрос платежа в
   изображение.
 - Temporal хранит ограниченную историю реплик и обеспечивает сериализацию
   ходов, отмену и надёжную доставку.
-- Worker один раз анализирует каждую immutable source revision, повторно
-  использует результат из GBrain, запускает один `InvoiceAgent` и по решению
-  агента лениво открывает source из точного пользовательского текста и вызывает
-  один из трёх прямых банковских tools.
+- Worker загружает текущую immutable source revision из GBrain и передаёт сырой
+  текст, PDF или изображение в тот же `InvoiceAgent`, у которого есть три прямых
+  банковских tools. Для обычного текста source лениво открывается из точного
+  пользовательского сообщения только при первом банковском вызове.
 - GBrain хранит source, техническую проекцию run и delivery records. Invoice
   Agent самостоятельно хранит только идемпотентные provider receipts в своей
   базе. GBrain не участвует в цепочке создания банковского драфта. Состояния
@@ -91,9 +98,6 @@ export GBRAIN_MODEL_BASE_URL='https://gbrain.example/v1'
 export GBRAIN_MODEL_NAME='codex'
 export GBRAIN_MODEL_AUTH_TOKEN='deployment secret'
 
-export INVOICE_MCP_URL='https://invoice.example/mcp'
-export INVOICE_MCP_CLIENT_ID='gbrain_cl_<64 hex>'
-export INVOICE_MCP_CLIENT_SECRET='deployment secret'
 export INVOICE_PROVIDER_DATABASE_URL='postgres://...'
 
 export INVOICE_REVOLUT_CLIENT_ID='deployment credential'
@@ -130,7 +134,7 @@ export INVOICE_WORKER_HEALTH_FILE='/run/cirqle-invoice-worker/healthy'
 Основные limits: `MAX_TEXT_CHARACTERS=20000`,
 `MAX_MEDIA_BYTES=10485760`, `INVOICE_IDLE_TIMEOUT_MS=2592000000`,
 `MCP_INGRESS_MAX_ATTACHMENT_BYTES=262144`, `MAX_MODEL_TURNS=8`,
-`MCP_TIMEOUT_MS=120000`, `RUN_TIMEOUT_MS=180000`.
+`RUN_TIMEOUT_MS=180000`.
 
 ## Проверка и запуск
 
@@ -141,8 +145,9 @@ npm run start:worker --workspace @cirqle/invoice-agent
 npm run start:ingress --workspace @cirqle/invoice-agent
 ```
 
-Worker до polling проверяет Temporal, GBrain invoice API, invoice-analysis MCP,
-собственную receipt database и файлы банковских credentials. Ingress и Worker
-закрывают Temporal connections при `SIGINT` и
+Worker до polling проверяет Temporal, GBrain invoice API, собственную receipt
+database и файлы банковских credentials. GBrain Responses endpoint служит
+Model Gateway и принимает ограниченные inline PDF/image inputs. Ingress и
+Worker закрывают Temporal connections при `SIGINT` и
 `SIGTERM`. Production units и порядок безопасного rollout описаны в
 [systemd runbook](docs/systemd-runbook.md).
