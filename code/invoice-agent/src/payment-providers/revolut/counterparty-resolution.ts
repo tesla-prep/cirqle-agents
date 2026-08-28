@@ -13,7 +13,7 @@ import {
   normalizeIdentifier,
   normalizeName,
   type ValidatedInvoice,
-} from './invoice-validation.js';
+} from '../shared/invoice-payment-data.js';
 
 const CREATING_STALE_MS = 5 * 60 * 1000;
 
@@ -43,10 +43,10 @@ function methodMatches(method: RevolutPaymentMethod, invoice: ValidatedInvoice):
     return true;
   }
   const account = method.account_no ? normalizeIdentifier(method.account_no) : undefined;
+  if (!invoice.accountNumber || account !== invoice.accountNumber) return false;
+  if (invoice.bic && (!method.bic || normalizeIdentifier(method.bic) !== invoice.bic)) return false;
   const routing = method.routing_number ?? method.sort_code ?? method.routing_code;
-  return account === invoice.accountNumber
-    && !!routing
-    && normalizeIdentifier(routing) === invoice.routingCode;
+  return !invoice.routingCode || (!!routing && normalizeIdentifier(routing) === invoice.routingCode);
 }
 
 function matchingMethods(counterparty: RevolutCounterparty, invoice: ValidatedInvoice): RevolutPaymentMethod[] {
@@ -104,6 +104,13 @@ export function mapCounterpartyFieldValue(
 ): unknown {
   const sameSupplier = !!invoice.invoice.supplierName
     && normalizeName(invoice.invoice.supplierName) === invoice.normalizedRecipientName;
+  const address = {
+    ...(invoice.recipientAddressLine1 ? { street_line1: invoice.recipientAddressLine1 } : {}),
+    ...(invoice.recipientAddressCity ? { city: invoice.recipientAddressCity } : {}),
+    ...(invoice.recipientAddressCountry ? { country: invoice.recipientAddressCountry } : {}),
+    ...(invoice.recipientAddressPostCode ? { postcode: invoice.recipientAddressPostCode } : {}),
+    ...(invoice.recipientAddressState ? { region: invoice.recipientAddressState } : {}),
+  };
   const known: Record<string, unknown> = {
     profile_type: 'business',
     company_name: invoice.recipientName,
@@ -117,22 +124,10 @@ export function mapCounterpartyFieldValue(
     sort_code: invoice.routingCode,
     routing_number: invoice.routingCode,
     routing_code: invoice.routingCode,
+    account_type: invoice.recipientAccountType,
     tax_id: sameSupplier ? invoice.invoice.supplierTaxId : undefined,
     registration_id: sameSupplier ? invoice.invoice.supplierRegistrationId : undefined,
-    address: invoice.recipientAddressLine1 &&
-        invoice.recipientAddressCity &&
-        invoice.recipientAddressCountry &&
-        invoice.recipientAddressPostCode
-      ? {
-          street_line1: invoice.recipientAddressLine1,
-          city: invoice.recipientAddressCity,
-          country: invoice.recipientAddressCountry,
-          postcode: invoice.recipientAddressPostCode,
-          ...(invoice.recipientAddressState
-            ? { region: invoice.recipientAddressState }
-            : {}),
-        }
-      : undefined,
+    address: Object.keys(address).length > 0 ? address : undefined,
   };
   const direct = known[field.name];
   if (direct !== undefined && direct !== null) return direct;
@@ -158,22 +153,7 @@ export function buildCounterpartyRequest(
   const availableOptions: Record<string, string[]> = {};
 
   for (const field of fields) {
-    if (field.name === 'address' && field.required) {
-      const addressFields = [
-        ['paymentRecipientAddressLine1', invoice.recipientAddressLine1],
-        ['paymentRecipientAddressCity', invoice.recipientAddressCity],
-        ['paymentRecipientAddressCountry', invoice.recipientAddressCountry],
-        ['paymentRecipientAddressPostCode', invoice.recipientAddressPostCode],
-      ] as const;
-      const missingAddressFields = addressFields
-        .filter(([, value]) => !value)
-        .map(([name]) => name);
-      if (missingAddressFields.length > 0) {
-        missing.push(...missingAddressFields);
-        continue;
-      }
-    }
-    const value = mapCounterpartyFieldValue(field, invoice);
+    let value = mapCounterpartyFieldValue(field, invoice);
     if (value === undefined || value === null || value === '') {
       if (field.required) {
         missing.push(field.name);
@@ -184,17 +164,27 @@ export function buildCounterpartyRequest(
       }
       continue;
     }
-    const text = typeof value === 'string' ? value : undefined;
+    let text = typeof value === 'string' ? value : undefined;
+    const allowed = (field.options ?? [])
+      .map(option => option.value ?? option.name)
+      .filter((option): option is string => !!option);
+    if (allowed.length > 0 && text !== undefined) {
+      const normalizedText = text.toLowerCase();
+      const canonical = allowed.find(option => option.toLowerCase() === normalizedText);
+      if (canonical) {
+        value = canonical;
+        text = canonical;
+      } else {
+        invalid.push(field.name);
+        availableOptions[field.name] = allowed;
+      }
+    }
     if (field.regex && text !== undefined) {
       try {
         if (!new RegExp(field.regex).test(text)) invalid.push(field.name);
       } catch {
         invalid.push(field.name);
       }
-    }
-    if (field.options?.length && text !== undefined) {
-      const allowed = field.options.map(option => option.value ?? option.name).filter(Boolean);
-      if (allowed.length > 0 && !allowed.includes(text)) invalid.push(field.name);
     }
     request[field.name] = value;
   }

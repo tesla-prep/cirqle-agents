@@ -13,15 +13,15 @@ import {
   updateProviderReceipt,
   type ProviderResourceReceipt,
 } from '../shared/resource-receipts.js';
-import { RevolutDraftError } from '../revolut/errors.js';
 import { fingerprint } from '../revolut/fingerprint.js';
 import {
   canonicalDecimal,
+  InvoicePaymentDataError,
   normalizeBusinessName,
   normalizeIdentifier,
   validateInvoice,
   type ValidatedInvoice,
-} from '../revolut/invoice-validation.js';
+} from '../shared/invoice-payment-data.js';
 import {
   WiseClient,
   WiseClientError,
@@ -79,6 +79,14 @@ function providerError(error: unknown): WiseDraftError {
   if (error instanceof WiseClientError) {
     if (error.kind === 'auth') return new WiseDraftError('wise_auth_unavailable', 'Wise authentication is unavailable');
     if (error.kind === 'rate_limit') return new WiseDraftError('rate_limited', 'Wise rate limit was reached');
+    return new WiseDraftError(
+      'wise_provider_error',
+      error.details?.message ?? 'Wise provider operation failed',
+      {
+        ...(error.status ? { providerStatus: error.status } : {}),
+        ...(error.details?.invalidFields ? { invalidFields: error.details.invalidFields } : {}),
+      },
+    );
   }
   return new WiseDraftError('wise_provider_error', 'Wise provider operation failed');
 }
@@ -95,7 +103,7 @@ function validatedInvoice(raw: unknown): ValidatedInvoice {
   try {
     return validateInvoice(raw as Parameters<typeof validateInvoice>[0]);
   } catch (error) {
-    if (error instanceof RevolutDraftError) {
+    if (error instanceof InvoicePaymentDataError) {
       throw new WiseDraftError('invalid_params', error.message, error.details);
     }
     throw error;
@@ -198,6 +206,7 @@ interface RecipientCandidate {
   type: string;
   body: WiseRecord;
   missing: string[];
+  invalid: string[];
   availableOptions: Record<string, string[]>;
 }
 
@@ -217,12 +226,16 @@ function preferredRecipientCandidate(
     const swift = candidates.filter(candidate => candidate.type.toLowerCase().includes('swift'));
     if (swift.length === 1) return swift[0];
   }
-  const minimumMissing = Math.min(...candidates.map(candidate => candidate.missing.length));
-  const closest = candidates.filter(candidate => candidate.missing.length === minimumMissing);
+  const minimumMissing = Math.min(...candidates.map(
+    candidate => candidate.missing.length + candidate.invalid.length,
+  ));
+  const closest = candidates.filter(
+    candidate => candidate.missing.length + candidate.invalid.length === minimumMissing,
+  );
   return closest.length === 1 ? closest[0] : undefined;
 }
 
-function buildRecipientRequest(
+export function buildRecipientRequest(
   requirements: WiseRecord[],
   profileId: string,
   invoice: ValidatedInvoice,
@@ -241,25 +254,40 @@ function buildRecipientRequest(
       details: { legalType: 'BUSINESS' },
     };
     const missing: string[] = [];
+    const invalid: string[] = [];
     const availableOptions: Record<string, string[]> = {};
     for (const field of fields) {
       const key = text(field.key) ?? text(field.name);
       if (!key || field.required !== true) continue;
-      const value = providerFieldValue(key, invoice);
+      let value = providerFieldValue(key, invoice);
+      const options = allowedValues(field);
       if (value === undefined) {
         missing.push(key);
-        const options = allowedValues(field);
         if (options.length > 0 && options.length <= 20) availableOptions[key] = options;
         continue;
+      }
+      if (typeof value === 'string' && options.length > 0) {
+        const normalizedValue = value.toLowerCase();
+        const canonical = options.find(option => option.toLowerCase() === normalizedValue);
+        if (!canonical) {
+          invalid.push(key);
+          if (options.length <= 20) availableOptions[key] = options;
+          continue;
+        }
+        value = canonical;
       }
       setRecipientField(body, key, value);
     }
     if (invoice.recipientAddressState) {
       setRecipientField(body, 'address.state', invoice.recipientAddressState);
-    } else if (invoice.recipientAddressCountry === 'US') {
-      missing.push('address.state');
     }
-    candidates.push({ type, body, missing: [...new Set(missing)], availableOptions });
+    candidates.push({
+      type,
+      body,
+      missing: [...new Set(missing)],
+      invalid: [...new Set(invalid)],
+      availableOptions,
+    });
   }
   const selected = preferredRecipientCandidate(candidates, invoice);
   if (!selected) {
@@ -268,12 +296,13 @@ function buildRecipientRequest(
       'Current Wise recipient requirements do not identify one safe recipient type',
     );
   }
-  if (selected.missing.length > 0) {
+  if (selected.missing.length > 0 || selected.invalid.length > 0) {
     throw new WiseDraftError(
       'wise_recipient_details_required',
       'Current Wise recipient requirements need more validated invoice data',
       {
         missingFields: selected.missing.slice(0, 10),
+        invalidFields: selected.invalid.slice(0, 10),
         availableOptions: selected.availableOptions,
       },
     );
@@ -332,6 +361,17 @@ async function resolveRecipient(
   } catch (error) {
     if (error instanceof WiseClientError && error.outcomeUnknown) {
       throw new WiseDraftError('wise_recipient_outcome_unknown', 'Wise recipient creation requires operator reconciliation');
+    }
+    if (
+      error instanceof WiseClientError
+      && error.definitive
+      && (error.status === 400 || error.status === 422)
+    ) {
+      throw new WiseDraftError(
+        'wise_recipient_details_required',
+        error.details?.message ?? 'Wise rejected the recipient details',
+        error.details?.invalidFields ? { invalidFields: error.details.invalidFields } : undefined,
+      );
     }
     throw providerError(error);
   }
@@ -574,6 +614,13 @@ export async function createWiseInvoicePaymentDraft(
   } catch (error) {
     if (error instanceof WiseClientError && error.definitive && !error.outcomeUnknown) {
       await releaseProviderReservation(context.engine, reservation.row);
+      if (error.status === 400 || error.status === 422) {
+        throw new WiseDraftError(
+          'invalid_params',
+          error.details?.message ?? 'Wise rejected the payment draft data',
+          error.details?.invalidFields ? { invalidFields: error.details.invalidFields } : undefined,
+        );
+      }
       throw providerError(error);
     }
     await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown', undefined, quote.id);

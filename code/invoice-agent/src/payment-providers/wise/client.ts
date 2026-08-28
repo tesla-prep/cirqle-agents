@@ -1,7 +1,13 @@
 import type { WiseDraftConfig } from './config.js';
 import { readWiseToken } from './config.js';
+import { replaceControlCharacters } from '../shared/text.js';
 
 export type WiseClientErrorKind = 'auth' | 'rate_limit' | 'provider';
+
+export interface WiseProviderErrorDetails {
+  message?: string;
+  invalidFields?: string[];
+}
 
 export class WiseClientError extends Error {
   constructor(
@@ -10,6 +16,7 @@ export class WiseClientError extends Error {
     public readonly status?: number,
     public readonly definitive = false,
     public readonly outcomeUnknown = false,
+    public readonly details?: WiseProviderErrorDetails,
   ) {
     super(message);
     this.name = 'WiseClientError';
@@ -89,6 +96,54 @@ function records(value: unknown, ...keys: string[]): WiseRecord[] {
     if (Array.isArray(body[key])) return (body[key] as unknown[]).map(record);
   }
   return [];
+}
+
+const ERROR_MESSAGE_KEYS = ['message', 'error', 'detail', 'description'] as const;
+const WISE_FIELD_NAMES: Readonly<Record<string, string>> = {
+  iban: 'iban',
+  bic: 'bicSwift',
+  swiftcode: 'bicSwift',
+  accountnumber: 'accountNumber',
+  abartn: 'routingCode',
+  routingnumber: 'routingCode',
+  sortcode: 'routingCode',
+  accounttype: 'paymentRecipientAccountType',
+  email: 'paymentRecipientEmail',
+  firstline: 'paymentRecipientAddressLine1',
+  city: 'paymentRecipientAddressCity',
+  state: 'paymentRecipientAddressState',
+  postcode: 'paymentRecipientAddressPostCode',
+  country: 'paymentRecipientAddressCountry',
+};
+
+function boundedErrorText(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const normalized = replaceControlCharacters(value).replace(/\s+/g, ' ').trim();
+  return normalized ? normalized.slice(0, 1_000) : undefined;
+}
+
+export function wiseProviderErrorDetails(rawBody: string): WiseProviderErrorDetails | undefined {
+  let body: unknown;
+  try {
+    body = JSON.parse(rawBody);
+  } catch {
+    if (/^\s*[[{]/.test(rawBody)) return undefined;
+    const message = boundedErrorText(rawBody);
+    return message ? { message } : undefined;
+  }
+  const root = record(body);
+  const errors = Array.isArray(root.errors) ? root.errors.map(record) : [];
+  const messages = [root, ...errors].flatMap(error => ERROR_MESSAGE_KEYS
+    .map(key => boundedErrorText(error[key]))
+    .filter((value): value is string => Boolean(value)));
+  const searchable = JSON.stringify(body).toLowerCase();
+  const invalidFields = [...new Set(Object.entries(WISE_FIELD_NAMES)
+    .filter(([providerField]) => searchable.includes(providerField))
+    .map(([, invoiceField]) => invoiceField))];
+  const message = [...new Set(messages)].join('; ').slice(0, 1_000) || undefined;
+  return message || invalidFields.length > 0
+    ? { ...(message ? { message } : {}), ...(invalidFields.length > 0 ? { invalidFields } : {}) }
+    : undefined;
 }
 
 export class WiseClient {
@@ -252,6 +307,7 @@ export class WiseClient {
       clearTimeout(timer);
     }
     if (!response.ok) {
+      const details = wiseProviderErrorDetails((await response.text()).slice(0, 20_000));
       const kind = response.status === 401 || response.status === 403
         ? 'auth'
         : response.status === 429 ? 'rate_limit' : 'provider';
@@ -266,6 +322,7 @@ export class WiseClient {
         response.status,
         definitive,
         method === 'POST' && !definitive,
+        details,
       );
     }
     try {
