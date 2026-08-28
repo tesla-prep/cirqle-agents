@@ -2,14 +2,12 @@ import { z } from "zod";
 
 import {
   invoiceDataSchema,
+  invoiceFieldSchema,
   type AnalyzeInvoiceResult,
   type InvoiceData,
   type InvoiceField,
 } from "./invoice-domain.js";
-import {
-  McpIntegrationError,
-  type InvoiceMcpConnections,
-} from "./mcp-clients.js";
+import type { InvoiceAnalysisMcpConnection } from "./mcp-clients.js";
 import {
   parseBankingClarification,
   parseTransferReasonOptions,
@@ -26,6 +24,7 @@ import type {
   SnapshotId,
 } from "./invoice/identifiers.js";
 import type { DraftOperatorReason } from "./invoice/workflow-contracts.js";
+import type { InvoicePaymentDraftGateway } from "./payment-providers/gateway.js";
 
 const REQUIRED_DRAFT_FIELDS = [
   "supplierName",
@@ -37,7 +36,35 @@ const REQUIRED_DRAFT_FIELDS = [
 const RECONCILIATION_DELAYS_MS = [1_000, 3_000] as const;
 const RECONCILIATION_ATTEMPT_TIMEOUT_MS = 20_000;
 
-export const createInvoiceDraftToolInputSchema = z
+const invoiceOverrideEntriesSchema = z
+  .array(z.object({
+    field: invoiceFieldSchema,
+    value: z.string().trim().min(1).max(10_000),
+  }).strict())
+  .max(25)
+  .superRefine((entries, context) => {
+    if (new Set(entries.map(({ field }) => field)).size !== entries.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Each invoice override field may appear only once.",
+      });
+    }
+  });
+
+export const providerInvoiceDraftToolInputSchema = z
+  .object({
+    sourceText: z.string().trim().min(1).max(100_000).nullish(),
+    invoiceOverrides: invoiceOverrideEntriesSchema.nullish(),
+  })
+  .strict();
+
+export const revolutInvoiceDraftToolInputSchema = providerInvoiceDraftToolInputSchema
+  .extend({
+    transferReasonCode: z.string().trim().min(1).max(100).nullish(),
+  })
+  .strict();
+
+const createInvoiceDraftToolInputSchema = z
   .object({
     provider: paymentDraftProviderSchema,
     sourceText: z.string().trim().min(1).max(100_000).optional(),
@@ -102,7 +129,8 @@ interface InvoiceDraftToolDependencies {
     | "saveDraftCreated"
     | "saveDraftOperatorRequired"
   >;
-  mcp: Pick<InvoiceMcpConnections, "analyzeInvoice" | "createInvoicePaymentDraft">;
+  analysis: Pick<InvoiceAnalysisMcpConnection, "analyzeInvoice">;
+  paymentDrafts: InvoicePaymentDraftGateway;
   wait?: (milliseconds: number) => Promise<void>;
 }
 
@@ -114,7 +142,7 @@ function mergeInvoice(
   const invoice = analysis.status === "analysis_complete"
     ? analysis.invoice
     : analysis.partialInvoice;
-  return invoiceDataSchema.parse({ ...invoice, ...overrides });
+  return invoiceDataSchema.parse({ ...invoice, ...(overrides ?? {}) });
 }
 
 function missingRequiredFields(invoice: InvoiceData): InvoiceField[] {
@@ -162,9 +190,7 @@ function isReconciliationCandidate(error: unknown): boolean {
       error.code.endsWith("_verification_failed")
     );
   }
-  return error instanceof McpIntegrationError &&
-    error.code !== "auth" &&
-    error.code !== "tool_missing";
+  return false;
 }
 
 function providerClarification(error: PaymentDraftToolError): {
@@ -238,7 +264,7 @@ export class InvoiceDraftToolService {
     if (analysisInput.inputRevisionId !== reference.inputRevisionId) {
       throw new Error("Invoice analysis input revision does not match the run.");
     }
-    const result = await this.dependencies.mcp.analyzeInvoice(analysisInput);
+    const result = await this.dependencies.analysis.analyzeInvoice(analysisInput);
     if (result.inputRevisionId !== reference.inputRevisionId) {
       throw new Error("Invoice analysis result revision does not match the run.");
     }
@@ -332,11 +358,7 @@ export class InvoiceDraftToolService {
 
       const reason = error instanceof PaymentDraftToolError
         ? operatorReason(error)
-        : error instanceof McpIntegrationError && error.code === "auth"
-          ? "auth"
-          : error instanceof McpIntegrationError && error.code === "invalid_output"
-            ? "invalid_output"
-            : "unknown_outcome";
+        : "unknown_outcome";
       return await this.persistOperatorOutcome(
         reference,
         input.provider,
@@ -346,12 +368,12 @@ export class InvoiceDraftToolService {
   }
 
   private async createWithReconciliation(
-    input: Parameters<InvoiceMcpConnections["createInvoicePaymentDraft"]>[0],
+    input: Parameters<InvoicePaymentDraftGateway["createInvoicePaymentDraft"]>[0],
   ) {
     let reconciliationAttempt = 0;
     while (true) {
       try {
-        return await this.dependencies.mcp.createInvoicePaymentDraft({
+        return await this.dependencies.paymentDrafts.createInvoicePaymentDraft({
           ...input,
           ...(reconciliationAttempt > 0
             ? { signal: AbortSignal.timeout(RECONCILIATION_ATTEMPT_TIMEOUT_MS) }

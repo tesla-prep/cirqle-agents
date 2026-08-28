@@ -1,0 +1,452 @@
+import type { PaymentDraftDatabase } from '../database.js';
+import type { PaymentDraftLogger } from '../shared/logger.js';
+import {
+  CreateMercuryInvoicePaymentDraftInputSchema,
+  type CreateMercuryInvoicePaymentDraftResult,
+} from '../shared/contracts.js';
+import {
+  releaseProviderReservation,
+  reserveProviderResource,
+  updateProviderReceipt,
+  type ProviderResourceReceipt,
+} from '../shared/resource-receipts.js';
+import { RevolutDraftError } from '../revolut/errors.js';
+import { fingerprint } from '../revolut/fingerprint.js';
+import {
+  canonicalDecimal,
+  normalizeBusinessName,
+  normalizeIdentifier,
+  validateInvoice,
+  type ValidatedInvoice,
+} from '../revolut/invoice-validation.js';
+import {
+  MercuryClient,
+  MercuryClientError,
+  type CreateMercuryApprovalRequest,
+  type MercuryApprovalRequest,
+  type MercuryRecord,
+  type MercuryRecipient,
+} from './client.js';
+import { loadMercuryDraftConfig } from './config.js';
+
+type MercuryDraftErrorCode =
+  | "invalid_params"
+  | "mercury_source_account_not_found"
+  | "mercury_source_account_ambiguous"
+  | "mercury_recipient_not_found"
+  | "mercury_recipient_ambiguous"
+  | "mercury_recipient_details_required"
+  | "idempotency_conflict"
+  | "draft_creation_in_progress"
+  | "mercury_draft_outcome_unknown"
+  | "mercury_auth_unavailable"
+  | "rate_limited"
+  | "mercury_provider_error"
+  | "mercury_draft_verification_failed";
+
+export class MercuryDraftError extends Error {
+  constructor(
+    public readonly code: MercuryDraftErrorCode,
+    message: string,
+    public readonly details?: Record<string, unknown>,
+  ) {
+    super(message);
+    this.name = 'MercuryDraftError';
+  }
+}
+
+interface WorkflowContext {
+  engine: PaymentDraftDatabase;
+  clientId: string;
+  logger: PaymentDraftLogger;
+}
+
+const CREATING_STALE_MS = 5 * 60 * 1000;
+
+function providerError(error: unknown): MercuryDraftError {
+  if (error instanceof MercuryDraftError) return error;
+  if (error instanceof MercuryClientError) {
+    if (error.kind === 'auth') {
+      return new MercuryDraftError('mercury_auth_unavailable', 'Mercury authentication is unavailable');
+    }
+    if (error.kind === 'rate_limit') return new MercuryDraftError('rate_limited', 'Mercury rate limit was reached');
+    return new MercuryDraftError(
+      'mercury_provider_error',
+      error.details?.message ?? 'Mercury provider operation failed',
+      {
+        ...(error.status ? { providerStatus: error.status } : {}),
+        ...(error.details?.invalidFields ? { invalidFields: error.details.invalidFields } : {}),
+      },
+    );
+  }
+  return new MercuryDraftError('mercury_provider_error', 'Mercury provider operation failed');
+}
+
+async function providerRead<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    throw providerError(error);
+  }
+}
+
+function validatedInvoice(raw: unknown): ValidatedInvoice {
+  try {
+    return validateInvoice(raw as Parameters<typeof validateInvoice>[0]);
+  } catch (error) {
+    if (error instanceof RevolutDraftError) {
+      throw new MercuryDraftError('invalid_params', error.message, error.details);
+    }
+    throw error;
+  }
+}
+
+function leafStrings(value: unknown): string[] {
+  if (typeof value === 'string' || typeof value === 'number') return [String(value)];
+  if (Array.isArray(value)) return value.flatMap(leafStrings);
+  if (value && typeof value === 'object') return Object.values(value).flatMap(leafStrings);
+  return [];
+}
+
+function recipientMatches(recipient: MercuryRecipient, invoice: ValidatedInvoice): boolean {
+  if (normalizeBusinessName(recipient.name ?? '') !== normalizeBusinessName(invoice.recipientName)) return false;
+  const identifiers = leafStrings(recipient.raw).map(normalizeIdentifier);
+  const expected = [invoice.iban, invoice.accountNumber, invoice.routingCode].filter(
+    (value): value is string => Boolean(value),
+  );
+  return expected.length > 0 && expected.every(value => identifiers.includes(value));
+}
+
+function activeRecipient(recipient: MercuryRecipient): boolean {
+  return !recipient.status || ['active', 'verified'].includes(recipient.status.toLowerCase());
+}
+
+function extractRecipientEmail(invoice: ValidatedInvoice): string | null {
+  if (invoice.recipientEmail) return invoice.recipientEmail;
+  const source = invoice.invoice.supplierAddress ?? '';
+  const matches = source.match(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) ?? [];
+  const unique = [...new Set(matches.map(value => value.toLowerCase()))];
+  return unique.length === 1 ? unique[0]! : null;
+}
+
+function mercuryRoutingInfo(invoice: ValidatedInvoice): MercuryRecord | null {
+  if (
+    !invoice.accountNumber
+    || !invoice.routingCode
+    || invoice.country !== 'US'
+    || !invoice.recipientAddressLine1
+    || !invoice.recipientAddressCity
+    || !invoice.recipientAddressState
+    || !invoice.recipientAddressPostCode
+    || !invoice.recipientAddressCountry
+  ) return null;
+  return {
+    electronicAccountType: invoice.recipientAccountType === 'SAVINGS'
+      ? 'businessSavings'
+      : 'businessChecking',
+    accountNumber: invoice.accountNumber,
+    routingNumber: invoice.routingCode,
+    address: {
+      address1: invoice.recipientAddressLine1,
+      city: invoice.recipientAddressCity,
+      region: invoice.recipientAddressState,
+      postalCode: invoice.recipientAddressPostCode,
+      country: invoice.recipientAddressCountry,
+    },
+  };
+}
+
+function missingMercuryRecipientFields(invoice: ValidatedInvoice, email: string | null): string[] {
+  return [
+    ...(!email ? ['paymentRecipientEmail'] : []),
+    ...(!invoice.accountNumber ? ['accountNumber'] : []),
+    ...(!invoice.routingCode || invoice.country !== 'US' ? ['routingCode'] : []),
+    ...(!invoice.recipientAddressLine1 ? ['paymentRecipientAddressLine1'] : []),
+    ...(!invoice.recipientAddressCity ? ['paymentRecipientAddressCity'] : []),
+    ...(!invoice.recipientAddressState ? ['paymentRecipientAddressState'] : []),
+    ...(!invoice.recipientAddressPostCode ? ['paymentRecipientAddressPostCode'] : []),
+    ...(!invoice.recipientAddressCountry ? ['paymentRecipientAddressCountry'] : []),
+  ];
+}
+
+async function resolveRecipient(
+  client: MercuryClient,
+  invoice: ValidatedInvoice,
+  existing?: MercuryRecipient,
+): Promise<MercuryRecipient> {
+  if (existing) return await providerRead(() => client.getRecipient(existing.id));
+
+  const email = extractRecipientEmail(invoice);
+  const missingFields = missingMercuryRecipientFields(invoice, email);
+  const electronicRoutingInfo = mercuryRoutingInfo(invoice);
+  if (missingFields.length > 0 || !email || !electronicRoutingInfo) {
+    throw new MercuryDraftError(
+      'mercury_recipient_details_required',
+      'Mercury requires complete ACH recipient details, including the recipient legal address',
+      { missingFields },
+    );
+  }
+  let created: MercuryRecipient;
+  try {
+    created = await client.createRecipient({
+      name: invoice.recipientName,
+      emails: [email],
+      electronicRoutingInfo,
+    });
+  } catch (error) {
+    if (error instanceof MercuryClientError && error.outcomeUnknown) {
+      throw new MercuryDraftError(
+        'mercury_draft_outcome_unknown',
+        'Mercury recipient creation requires operator reconciliation',
+      );
+    }
+    if (
+      error instanceof MercuryClientError
+      && error.definitive
+      && (error.status === 400 || error.status === 422)
+    ) {
+      throw new MercuryDraftError(
+        'mercury_recipient_details_required',
+        error.details?.message ?? 'Mercury rejected the recipient details',
+        error.details?.invalidFields ? { invalidFields: error.details.invalidFields } : undefined,
+      );
+    }
+    throw providerError(error);
+  }
+  const readBack = await providerRead(() => client.getRecipient(created.id));
+  if (!readBack.id || !recipientMatches(readBack, invoice)) {
+    throw new MercuryDraftError(
+      'mercury_draft_verification_failed',
+      'Created Mercury recipient did not match the validated invoice',
+    );
+  }
+  return readBack;
+}
+
+function paymentMethod(invoice: ValidatedInvoice): CreateMercuryApprovalRequest['paymentMethod'] {
+  if (invoice.country === 'US' && invoice.routingCode) return 'ach';
+  return invoice.country === 'US' ? 'domesticWire' : 'internationalWire';
+}
+
+function approvalRequestMatches(
+  actual: MercuryApprovalRequest,
+  expected: CreateMercuryApprovalRequest,
+  accountId: string,
+): boolean {
+  const actualAmount = canonicalDecimal(String(actual.amount ?? ''));
+  const expectedAmount = canonicalDecimal(String(expected.amount));
+  const expectedPurpose = expected.purpose?.simple;
+  const responseIncludesPurpose = actual.purposeCategory !== undefined
+    || actual.purposeAdditionalInfo !== undefined;
+  return actual.accountId === accountId
+    && actual.recipientId === expected.recipientId
+    && actualAmount === expectedAmount
+    && actual.externalMemo === expected.externalMemo
+    && actual.paymentMethod === expected.paymentMethod
+    && (!responseIncludesPurpose || (expectedPurpose !== undefined
+      && actual.purposeCategory === expectedPurpose.category
+      && actual.purposeAdditionalInfo === expectedPurpose.additionalInfo
+    ))
+    && (!actual.idempotencyKey || actual.idempotencyKey === expected.idempotencyKey)
+    && actual.status?.toLowerCase() === 'pendingapproval';
+}
+
+async function reconcile(
+  context: WorkflowContext,
+  client: MercuryClient,
+  receipt: ProviderResourceReceipt,
+  request: CreateMercuryApprovalRequest,
+  accountId: string,
+): Promise<string> {
+  const candidates = (await providerRead(() => client.listApprovalRequests()))
+    .filter(candidate => approvalRequestMatches(candidate, request, accountId));
+  if (candidates.length !== 1) {
+    await updateProviderReceipt(context.engine, receipt, 'outcome_unknown');
+    throw new MercuryDraftError(
+      'mercury_draft_outcome_unknown',
+      'Mercury approval request requires operator reconciliation',
+    );
+  }
+  const readBack = await providerRead(() => client.getApprovalRequest(candidates[0]!.id));
+  if (!approvalRequestMatches(readBack, request, accountId)) {
+    await updateProviderReceipt(context.engine, receipt, 'outcome_unknown', readBack.id);
+    throw new MercuryDraftError(
+      'mercury_draft_verification_failed',
+      'Mercury approval request read-back did not match the canonical request',
+    );
+  }
+  await updateProviderReceipt(context.engine, receipt, 'created', readBack.id);
+  return readBack.id;
+}
+
+export async function createMercuryInvoicePaymentDraft(
+  rawInput: unknown,
+  context: WorkflowContext,
+): Promise<CreateMercuryInvoicePaymentDraftResult> {
+  const parsed = CreateMercuryInvoicePaymentDraftInputSchema.safeParse(rawInput);
+  if (!parsed.success) throw new MercuryDraftError('invalid_params', 'Invalid Mercury payment-draft input');
+  const invoice = validatedInvoice(parsed.data.invoice);
+  let config;
+  try {
+    config = loadMercuryDraftConfig();
+  } catch (error) {
+    throw providerError(error);
+  }
+  const configuredAccounts = config.sourceAccounts.get(invoice.currency) ?? [];
+  if (configuredAccounts.length === 0) {
+    throw new MercuryDraftError('mercury_source_account_not_found', 'No permitted Mercury source account matches the invoice currency');
+  }
+  if (configuredAccounts.length > 1) {
+    throw new MercuryDraftError('mercury_source_account_ambiguous', 'More than one permitted Mercury source account matches the invoice currency');
+  }
+  const client = new MercuryClient(config);
+  const accounts = await providerRead(() => client.listAccounts());
+  const account = accounts.find(candidate => candidate.id === configuredAccounts[0]);
+  if (!account || (account.status && !['active', 'open'].includes(account.status.toLowerCase()))) {
+    throw new MercuryDraftError('mercury_source_account_not_found', 'Configured Mercury source account is unavailable');
+  }
+  const recipients = (await providerRead(() => client.listRecipients())).filter(activeRecipient);
+  const exactRecipients = recipients.filter(recipient => recipientMatches(recipient, invoice));
+  if (exactRecipients.length > 1) {
+    throw new MercuryDraftError('mercury_recipient_ambiguous', 'More than one Mercury recipient matches the invoice');
+  }
+  const idempotencyKey = `ia-${fingerprint('mercury', config.credentialOwner, parsed.data.inputRevisionId).slice(0, 32)}`;
+  const method = paymentMethod(invoice);
+  const inputFingerprint = fingerprint(
+    invoice.normalizedRecipientName,
+    invoice.amountText,
+    invoice.currency,
+    invoice.reference,
+    invoice.iban ?? '',
+    invoice.accountNumber ?? '',
+    invoice.routingCode ?? '',
+  );
+  const requestFingerprint = fingerprint(
+    account.id,
+    invoice.normalizedRecipientName,
+    invoice.iban ?? '',
+    invoice.accountNumber ?? '',
+    invoice.routingCode ?? '',
+    invoice.amountText,
+    invoice.currency,
+    invoice.reference,
+    method,
+    idempotencyKey,
+  );
+  const reservation = await reserveProviderResource(context.engine, {
+    provider: 'mercury',
+    credentialOwner: config.credentialOwner,
+    revision: parsed.data.inputRevisionId,
+    inputFingerprint,
+    requestFingerprint,
+    idempotencyKey,
+  });
+  if (
+    reservation.row.input_fingerprint !== inputFingerprint
+    || reservation.row.request_fingerprint !== requestFingerprint
+    || reservation.row.idempotency_key !== idempotencyKey
+  ) {
+    throw new MercuryDraftError('idempotency_conflict', 'Mercury reservation conflicts with the approved invoice revision');
+  }
+  if (!reservation.owned && !exactRecipients[0]) {
+    throw new MercuryDraftError(
+      'mercury_draft_outcome_unknown',
+      'Mercury recipient or approval request requires operator reconciliation',
+    );
+  }
+  let recipient: MercuryRecipient;
+  try {
+    recipient = await resolveRecipient(client, invoice, exactRecipients[0]);
+  } catch (error) {
+    if (error instanceof MercuryDraftError && error.code === 'mercury_draft_outcome_unknown') {
+      await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
+    } else if (reservation.owned) {
+      await releaseProviderReservation(context.engine, reservation.row);
+    }
+    throw error;
+  }
+  const request: CreateMercuryApprovalRequest = {
+    amount: invoice.amountNumber,
+    externalMemo: invoice.reference,
+    idempotencyKey,
+    note: `Invoice ${invoice.reference}`,
+    paymentMethod: method,
+    ...(method === 'ach' ? {} : {
+      purpose: { simple: { category: 'Vendor', additionalInfo: invoice.recipientName } },
+    }),
+    recipientId: recipient.id,
+  };
+  if (reservation.row.status === 'created' && reservation.row.resource_id) {
+    const readBack = await providerRead(() => client.getApprovalRequest(reservation.row.resource_id!));
+    if (!approvalRequestMatches(readBack, request, account.id)) {
+      throw new MercuryDraftError('mercury_draft_verification_failed', 'Stored Mercury request no longer matches its receipt');
+    }
+    return {
+      schemaVersion: '1',
+      inputRevisionId: parsed.data.inputRevisionId,
+      status: 'draft_created',
+      provider: 'mercury',
+      draftId: readBack.id,
+      idempotentReplay: true,
+    };
+  }
+  if (!reservation.owned) {
+    if (reservation.row.status === 'creating'
+      && Date.now() - new Date(reservation.row.updated_at).getTime() < CREATING_STALE_MS) {
+      throw new MercuryDraftError('draft_creation_in_progress', 'Mercury approval request creation is already in progress');
+    }
+    const draftId = await reconcile(context, client, reservation.row, request, account.id);
+    return {
+      schemaVersion: '1',
+      inputRevisionId: parsed.data.inputRevisionId,
+      status: 'draft_created',
+      provider: 'mercury',
+      draftId,
+      idempotentReplay: true,
+    };
+  }
+
+  let created: MercuryApprovalRequest;
+  try {
+    created = await client.createApprovalRequest(account.id, request);
+  } catch (error) {
+    if (error instanceof MercuryClientError && error.definitive && !error.outcomeUnknown) {
+      await releaseProviderReservation(context.engine, reservation.row);
+      if (error.status === 400 || error.status === 422) {
+        throw new MercuryDraftError(
+          'invalid_params',
+          error.details?.message ?? 'Mercury rejected the payment draft data',
+          error.details?.invalidFields ? { invalidFields: error.details.invalidFields } : undefined,
+        );
+      }
+      throw providerError(error);
+    }
+    await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
+    throw new MercuryDraftError('mercury_draft_outcome_unknown', 'Mercury approval request outcome requires operator resolution');
+  }
+  if (!created.id) {
+    await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
+    throw new MercuryDraftError('mercury_draft_outcome_unknown', 'Mercury returned no verifiable approval request ID');
+  }
+  let readBack: MercuryApprovalRequest;
+  try {
+    readBack = await client.getApprovalRequest(created.id);
+  } catch {
+    await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown', created.id);
+    throw new MercuryDraftError('mercury_draft_verification_failed', 'Mercury approval request could not be verified');
+  }
+  if (!approvalRequestMatches(readBack, request, account.id)) {
+    await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown', created.id);
+    throw new MercuryDraftError('mercury_draft_verification_failed', 'Mercury approval request read-back did not match the canonical request');
+  }
+  await updateProviderReceipt(context.engine, reservation.row, 'created', readBack.id);
+  context.logger.info(`mercury_draft client=${fingerprint(context.clientId).slice(0, 12)} revision=${fingerprint(parsed.data.inputRevisionId).slice(0, 12)} category=draft_created replay=false`);
+  return {
+    schemaVersion: '1',
+    inputRevisionId: parsed.data.inputRevisionId,
+    status: 'draft_created',
+    provider: 'mercury',
+    draftId: readBack.id,
+    idempotentReplay: false,
+  };
+}

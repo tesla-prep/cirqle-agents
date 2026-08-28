@@ -8,15 +8,16 @@ Mercury или Wise в одной реплике. Следующий ответ 
 
 Обычный текст сразу попадает в диалог и сам по себе не создаёт invoice source
 или run. Агент сам решает, является ли сообщение инвойсом и когда вызывать
-`create_invoice_draft`. Только при этом вызове исходный текст пользовательского
-сообщения неизменно сохраняется в GBrain и анализируется. PDF и изображения
+один из трёх банковских tools. Только при этом вызове исходный текст
+пользовательского сообщения неизменно сохраняется в GBrain и анализируется. PDF и изображения
 сохраняются до модельного хода, потому что их байты нельзя помещать в историю
 Temporal; их валидированный анализ передаётся агенту как `invoiceSource`.
 
-У агента один локальный mutation tool — `create_invoice_draft`. Он не используется
-для чтения документа и требует явно выбранный пользователем Revolut, Mercury или
-Wise. Tool применяет только подтверждённые пользователем исправления и вызывает
-один из трёх внутренних provider adapters. Фраза вроде «это есть в инвойсе»
+У агента три mutation tools: `create_revolut_invoice_payment_draft`,
+`create_mercury_invoice_payment_draft` и `create_wise_invoice_payment_draft`.
+Они не используются для чтения документа. Каждый tool применяет только
+подтверждённые пользователем исправления и напрямую вызывает банковский API
+через принадлежащий Invoice Agent provider adapter. Фраза вроде «это есть в инвойсе»
 ссылается на `invoiceSource`, а не сохраняется как значение поля.
 
 Revolut создаёт payment draft, Mercury — запрос платежа в ожидании отдельного
@@ -38,10 +39,12 @@ Revolut создаёт payment draft, Mercury — запрос платежа в
 - Worker один раз анализирует каждую immutable source revision, повторно
   использует результат из GBrain, запускает один `InvoiceAgent` и по решению
   агента лениво открывает source из точного пользовательского текста и вызывает
-  нужный payment-draft MCP adapter.
-- GBrain хранит source, техническую проекцию run, provider receipts и delivery
-  records. Состояния `queued`, `analyzing` и `creating_draft` не определяют
-  смысл следующей пользовательской реплики.
+  один из трёх прямых банковских tools.
+- GBrain хранит source, техническую проекцию run и delivery records. Invoice
+  Agent самостоятельно хранит только идемпотентные provider receipts в своей
+  базе. GBrain не участвует в цепочке создания банковского драфта. Состояния
+  `queued`, `analyzing` и `creating_draft` не определяют смысл следующей
+  пользовательской реплики.
 
 Отдельного MCP-процесса, Jeff API, legacy recognition workflow и старых
 `submit/status/clarify/provider/cancel` MCP tools нет.
@@ -91,9 +94,25 @@ export GBRAIN_MODEL_AUTH_TOKEN='deployment secret'
 export INVOICE_MCP_URL='https://invoice.example/mcp'
 export INVOICE_MCP_CLIENT_ID='gbrain_cl_<64 hex>'
 export INVOICE_MCP_CLIENT_SECRET='deployment secret'
-export PAYMENT_DRAFT_MCP_URL='https://gbrain.example/mcp'
-export PAYMENT_DRAFT_MCP_CLIENT_ID='gbrain_cl_<64 hex>'
-export PAYMENT_DRAFT_MCP_CLIENT_SECRET='deployment secret'
+export INVOICE_PROVIDER_DATABASE_URL='postgres://...'
+
+export INVOICE_REVOLUT_CLIENT_ID='deployment credential'
+export INVOICE_REVOLUT_ISSUER='deployment credential'
+export INVOICE_REVOLUT_PRIVATE_KEY_PATH='/protected/revolut-private-key.pem'
+export INVOICE_REVOLUT_REFRESH_TOKEN_PATH='/protected/revolut-refresh-token'
+
+export INVOICE_MERCURY_DRAFTS_ENABLED='true'
+export INVOICE_MERCURY_TOKEN_PATH='/protected/mercury-token'
+export INVOICE_MERCURY_CREDENTIAL_OWNER='production'
+export INVOICE_MERCURY_SOURCE_ACCOUNTS='USD:account-id'
+
+export INVOICE_WISE_DRAFTS_ENABLED='true'
+export INVOICE_WISE_TOKEN_PATH='/protected/wise-token'
+export INVOICE_WISE_PRIVATE_KEY_PATH='/protected/wise-private-key.pem'
+export INVOICE_WISE_CREDENTIAL_OWNER='production'
+export INVOICE_WISE_PROFILE_ID='profile-id'
+export INVOICE_WISE_SOURCE_BALANCES='USD:balance-id'
+export INVOICE_WISE_CORRIDORS='USD:USD'
 
 export TEMPORAL_ADDRESS='cirqle-agents.hnbzy.tmprl.cloud:7233'
 export TEMPORAL_NAMESPACE='cirqle-agents.hnbzy'
@@ -102,7 +121,7 @@ export TEMPORAL_INVOICE_TASK_QUEUE='invoice-v1'
 export INVOICE_WORKER_HEALTH_FILE='/run/cirqle-invoice-worker/healthy'
 ```
 
-Payment-draft connection разрешает только:
+Модель видит только три банковских mutation tools:
 
 - `create_revolut_invoice_payment_draft`;
 - `create_mercury_invoice_payment_draft`;
@@ -122,7 +141,8 @@ npm run start:worker --workspace @cirqle/invoice-agent
 npm run start:ingress --workspace @cirqle/invoice-agent
 ```
 
-Worker до polling проверяет Temporal, GBrain invoice API и оба MCP tool
-contracts. Ingress и Worker закрывают Temporal connections при `SIGINT` и
+Worker до polling проверяет Temporal, GBrain invoice API, invoice-analysis MCP,
+собственную receipt database и файлы банковских credentials. Ingress и Worker
+закрывают Temporal connections при `SIGINT` и
 `SIGTERM`. Production units и порядок безопасного rollout описаны в
 [systemd runbook](docs/systemd-runbook.md).

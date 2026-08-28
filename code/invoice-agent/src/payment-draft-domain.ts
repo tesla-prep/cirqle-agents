@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { InvoiceData, InvoiceField } from "./invoice-domain.js";
+import type { InvoiceField } from "./invoice-domain.js";
 
 export const paymentDraftProviderSchema = z.enum(["revolut", "mercury", "wise"]);
 export type PaymentDraftProvider = z.infer<typeof paymentDraftProviderSchema>;
@@ -10,50 +10,6 @@ export const paymentDraftToolNames = {
   mercury: "create_mercury_invoice_payment_draft",
   wise: "create_wise_invoice_payment_draft",
 } as const satisfies Readonly<Record<PaymentDraftProvider, string>>;
-
-const paymentDraftErrorCodes = [
-  "invalid_params",
-  "idempotency_conflict",
-  "draft_creation_in_progress",
-  "rate_limited",
-  "revolut_source_account_not_found",
-  "revolut_source_account_ambiguous",
-  "revolut_counterparty_ambiguous",
-  "revolut_payment_method_not_found",
-  "revolut_payment_method_ambiguous",
-  "revolut_counterparty_details_required",
-  "revolut_counterparty_creation_in_progress",
-  "revolut_counterparty_outcome_unknown",
-  "revolut_counterparty_verification_failed",
-  "revolut_transfer_reason_required",
-  "revolut_transfer_reason_invalid",
-  "revolut_draft_outcome_unknown",
-  "revolut_auth_unavailable",
-  "revolut_provider_error",
-  "revolut_draft_verification_failed",
-  "mercury_source_account_not_found",
-  "mercury_source_account_ambiguous",
-  "mercury_recipient_not_found",
-  "mercury_recipient_ambiguous",
-  "mercury_recipient_details_required",
-  "mercury_draft_outcome_unknown",
-  "mercury_auth_unavailable",
-  "mercury_provider_error",
-  "mercury_draft_verification_failed",
-  "wise_profile_not_found",
-  "wise_source_balance_not_found",
-  "wise_source_balance_ambiguous",
-  "wise_corridor_not_allowed",
-  "wise_recipient_ambiguous",
-  "wise_recipient_details_required",
-  "wise_recipient_outcome_unknown",
-  "wise_quote_invalid",
-  "wise_quote_fee_exceeded",
-  "wise_draft_outcome_unknown",
-  "wise_auth_unavailable",
-  "wise_provider_error",
-  "wise_draft_verification_failed",
-] as const;
 
 const baseDraftResultSchema = z
   .object({
@@ -70,14 +26,6 @@ export const paymentDraftResultSchema = z.discriminatedUnion("provider", [
   baseDraftResultSchema.extend({ provider: z.literal("mercury") }).strict(),
   baseDraftResultSchema.extend({ provider: z.literal("wise") }).strict(),
 ]);
-
-export const paymentDraftErrorEnvelopeSchema = z
-  .object({
-    error: z.enum(paymentDraftErrorCodes),
-    message: z.string().trim().min(1).max(2_000),
-    details: z.record(z.string(), z.unknown()).optional(),
-  })
-  .passthrough();
 
 const transferReasonOptionSchema = z
   .object({
@@ -97,7 +45,48 @@ const transferReasonOptionsSchema = z
   });
 
 export type PaymentDraftResult = z.infer<typeof paymentDraftResultSchema>;
-export type PaymentDraftErrorCode = z.infer<typeof paymentDraftErrorEnvelopeSchema>["error"];
+export type PaymentDraftErrorCode =
+  | "invalid_params"
+  | "idempotency_conflict"
+  | "draft_creation_in_progress"
+  | "rate_limited"
+  | "revolut_source_account_not_found"
+  | "revolut_source_account_ambiguous"
+  | "revolut_counterparty_ambiguous"
+  | "revolut_payment_method_not_found"
+  | "revolut_payment_method_ambiguous"
+  | "revolut_counterparty_details_required"
+  | "revolut_counterparty_creation_in_progress"
+  | "revolut_counterparty_outcome_unknown"
+  | "revolut_counterparty_verification_failed"
+  | "revolut_transfer_reason_required"
+  | "revolut_transfer_reason_invalid"
+  | "revolut_draft_outcome_unknown"
+  | "revolut_auth_unavailable"
+  | "revolut_provider_error"
+  | "revolut_draft_verification_failed"
+  | "mercury_source_account_not_found"
+  | "mercury_source_account_ambiguous"
+  | "mercury_recipient_not_found"
+  | "mercury_recipient_ambiguous"
+  | "mercury_recipient_details_required"
+  | "mercury_draft_outcome_unknown"
+  | "mercury_auth_unavailable"
+  | "mercury_provider_error"
+  | "mercury_draft_verification_failed"
+  | "wise_profile_not_found"
+  | "wise_source_balance_not_found"
+  | "wise_source_balance_ambiguous"
+  | "wise_corridor_not_allowed"
+  | "wise_recipient_ambiguous"
+  | "wise_recipient_details_required"
+  | "wise_recipient_outcome_unknown"
+  | "wise_quote_invalid"
+  | "wise_quote_fee_exceeded"
+  | "wise_draft_outcome_unknown"
+  | "wise_auth_unavailable"
+  | "wise_provider_error"
+  | "wise_draft_verification_failed";
 export type TransferReasonOption = z.infer<typeof transferReasonOptionSchema>;
 
 export class PaymentDraftToolError extends Error {
@@ -113,6 +102,11 @@ export class PaymentDraftToolError extends Error {
 }
 
 const providerFieldToInvoiceField = {
+  paymentRecipientAddressLine1: "paymentRecipientAddressLine1",
+  paymentRecipientAddressCity: "paymentRecipientAddressCity",
+  paymentRecipientAddressState: "paymentRecipientAddressState",
+  paymentRecipientAddressPostCode: "paymentRecipientAddressPostCode",
+  paymentRecipientAddressCountry: "paymentRecipientAddressCountry",
   bankCountry: "bankCountry",
   bank_country: "bankCountry",
   country: "bankCountry",
@@ -139,12 +133,15 @@ const providerFieldToInvoiceField = {
   accountType: "paymentRecipientAccountType",
   "details.accountType": "paymentRecipientAccountType",
   "address.firstLine": "paymentRecipientAddressLine1",
+  "address.street_line1": "paymentRecipientAddressLine1",
   "details.address.firstLine": "paymentRecipientAddressLine1",
   "address.city": "paymentRecipientAddressCity",
   "details.address.city": "paymentRecipientAddressCity",
   "address.state": "paymentRecipientAddressState",
+  "address.region": "paymentRecipientAddressState",
   "details.address.state": "paymentRecipientAddressState",
   "address.postCode": "paymentRecipientAddressPostCode",
+  "address.postcode": "paymentRecipientAddressPostCode",
   "details.address.postCode": "paymentRecipientAddressPostCode",
   "address.country": "paymentRecipientAddressCountry",
   "details.address.country": "paymentRecipientAddressCountry",
@@ -213,19 +210,4 @@ export function parseTransferReasonOptions(
 ): TransferReasonOption[] | undefined {
   const parsed = transferReasonOptionsSchema.safeParse(details?.options);
   return parsed.success ? parsed.data : undefined;
-}
-
-export function createPaymentDraftInput(options: {
-  provider: PaymentDraftProvider;
-  inputRevisionId: string;
-  invoice: InvoiceData;
-  transferReasonCode?: string;
-}): Record<string, unknown> {
-  return {
-    inputRevisionId: options.inputRevisionId,
-    invoice: options.invoice,
-    ...(options.provider === "revolut" && options.transferReasonCode
-      ? { transferReasonCode: options.transferReasonCode }
-      : {}),
-  };
 }

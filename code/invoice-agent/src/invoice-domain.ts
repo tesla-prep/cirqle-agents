@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-export const INVOICE_FIELDS = [
+const INVOICE_FIELDS = [
   "supplierName",
   "supplierAddress",
   "supplierTaxId",
@@ -49,7 +49,7 @@ const inputRevisionIdSchema = z
       }),
   );
 
-const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
+export const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
 
 export const invoiceDataSchema = z
   .object({
