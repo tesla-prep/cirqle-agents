@@ -78,16 +78,8 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     .trim()
     .min(1)
     .default("GBRAIN_MODEL_AUTH_TOKEN"),
-  INVOICE_MCP_URL: serviceUrl,
-  INVOICE_MCP_CLIENT_ID: gbrainClientId,
-  INVOICE_MCP_CLIENT_SECRET_ENV: z
-    .string()
-    .trim()
-    .min(1)
-    .default("INVOICE_MCP_CLIENT_SECRET"),
   INVOICE_PROVIDER_DATABASE_URL: postgresUrl,
   MAX_MODEL_TURNS: positiveInteger.default(8),
-  MCP_TIMEOUT_MS: positiveInteger.default(120_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
   GBRAIN_TIMEOUT_MS: positiveInteger.default(30_000),
   MAX_CONCURRENT_ACTIVITIES: positiveInteger.default(2),
@@ -134,14 +126,10 @@ export interface InvoiceWorkerConfiguration {
   gbrainModelBaseUrl: string;
   gbrainModelName: string;
   gbrainModelAuthToken: string;
-  invoiceMcpUrl: string;
-  invoiceMcpClientId: string;
-  invoiceMcpClientSecret: string;
   paymentDraftDatabaseUrl: string;
   healthFilePath?: string;
   limits: {
     maxModelTurns: number;
-    mcpTimeoutMs: number;
     runTimeoutMs: number;
     maxConcurrentActivities: number;
   };
@@ -266,19 +254,12 @@ export function readInvoiceWorkerConfiguration(
         environment,
         parsed.GBRAIN_MODEL_AUTH_TOKEN_ENV,
       ),
-      invoiceMcpUrl: parsed.INVOICE_MCP_URL,
-      invoiceMcpClientId: parsed.INVOICE_MCP_CLIENT_ID,
-      invoiceMcpClientSecret: readSecretReference(
-        environment,
-        parsed.INVOICE_MCP_CLIENT_SECRET_ENV,
-      ),
       paymentDraftDatabaseUrl: parsed.INVOICE_PROVIDER_DATABASE_URL,
       ...(parsed.INVOICE_WORKER_HEALTH_FILE
         ? { healthFilePath: parsed.INVOICE_WORKER_HEALTH_FILE }
         : {}),
       limits: {
         maxModelTurns: parsed.MAX_MODEL_TURNS,
-        mcpTimeoutMs: parsed.MCP_TIMEOUT_MS,
         runTimeoutMs: parsed.RUN_TIMEOUT_MS,
         maxConcurrentActivities: parsed.MAX_CONCURRENT_ACTIVITIES,
       },

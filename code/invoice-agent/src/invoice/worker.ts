@@ -9,7 +9,6 @@ import type { InvoiceWorkerConfiguration } from "../config.js";
 import { InvoiceWorkerClient } from "./worker-client.js";
 import { InvoiceAgentRuntime } from "../invoice-agent.js";
 import { InvoiceDraftToolService } from "../invoice-draft-tool.js";
-import { InvoiceAnalysisMcpConnection } from "../mcp-clients.js";
 import { PostgresPaymentDraftDatabase } from "../payment-providers/database.js";
 import { DirectInvoicePaymentDraftGateway } from "../payment-providers/gateway.js";
 import { createInvoiceActivities } from "./activities.js";
@@ -21,7 +20,6 @@ export interface InvoiceWorkerHandle {
 
 interface WorkerResources {
   connection: NativeConnection;
-  analysis: InvoiceAnalysisMcpConnection;
   paymentDraftDatabase: PostgresPaymentDraftDatabase;
   runtime: InvoiceAgentRuntime;
 }
@@ -30,7 +28,6 @@ export async function startInvoiceWorker(
   configuration: InvoiceWorkerConfiguration,
 ): Promise<InvoiceWorkerHandle> {
   const invoiceApi = new InvoiceWorkerClient(configuration.invoiceApi);
-  const analysis = new InvoiceAnalysisMcpConnection(configuration);
   const paymentDraftDatabase = new PostgresPaymentDraftDatabase(
     configuration.paymentDraftDatabaseUrl,
   );
@@ -40,7 +37,7 @@ export async function startInvoiceWorker(
   );
   const runtime = new InvoiceAgentRuntime(
     configuration,
-    new InvoiceDraftToolService({ invoiceApi, analysis, paymentDrafts }),
+    new InvoiceDraftToolService({ invoiceApi, paymentDrafts }),
   );
   let connection: NativeConnection | undefined;
 
@@ -48,7 +45,6 @@ export async function startInvoiceWorker(
     await invoiceApi.preflight();
     await paymentDraftDatabase.initialize();
     await paymentDrafts.preflight();
-    await analysis.connectAndPreflight();
     connection = await connectTemporalWorker(configuration.temporal);
     const activities = createInvoiceActivities({
       invoiceApi,
@@ -69,7 +65,6 @@ export async function startInvoiceWorker(
     let stopping = false;
     const resources: WorkerResources = {
       connection,
-      analysis,
       paymentDraftDatabase,
       runtime,
     };
@@ -95,7 +90,6 @@ export async function startInvoiceWorker(
   } catch (error) {
     await closeWorkerResources({
       ...(connection ? { connection } : {}),
-      analysis,
       paymentDraftDatabase,
       runtime,
     });
@@ -105,11 +99,9 @@ export async function startInvoiceWorker(
 
 async function closeWorkerResources(resources: {
   connection?: NativeConnection;
-  analysis: InvoiceAnalysisMcpConnection;
   paymentDraftDatabase: PostgresPaymentDraftDatabase;
   runtime: InvoiceAgentRuntime;
 }): Promise<void> {
-  await resources.analysis.close();
   await resources.paymentDraftDatabase.close();
   await resources.runtime.close();
   await resources.connection?.close();

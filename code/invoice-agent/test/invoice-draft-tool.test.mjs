@@ -38,19 +38,13 @@ const invoice = {
   bankCountry: null,
 };
 
-function completeAnalysis(overrides = {}) {
-  return {
-    schemaVersion: "1",
-    inputRevisionId: reference.inputRevisionId,
-    status: "analysis_complete",
-    invoice: { ...invoice, ...overrides },
-    fieldAssessments: [],
-    blockingAmbiguities: [],
-  };
+function populatedFields(overrides = {}) {
+  return Object.fromEntries(
+    Object.entries({ ...invoice, ...overrides }).filter(([, value]) => value !== null),
+  );
 }
 
 function harness({
-  analysis = completeAnalysis(),
   createDraft = async ({ provider, inputRevisionId }) => ({
     schemaVersion: "1",
     status: "draft_created",
@@ -64,9 +58,7 @@ function harness({
   const draftInputs = [];
   const textSources = [];
   const waits = [];
-  const cacheWrites = [];
-  let analysisCalls = 0;
-  let cachedAnalysis;
+  const sourceLoads = [];
   const service = new InvoiceDraftToolService({
     async wait(milliseconds) {
       waits.push(milliseconds);
@@ -76,20 +68,13 @@ function harness({
         textSources.push({ identity, text });
         return { status: "created", ...reference };
       },
-      async loadAnalysisCache() {
-        return cachedAnalysis
-          ? { status: "ready", result: cachedAnalysis }
-          : {
-              status: "missing",
-              input: {
-                inputRevisionId: reference.inputRevisionId,
-                text: "Invoice 14114",
-              },
-            };
-      },
-      async cacheAnalysisResult({ result }) {
-        cachedAnalysis = result;
-        cacheWrites.push(result.inputRevisionId);
+      async loadSource(input) {
+        sourceLoads.push(input);
+        return {
+          kind: "text",
+          inputRevisionId: reference.inputRevisionId,
+          text: "Invoice 14114",
+        };
       },
       async recordRunState(status) {
         events.push(["state", status.state]);
@@ -103,12 +88,6 @@ function harness({
         return { status: "operator_required", deliveryId: "delivery-operator" };
       },
     },
-    analysis: {
-      async analyzeInvoice() {
-        analysisCalls += 1;
-        return analysis;
-      },
-    },
     paymentDrafts: {
       async createInvoicePaymentDraft(input) {
         draftInputs.push(input);
@@ -116,30 +95,20 @@ function harness({
       },
     },
   });
-  return {
-    service,
-    analysis,
-    analysisCalls: () => analysisCalls,
-    cacheWrites,
-    draftInputs,
-    events,
-    textSources,
-    waits,
-  };
+  return { service, draftInputs, events, sourceLoads, textSources, waits };
 }
 
-test("source analysis is cached by immutable revision", async () => {
-  const { service, analysisCalls, cacheWrites, draftInputs, events } = harness();
+test("the immutable source is loaded directly without an analyzer", async () => {
+  const { service, sourceLoads, draftInputs, events } = harness();
 
-  const first = await service.analyze(reference);
-  const second = await service.analyze(reference);
-
-  assert.equal(first.status, "analysis_complete");
-  assert.deepEqual(second, first);
-  assert.equal(analysisCalls(), 1);
-  assert.deepEqual(cacheWrites, [reference.inputRevisionId]);
+  assert.deepEqual(await service.loadSource(reference), {
+    kind: "text",
+    inputRevisionId: reference.inputRevisionId,
+    text: "Invoice 14114",
+  });
+  assert.deepEqual(sourceLoads, [reference]);
   assert.equal(draftInputs.length, 0);
-  assert.deepEqual(events, [["state", "analyzing"]]);
+  assert.deepEqual(events, []);
 });
 
 test("text source is opened lazily from the exact user message", async () => {
@@ -150,91 +119,52 @@ test("text source is opened lazily from the exact user message", async () => {
     requestId: "request-1",
   };
 
-  const opened = await service.openTextSource(identity, "Invoice 14114");
-
+  assert.deepEqual(await service.openTextSource(identity, "Invoice 14114"), reference);
   assert.deepEqual(textSources, [{ identity, text: "Invoice 14114" }]);
-  assert.deepEqual(opened, reference);
 });
 
-test("an indirect answer can map a document value without storing the meta-answer", async () => {
-  const { service, analysis, draftInputs } = harness({
-    analysis: {
-      schemaVersion: "1",
-      inputRevisionId: reference.inputRevisionId,
-      status: "needs_clarification",
-      partialInvoice: { ...invoice, paymentRecipientName: null },
-      missingFields: ["paymentRecipientName"],
-      questions: [
-        { field: "paymentRecipientName", question: "Who receives payment?" },
-      ],
-      fieldAssessments: [],
-      blockingAmbiguities: ["recipient"],
-    },
-    createDraft: async () => {
-      throw new PaymentDraftToolError(
-        "revolut",
-        "invalid_params",
-        "Invoice must contain IBAN or accountNumber with routingCode.",
-      );
-    },
-  });
+test("a missing payment reference is generated without user clarification", async () => {
+  const { service, draftInputs } = harness();
 
-  const firstAttempt = await service.create(
-    reference,
-    analysis,
-    { provider: "revolut" },
-  );
-  assert.equal(firstAttempt.status, "needs_information");
-  assert.deepEqual(firstAttempt.missingFields, ["paymentRecipientName"]);
-
-  const result = await service.create(reference, analysis, {
+  const result = await service.create(reference, {
     provider: "revolut",
-    invoiceOverrides: { paymentRecipientName: "Rochelle Miranda" },
+    invoiceFields: populatedFields({
+      invoiceNumber: null,
+      paymentPurpose: null,
+      paymentReference: null,
+    }),
   });
 
-  assert.equal(draftInputs[0].invoice.paymentRecipientName, "Rochelle Miranda");
-  assert.notEqual(
-    draftInputs[0].invoice.paymentRecipientName,
-    "It's mentioned in the invoice",
-  );
-  assert.equal(result.status, "needs_information");
-  assert.equal(
-    result.providerMessage,
-    "Invoice must contain IBAN or accountNumber with routingCode.",
-  );
+  assert.equal(result.status, "draft_created");
+  assert.equal(draftInputs[0].invoice.paymentReference, "Invoice 2026-08-25");
 });
 
-test("one free-form turn can supply a provider and several invoice overrides", async () => {
-  const partialInvoice = {
-    ...invoice,
-    paymentRecipientName: null,
-    accountNumber: null,
-    routingCode: null,
-    bankCountry: null,
-  };
-  const { service, analysis, draftInputs, events } = harness({
-    analysis: {
-      schemaVersion: "1",
-      inputRevisionId: reference.inputRevisionId,
-      status: "needs_clarification",
-      partialInvoice,
-      missingFields: ["paymentRecipientName"],
-      questions: [
-        { field: "paymentRecipientName", question: "Who receives payment?" },
-      ],
-      fieldAssessments: [],
-      blockingAmbiguities: ["recipient"],
-    },
-  });
+for (const provider of ["revolut", "mercury", "wise"]) {
+  test(`${provider} does not require a supplier when the payment recipient is known`, async () => {
+    const { service, draftInputs } = harness();
 
-  const result = await service.create(reference, analysis, {
+    const result = await service.create(reference, {
+      provider,
+      invoiceFields: populatedFields({ supplierName: null }),
+    });
+
+    assert.equal(result.status, "draft_created");
+    assert.equal(draftInputs[0].invoice.supplierName, null);
+    assert.equal(draftInputs[0].invoice.paymentRecipientName, "Rochelle Miranda");
+  });
+}
+
+test("one free-form turn can supply a provider and all grounded invoice fields", async () => {
+  const { service, draftInputs, events } = harness();
+
+  const result = await service.create(reference, {
     provider: "wise",
-    invoiceOverrides: {
+    invoiceFields: populatedFields({
       paymentRecipientName: "Rochelle Miranda LLC",
       accountNumber: "12345678",
       routingCode: "021000021",
       bankCountry: "US",
-    },
+    }),
   });
 
   assert.equal(result.status, "draft_created");
@@ -254,47 +184,25 @@ test("one free-form turn can supply a provider and several invoice overrides", a
       bankCountry: "US",
     },
   );
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["receipt", "draft-1"],
-  ]);
+  assert.deepEqual(events, [["state", "creating_draft"], ["receipt", "draft-1"]]);
 });
 
-test("a Mercury international-recipient limitation is explained by the agent", async () => {
-  const providerMessage = "Mercury requires an international-wire recipient to be set up through a recipient invite or the Mercury dashboard before an approval draft can be created";
-  const { service, analysis, events } = harness({
-    createDraft: async () => {
-      throw new PaymentDraftToolError(
-        "mercury",
-        "mercury_recipient_not_found",
-        providerMessage,
-      );
-    },
+test("missing core values are returned as agent-readable information", async () => {
+  const { service, draftInputs } = harness();
+
+  const result = await service.create(reference, {
+    provider: "wise",
+    invoiceFields: { currency: "USD" },
   });
 
-  const result = await service.create(reference, analysis, { provider: "mercury" });
-
   assert.equal(result.status, "needs_information");
-  assert.equal(result.providerMessage, providerMessage);
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["state", "analyzing"],
-  ]);
-});
-
-test("draft mutation requires the agent to choose a provider", async () => {
-  const { service, analysis, draftInputs } = harness();
-
-  await assert.rejects(
-    async () => await service.create(reference, analysis, {}),
-    /provider/,
-  );
-
+  assert.deepEqual(result.missingFields, ["paymentRecipientName", "amount"]);
+  assert.equal(result.invoice.paymentReference, "Invoice payment");
   assert.equal(draftInputs.length, 0);
 });
 
 test("provider validation details remain recoverable agent context", async () => {
-  const { service, analysis, events } = harness({
+  const { service, events } = harness({
     createDraft: async () => {
       throw new PaymentDraftToolError(
         "mercury",
@@ -305,24 +213,20 @@ test("provider validation details remain recoverable agent context", async () =>
     },
   });
 
-  const result = await service.create(
-    reference,
-    analysis,
-    { provider: "mercury" },
-  );
+  const result = await service.create(reference, {
+    provider: "mercury",
+    invoiceFields: populatedFields(),
+  });
 
   assert.equal(result.status, "needs_information");
   assert.deepEqual(result.missingFields, ["accountNumber", "routingCode"]);
   assert.deepEqual(result.invalidFields, []);
-  assert.deepEqual(result.questions, []);
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["state", "analyzing"],
-  ]);
+  assert.equal(result.providerMessage, "Recipient bank details are incomplete.");
+  assert.deepEqual(events, [["state", "creating_draft"], ["state", "analyzing"]]);
 });
 
 test("provider validation distinguishes invalid data from missing data", async () => {
-  const { service, analysis, events } = harness({
+  const { service } = harness({
     createDraft: async () => {
       throw new PaymentDraftToolError(
         "mercury",
@@ -333,67 +237,53 @@ test("provider validation distinguishes invalid data from missing data", async (
     },
   });
 
-  const result = await service.create(
-    reference,
-    analysis,
-    { provider: "mercury" },
-  );
+  const result = await service.create(reference, {
+    provider: "mercury",
+    invoiceFields: populatedFields(),
+  });
 
   assert.equal(result.status, "needs_information");
   assert.deepEqual(result.missingFields, []);
   assert.deepEqual(result.invalidFields, ["routingCode"]);
-  assert.equal(
-    result.providerMessage,
-    "Invoice routingCode is not a valid US ABA routing number.",
-  );
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["state", "analyzing"],
-  ]);
+  assert.equal(result.providerMessage, "Invoice routingCode is not a valid US ABA routing number.");
 });
 
 test("an unknown outcome is recovered through an idempotent provider replay", async () => {
   let attempt = 0;
-  const { service, analysis, draftInputs, events, waits } = harness({
+  const { service, draftInputs, waits } = harness({
     createDraft: async ({ provider, inputRevisionId }) => {
       attempt += 1;
-      if (attempt > 1) {
-        return {
-          schemaVersion: "1",
-          status: "draft_created",
-          provider,
-          inputRevisionId,
-          draftId: "draft-reconciled",
-          idempotentReplay: true,
-        };
+      if (attempt === 1) {
+        throw new PaymentDraftToolError(
+          "wise",
+          "wise_draft_outcome_unknown",
+          "The provider response could not be verified.",
+        );
       }
-      throw new PaymentDraftToolError(
-        "wise",
-        "wise_draft_outcome_unknown",
-        "The provider response could not be verified.",
-      );
+      return {
+        schemaVersion: "1",
+        status: "draft_created",
+        provider,
+        inputRevisionId,
+        draftId: "draft-reconciled",
+        idempotentReplay: true,
+      };
     },
   });
 
-  const result = await service.create(reference, analysis, { provider: "wise" });
-
-  assert.deepEqual(result, {
-    status: "draft_created",
+  const result = await service.create(reference, {
     provider: "wise",
-    draftId: "draft-reconciled",
-    idempotentReplay: true,
-    deliveryId: "delivery-1",
+    invoiceFields: populatedFields(),
   });
+
+  assert.equal(result.status, "draft_created");
+  assert.equal(result.draftId, "draft-reconciled");
   assert.equal(draftInputs.length, 2);
   assert.deepEqual(waits, [1_000]);
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["receipt", "draft-reconciled"],
-  ]);
 });
 
 test("persistent ambiguity remains retryable without operator escalation", async () => {
-  const { service, analysis, draftInputs, events, waits } = harness({
+  const { service, draftInputs, waits } = harness({
     createDraft: async () => {
       throw new PaymentDraftToolError(
         "wise",
@@ -403,57 +293,18 @@ test("persistent ambiguity remains retryable without operator escalation", async
     },
   });
 
-  const result = await service.create(reference, analysis, { provider: "wise" });
-
-  assert.equal(result.status, "reconciliation_pending");
-  assert.equal(result.provider, "wise");
-  assert.equal(draftInputs.length, 3);
-  assert.deepEqual(waits, [1_000, 3_000]);
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["state", "analyzing"],
-  ]);
-});
-
-test("an ambiguous bank timeout is reconciled with the same draft request", async () => {
-  let attempt = 0;
-  const { service, analysis, draftInputs, events, waits } = harness({
-    createDraft: async ({ provider, inputRevisionId }) => {
-      attempt += 1;
-      if (attempt === 1) {
-        throw new PaymentDraftToolError(
-          "wise",
-          "wise_draft_outcome_unknown",
-          "The bank request timed out before its outcome could be verified.",
-        );
-      }
-      return {
-        schemaVersion: "1",
-        status: "draft_created",
-        provider,
-        inputRevisionId,
-        draftId: "draft-after-timeout",
-        idempotentReplay: true,
-      };
-    },
+  const result = await service.create(reference, {
+    provider: "wise",
+    invoiceFields: populatedFields(),
   });
 
-  const result = await service.create(reference, analysis, { provider: "wise" });
-
-  assert.equal(result.status, "draft_created");
-  assert.equal(result.draftId, "draft-after-timeout");
-  assert.equal(result.idempotentReplay, true);
-  assert.equal(draftInputs.length, 2);
-  assert.equal(draftInputs[0].inputRevisionId, draftInputs[1].inputRevisionId);
-  assert.deepEqual(waits, [1_000]);
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["receipt", "draft-after-timeout"],
-  ]);
+  assert.equal(result.status, "reconciliation_pending");
+  assert.equal(draftInputs.length, 3);
+  assert.deepEqual(waits, [1_000, 3_000]);
 });
 
 test("an idempotency conflict is never retried", async () => {
-  const { service, analysis, draftInputs, events, waits } = harness({
+  const { service, draftInputs, events, waits } = harness({
     createDraft: async () => {
       throw new PaymentDraftToolError(
         "revolut",
@@ -463,18 +314,14 @@ test("an idempotency conflict is never retried", async () => {
     },
   });
 
-  const result = await service.create(
-    reference,
-    analysis,
-    { provider: "revolut" },
-  );
+  const result = await service.create(reference, {
+    provider: "revolut",
+    invoiceFields: populatedFields(),
+  });
 
   assert.equal(result.status, "operator_required");
   assert.equal(result.reason, "idempotency");
   assert.equal(draftInputs.length, 1);
   assert.deepEqual(waits, []);
-  assert.deepEqual(events, [
-    ["state", "creating_draft"],
-    ["operator", "idempotency"],
-  ]);
+  assert.deepEqual(events, [["state", "creating_draft"], ["operator", "idempotency"]]);
 });

@@ -1,13 +1,12 @@
 import { z } from "zod";
 
 import {
+  INVOICE_FIELDS,
   invoiceDataSchema,
   invoiceFieldSchema,
-  type AnalyzeInvoiceResult,
   type InvoiceData,
   type InvoiceField,
 } from "./invoice-domain.js";
-import type { InvoiceAnalysisMcpConnection } from "./mcp-clients.js";
 import {
   parseBankingClarification,
   parseTransferReasonOptions,
@@ -16,6 +15,7 @@ import {
   type PaymentDraftProvider,
 } from "./payment-draft-domain.js";
 import type { InvoiceWorkerClient } from "./invoice/worker-client.js";
+import type { InvoiceSourceContent } from "./invoice/worker-client.js";
 import type { InvoiceSourceIdentity } from "./invoice/source-identity.js";
 import type {
   DeliveryId,
@@ -27,16 +27,16 @@ import type { DraftOperatorReason } from "./invoice/workflow-contracts.js";
 import type { InvoicePaymentDraftGateway } from "./payment-providers/gateway.js";
 
 const REQUIRED_DRAFT_FIELDS = [
-  "supplierName",
   "paymentRecipientName",
   "amount",
   "currency",
   "paymentReference",
 ] as const satisfies readonly InvoiceField[];
+const MAX_GENERATED_PAYMENT_REFERENCE_CHARACTERS = 100;
 const RECONCILIATION_DELAYS_MS = [1_000, 3_000] as const;
 const RECONCILIATION_ATTEMPT_TIMEOUT_MS = 20_000;
 
-const invoiceOverrideEntriesSchema = z
+const invoiceFieldEntriesSchema = z
   .array(z.object({
     field: invoiceFieldSchema,
     value: z.string().trim().min(1).max(10_000),
@@ -46,7 +46,7 @@ const invoiceOverrideEntriesSchema = z
     if (new Set(entries.map(({ field }) => field)).size !== entries.length) {
       context.addIssue({
         code: "custom",
-        message: "Each invoice override field may appear only once.",
+        message: "Each invoice field may appear only once.",
       });
     }
   });
@@ -54,7 +54,7 @@ const invoiceOverrideEntriesSchema = z
 export const providerInvoiceDraftToolInputSchema = z
   .object({
     sourceText: z.string().trim().min(1).max(100_000).nullish(),
-    invoiceOverrides: invoiceOverrideEntriesSchema.nullish(),
+    invoiceFields: invoiceFieldEntriesSchema.nullish(),
   })
   .strict();
 
@@ -68,7 +68,7 @@ const createInvoiceDraftToolInputSchema = z
   .object({
     provider: paymentDraftProviderSchema,
     sourceText: z.string().trim().min(1).max(100_000).optional(),
-    invoiceOverrides: invoiceDataSchema.partial().optional(),
+    invoiceFields: invoiceDataSchema.partial().optional(),
     transferReasonCode: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
@@ -122,41 +122,38 @@ export interface InvoiceDraftReference {
 interface InvoiceDraftToolDependencies {
   invoiceApi: Pick<
     InvoiceWorkerClient,
-    | "loadAnalysisCache"
-    | "cacheAnalysisResult"
+    | "loadSource"
     | "createTextSource"
     | "recordRunState"
     | "saveDraftCreated"
     | "saveDraftOperatorRequired"
   >;
-  analysis: Pick<InvoiceAnalysisMcpConnection, "analyzeInvoice">;
   paymentDrafts: InvoicePaymentDraftGateway;
   wait?: (milliseconds: number) => Promise<void>;
 }
 
-function mergeInvoice(
-  analysis: AnalyzeInvoiceResult,
-  overrides: CreateInvoiceDraftToolInput["invoiceOverrides"],
-): InvoiceData | undefined {
-  if (analysis.status === "not_invoice") return undefined;
-  const invoice = analysis.status === "analysis_complete"
-    ? analysis.invoice
-    : analysis.partialInvoice;
-  return invoiceDataSchema.parse({ ...invoice, ...(overrides ?? {}) });
+function invoiceFromFields(
+  fields: CreateInvoiceDraftToolInput["invoiceFields"],
+): InvoiceData {
+  const empty = Object.fromEntries(
+    INVOICE_FIELDS.map((field) => [field, null]),
+  );
+  const merged = invoiceDataSchema.parse({ ...empty, ...(fields ?? {}) });
+  if (merged.paymentReference) return merged;
+  const generatedReference = merged.invoiceNumber ??
+    merged.paymentPurpose ??
+    (merged.invoiceDate ? `Invoice ${merged.invoiceDate}` : "Invoice payment");
+  return {
+    ...merged,
+    paymentReference: generatedReference.slice(
+      0,
+      MAX_GENERATED_PAYMENT_REFERENCE_CHARACTERS,
+    ),
+  };
 }
 
 function missingRequiredFields(invoice: InvoiceData): InvoiceField[] {
   return REQUIRED_DRAFT_FIELDS.filter((field) => invoice[field] === null);
-}
-
-function analyzerQuestions(
-  analysis: AnalyzeInvoiceResult,
-  invoice: InvoiceData,
-): string[] {
-  if (analysis.status !== "needs_clarification") return [];
-  return analysis.questions
-    .filter((question) => invoice[question.field] === null)
-    .map((question) => question.question);
 }
 
 function operatorReason(error: PaymentDraftToolError): DraftOperatorReason {
@@ -253,56 +250,26 @@ export class InvoiceDraftToolService {
         };
   }
 
-  async analyze(
+  async loadSource(
     reference: InvoiceDraftReference,
-  ): Promise<AnalyzeInvoiceResult> {
-    const cached = await this.dependencies.invoiceApi.loadAnalysisCache(
-      reference,
-    );
-    if (cached.status === "ready") return cached.result;
-    await this.recordState(reference, "analyzing");
-    const analysisInput = cached.input;
-    if (analysisInput.inputRevisionId !== reference.inputRevisionId) {
-      throw new Error("Invoice analysis input revision does not match the run.");
-    }
-    const result = await this.dependencies.analysis.analyzeInvoice(analysisInput);
-    if (result.inputRevisionId !== reference.inputRevisionId) {
-      throw new Error("Invoice analysis result revision does not match the run.");
-    }
-    await this.dependencies.invoiceApi.cacheAnalysisResult({
-      ...reference,
-      result,
-    });
-    return result;
+  ): Promise<InvoiceSourceContent> {
+    return await this.dependencies.invoiceApi.loadSource(reference);
   }
 
   async create(
     reference: InvoiceDraftReference,
-    analysis: AnalyzeInvoiceResult,
     rawInput: CreateInvoiceDraftToolInput,
   ): Promise<CreateInvoiceDraftToolResult> {
     const input = createInvoiceDraftToolInputSchema.parse(rawInput);
-    if (analysis.inputRevisionId !== reference.inputRevisionId) {
-      throw new Error("Invoice analysis revision does not match the run.");
-    }
-    if (analysis.status === "not_invoice") {
-      return { status: "not_invoice", reason: analysis.reason };
-    }
-
-    const invoice = mergeInvoice(analysis, input.invoiceOverrides);
-    if (!invoice) {
-      throw new Error("Invoice analysis unexpectedly returned no invoice data.");
-    }
+    const invoice = invoiceFromFields(input.invoiceFields);
     const missingFields = missingRequiredFields(invoice);
     if (missingFields.length > 0) {
       return {
         status: "needs_information",
         invoice,
         missingFields,
-        invalidFields: (analysis.invalidFields ?? []).filter((field) =>
-          invoice[field] !== null
-        ),
-        questions: analyzerQuestions(analysis, invoice),
+        invalidFields: [],
+        questions: [],
       };
     }
 
