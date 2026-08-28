@@ -9,6 +9,7 @@ import {
 import type { InvoiceWorkerConfiguration } from "./config.js";
 import type { InvoiceField } from "./invoice-domain.js";
 import {
+  mercuryInvoiceDraftToolInputSchema,
   providerInvoiceDraftToolInputSchema,
   revolutInvoiceDraftToolInputSchema,
   type CreateInvoiceDraftToolInput,
@@ -31,6 +32,10 @@ const MAX_REPLY_CHARACTERS = 20_000;
 const AUTOMATIC_DRAFT_FIELDS_DESCRIPTION =
   "A missing paymentReference is generated automatically, and supplierName " +
   "is optional when paymentRecipientName is known. ";
+const BANK_SELECTION_DESCRIPTION =
+  "recipientType identifies an individual (personal) or company (business). " +
+  "paymentRail selects the bank route; reuse exact options returned by the tool. " +
+  "Return bank-specific requested values in providerFields under their exact names. ";
 
 interface InvoiceAgentContext {
   createInvoiceDraft: (
@@ -43,6 +48,9 @@ interface InvoiceAgentContext {
 interface ProviderDraftToolInput {
   sourceText?: string | null | undefined;
   invoiceFields?: Array<{ field: InvoiceField; value: string }> | null | undefined;
+  recipientType?: "personal" | "business" | null | undefined;
+  paymentRail?: string | null | undefined;
+  providerFields?: Array<{ name: string; value: string }> | null | undefined;
   transferReasonCode?: string | null | undefined;
 }
 
@@ -66,10 +74,18 @@ async function executeProviderDraft(
         input.invoiceFields.map(({ field, value }) => [field, value]),
       )
     : undefined;
+  const providerFields = input.providerFields
+    ? Object.fromEntries(
+        input.providerFields.map(({ name, value }) => [name, value]),
+      )
+    : undefined;
   const result = await context.createInvoiceDraft({
     provider,
     ...(input.sourceText ? { sourceText: input.sourceText } : {}),
     ...(invoiceFields ? { invoiceFields } : {}),
+    ...(input.recipientType ? { recipientType: input.recipientType } : {}),
+    ...(input.paymentRail ? { paymentRail: input.paymentRail } : {}),
+    ...(providerFields ? { providerFields } : {}),
     ...(input.transferReasonCode
       ? { transferReasonCode: input.transferReasonCode }
       : {}),
@@ -84,6 +100,7 @@ const paymentDraftTools = [
     description:
       "Create one unfunded, unsent payment draft directly in Revolut. " +
       AUTOMATIC_DRAFT_FIELDS_DESCRIPTION +
+      BANK_SELECTION_DESCRIPTION +
       "When no invoice source is attached, sourceText must exactly match the " +
       "complete user message containing the invoice.",
     parameters: revolutInvoiceDraftToolInputSchema,
@@ -93,14 +110,15 @@ const paymentDraftTools = [
       runContext?.context,
     ),
   }),
-  tool<typeof providerInvoiceDraftToolInputSchema, InvoiceAgentContext>({
+  tool<typeof mercuryInvoiceDraftToolInputSchema, InvoiceAgentContext>({
     name: paymentDraftToolNames.mercury,
     description:
       "Create one unfunded, unsent payment draft directly in Mercury. " +
       AUTOMATIC_DRAFT_FIELDS_DESCRIPTION +
+      BANK_SELECTION_DESCRIPTION +
       "When no invoice source is attached, sourceText must exactly match the " +
       "complete user message containing the invoice.",
-    parameters: providerInvoiceDraftToolInputSchema,
+    parameters: mercuryInvoiceDraftToolInputSchema,
     execute: async (input, runContext) => await executeProviderDraft(
       "mercury",
       input,
@@ -112,6 +130,7 @@ const paymentDraftTools = [
     description:
       "Create one unfunded, unsent payment draft directly in Wise. " +
       AUTOMATIC_DRAFT_FIELDS_DESCRIPTION +
+      BANK_SELECTION_DESCRIPTION +
       "When no invoice source is attached, sourceText must exactly match the " +
       "complete user message containing the invoice.",
     parameters: providerInvoiceDraftToolInputSchema,
@@ -150,6 +169,10 @@ unless the user explicitly confirms that mapping. If several values could apply,
 name the candidates and ask which one to use.
 The tool generates paymentReference when it is absent, and supplierName is
 optional when paymentRecipientName is known.
+
+Pass the grounded recipientType and paymentRail separately from invoiceFields.
+If a tool returns a bank-specific missing or invalid field, ask naturally and
+then pass the answer in providerFields using the exact returned field name.
 
 When savedInvoiceSource is null and the invoice came from a text message, pass
 that exact complete user message as sourceText; never paraphrase or combine

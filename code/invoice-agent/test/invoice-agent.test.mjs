@@ -168,9 +168,13 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
       "array",
     );
     assert.ok(revolutTool.parameters.properties.transferReasonCode);
+    assert.ok(revolutTool.parameters.properties.recipientType);
     assert.equal(mercuryTool.parameters.properties.transferReasonCode, undefined);
     assert.equal(wiseTool.parameters.properties.transferReasonCode, undefined);
     for (const bankTool of runtime.agent.tools) {
+      assert.ok(bankTool.parameters.properties.recipientType);
+      assert.ok(bankTool.parameters.properties.paymentRail);
+      assert.ok(bankTool.parameters.properties.providerFields);
       assert.match(
         bankTool.description,
         /A missing paymentReference is generated automatically/,
@@ -183,6 +187,7 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     assert.match(runtime.agent.instructions, /Analyze invoice text and media yourself/);
     assert.match(runtime.agent.instructions, /multiple\s+plausible payment amounts/);
     assert.match(runtime.agent.instructions, /include every concrete value/);
+    assert.match(runtime.agent.instructions, /exact returned field name/);
     assert.match(runtime.agent.instructions, /do not substitute a related invoice value/);
     assert.doesNotMatch(runtime.agent.instructions, /analyze_invoice|invoiceOverrides/);
   } finally {

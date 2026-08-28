@@ -5,6 +5,7 @@ import {
   type CreateMercuryInvoicePaymentDraftResult,
 } from '../shared/contracts.js';
 import {
+  reclaimPreWriteProviderReservation,
   releaseProviderReservation,
   reserveProviderResource,
   updateProviderReceipt,
@@ -12,6 +13,8 @@ import {
 } from '../shared/resource-receipts.js';
 import { fingerprint } from '../revolut/fingerprint.js';
 import {
+  bicMatches,
+  canonicalBic,
   canonicalDecimal,
   InvoicePaymentDataError,
   normalizeBusinessName,
@@ -23,11 +26,13 @@ import {
   MercuryClient,
   MercuryClientError,
   type CreateMercuryApprovalRequest,
+  type CreateMercuryRecipientRequest,
   type MercuryApprovalRequest,
   type MercuryRecord,
   type MercuryRecipient,
 } from './client.js';
 import { loadMercuryDraftConfig } from './config.js';
+import type { PaymentRecipientType } from '../../payment-draft-domain.js';
 
 type MercuryDraftErrorCode =
   | "invalid_params"
@@ -101,20 +106,63 @@ function validatedInvoice(raw: unknown): ValidatedInvoice {
   }
 }
 
-function leafStrings(value: unknown): string[] {
-  if (typeof value === 'string' || typeof value === 'number') return [String(value)];
-  if (Array.isArray(value)) return value.flatMap(leafStrings);
-  if (value && typeof value === 'object') return Object.values(value).flatMap(leafStrings);
-  return [];
+function record(value: unknown): MercuryRecord {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as MercuryRecord
+    : {};
 }
 
-export function recipientMatches(recipient: MercuryRecipient, invoice: ValidatedInvoice): boolean {
+type MercuryPaymentRail = CreateMercuryApprovalRequest['paymentMethod'];
+
+function recipientRoutingInfo(
+  recipient: MercuryRecipient,
+  paymentRail: MercuryPaymentRail,
+): MercuryRecord {
+  const field = paymentRail === 'ach'
+    ? 'electronicRoutingInfo'
+    : paymentRail === 'domesticWire'
+      ? 'domesticWireRoutingInfo'
+      : 'internationalWireRoutingInfo';
+  return record(recipient.raw[field]);
+}
+
+export function recipientMatches(
+  recipient: MercuryRecipient,
+  invoice: ValidatedInvoice,
+  paymentRail: MercuryPaymentRail,
+  recipientType: PaymentRecipientType,
+): boolean {
   if (normalizeBusinessName(recipient.name ?? '') !== normalizeBusinessName(invoice.recipientName)) return false;
-  const identifiers = leafStrings(recipient.raw).map(normalizeIdentifier);
-  const expected = [invoice.iban, invoice.accountNumber, invoice.routingCode].filter(
-    (value): value is string => Boolean(value),
+  const routing = recipientRoutingInfo(recipient, paymentRail);
+  const matches = (
+    fieldNames: string[],
+    expected: string | undefined,
+    equivalent: (left: string, right: string) => boolean = (left, right) =>
+      normalizeIdentifier(left) === normalizeIdentifier(right),
+  ): boolean | undefined => {
+    if (!expected) return undefined;
+    const actual = fieldNames
+      .map(field => routing[field])
+      .find(value => typeof value === 'string' || typeof value === 'number');
+    return actual !== undefined && equivalent(String(actual), expected);
+  };
+  const checks = paymentRail === 'internationalWire'
+    ? [
+        matches(['iban'], invoice.iban),
+        matches(['bic', 'swiftCode'], invoice.bic, bicMatches),
+        matches(['accountNumber'], invoice.accountNumber),
+      ]
+    : [
+        matches(['accountNumber'], invoice.accountNumber),
+        matches(['routingNumber'], invoice.routingCode),
+        ...(paymentRail === 'ach'
+          ? [matches(['electronicAccountType'], mercuryAccountType(invoice, recipientType))]
+          : []),
+      ];
+  const applicableChecks = checks.filter(
+    (matches): matches is boolean => matches !== undefined,
   );
-  return expected.length > 0 && expected.every(value => identifiers.includes(value));
+  return applicableChecks.length > 0 && applicableChecks.every(Boolean);
 }
 
 function activeRecipient(recipient: MercuryRecipient): boolean {
@@ -129,41 +177,44 @@ function extractRecipientEmail(invoice: ValidatedInvoice): string | null {
   return unique.length === 1 ? unique[0]! : null;
 }
 
-function mercuryRoutingInfo(invoice: ValidatedInvoice): MercuryRecord | null {
-  const accountType = invoice.recipientAccountType === 'CHECKING'
-    ? 'businessChecking'
-    : invoice.recipientAccountType === 'SAVINGS' ? 'businessSavings' : undefined;
+function mercuryAddress(invoice: ValidatedInvoice): MercuryRecord | null {
   if (
-    !invoice.accountNumber
-    || !invoice.routingCode
-    || invoice.country !== 'US'
-    || !invoice.recipientAddressLine1
+    !invoice.recipientAddressLine1
     || !invoice.recipientAddressCity
     || !invoice.recipientAddressState
     || !invoice.recipientAddressPostCode
     || !invoice.recipientAddressCountry
-    || !accountType
   ) return null;
   return {
-    electronicAccountType: accountType,
-    accountNumber: invoice.accountNumber,
-    routingNumber: invoice.routingCode,
-    address: {
-      address1: invoice.recipientAddressLine1,
-      city: invoice.recipientAddressCity,
-      region: invoice.recipientAddressState,
-      postalCode: invoice.recipientAddressPostCode,
-      country: invoice.recipientAddressCountry,
-    },
+    address1: invoice.recipientAddressLine1,
+    city: invoice.recipientAddressCity,
+    region: invoice.recipientAddressState,
+    postalCode: invoice.recipientAddressPostCode,
+    country: invoice.recipientAddressCountry,
   };
 }
 
-function missingMercuryRecipientFields(invoice: ValidatedInvoice, email: string | null): string[] {
+function mercuryAccountType(
+  invoice: ValidatedInvoice,
+  recipientType: PaymentRecipientType,
+): string | undefined {
+  if (!['CHECKING', 'SAVINGS'].includes(invoice.recipientAccountType ?? '')) return undefined;
+  const ownership = recipientType === 'business' ? 'business' : 'personal';
+  const account = invoice.recipientAccountType === 'CHECKING' ? 'Checking' : 'Savings';
+  return `${ownership}${account}`;
+}
+
+function missingMercuryRecipientFields(
+  invoice: ValidatedInvoice,
+  email: string | null,
+  paymentRail: MercuryPaymentRail,
+): string[] {
   return [
     ...(!email ? ['paymentRecipientEmail'] : []),
     ...(!invoice.accountNumber ? ['accountNumber'] : []),
     ...(!invoice.routingCode || invoice.country !== 'US' ? ['routingCode'] : []),
-    ...(!['CHECKING', 'SAVINGS'].includes(invoice.recipientAccountType ?? '')
+    ...(paymentRail === 'ach'
+      && !['CHECKING', 'SAVINGS'].includes(invoice.recipientAccountType ?? '')
       ? ['paymentRecipientAccountType'] : []),
     ...(!invoice.recipientAddressLine1 ? ['paymentRecipientAddressLine1'] : []),
     ...(!invoice.recipientAddressCity ? ['paymentRecipientAddressCity'] : []),
@@ -173,37 +224,57 @@ function missingMercuryRecipientFields(invoice: ValidatedInvoice, email: string 
   ];
 }
 
+export function buildMercuryRecipientRequest(
+  invoice: ValidatedInvoice,
+  recipientType: PaymentRecipientType,
+  paymentRail: Exclude<MercuryPaymentRail, 'internationalWire'>,
+): CreateMercuryRecipientRequest {
+  const email = extractRecipientEmail(invoice);
+  const address = mercuryAddress(invoice);
+  const missingFields = missingMercuryRecipientFields(invoice, email, paymentRail);
+  const accountType = mercuryAccountType(invoice, recipientType);
+  if (missingFields.length > 0 || !email || !address) {
+    throw new MercuryDraftError(
+      'mercury_recipient_details_required',
+      'Mercury requires complete recipient details, including the recipient legal address',
+      { missingFields },
+    );
+  }
+  const routingInfo = {
+    ...(paymentRail === 'ach' ? { electronicAccountType: accountType } : {}),
+    accountNumber: invoice.accountNumber,
+    routingNumber: invoice.routingCode,
+    address,
+  };
+  return {
+    name: invoice.recipientName,
+    emails: [email],
+    ...(paymentRail === 'ach'
+      ? { electronicRoutingInfo: routingInfo }
+      : { domesticWireRoutingInfo: routingInfo }),
+  };
+}
+
 export async function resolveRecipient(
   client: MercuryClient,
   invoice: ValidatedInvoice,
+  recipientType: PaymentRecipientType,
+  paymentRail: MercuryPaymentRail,
   existing?: MercuryRecipient,
 ): Promise<MercuryRecipient> {
   if (existing) return await providerRead(() => client.getRecipient(existing.id));
 
-  if (invoice.country !== 'US') {
+  if (paymentRail === 'internationalWire') {
     throw new MercuryDraftError(
       'mercury_recipient_not_found',
       'Mercury requires an international-wire recipient to be set up through a recipient invite or the Mercury dashboard before an approval draft can be created',
     );
   }
 
-  const email = extractRecipientEmail(invoice);
-  const missingFields = missingMercuryRecipientFields(invoice, email);
-  const electronicRoutingInfo = mercuryRoutingInfo(invoice);
-  if (missingFields.length > 0 || !email || !electronicRoutingInfo) {
-    throw new MercuryDraftError(
-      'mercury_recipient_details_required',
-      'Mercury requires complete ACH recipient details, including the recipient legal address',
-      { missingFields },
-    );
-  }
+  const request = buildMercuryRecipientRequest(invoice, recipientType, paymentRail);
   let created: MercuryRecipient;
   try {
-    created = await client.createRecipient({
-      name: invoice.recipientName,
-      emails: [email],
-      electronicRoutingInfo,
-    });
+    created = await client.createRecipient(request);
   } catch (error) {
     if (error instanceof MercuryClientError && error.outcomeUnknown) {
       throw new MercuryDraftError(
@@ -225,18 +296,18 @@ export async function resolveRecipient(
     throw providerError(error);
   }
   const readBack = await providerRead(() => client.getRecipient(created.id));
-  if (!readBack.id || !recipientMatches(readBack, invoice)) {
+  if (!readBack.id || !recipientMatches(
+    readBack,
+    invoice,
+    paymentRail,
+    recipientType,
+  )) {
     throw new MercuryDraftError(
       'mercury_draft_verification_failed',
       'Created Mercury recipient did not match the validated invoice',
     );
   }
   return readBack;
-}
-
-export function paymentMethod(invoice: ValidatedInvoice): CreateMercuryApprovalRequest['paymentMethod'] {
-  if (invoice.country === 'US' && invoice.routingCode) return 'ach';
-  return invoice.country === 'US' ? 'domesticWire' : 'internationalWire';
 }
 
 function approvalRequestMatches(
@@ -262,16 +333,44 @@ function approvalRequestMatches(
     && actual.status?.toLowerCase() === 'pendingapproval';
 }
 
+export function buildMercuryApprovalRequest(
+  invoice: ValidatedInvoice,
+  recipientId: string,
+  idempotencyKey: string,
+  paymentRail: MercuryPaymentRail,
+): CreateMercuryApprovalRequest {
+  return {
+    amount: invoice.amountNumber,
+    externalMemo: invoice.reference,
+    idempotencyKey,
+    note: `Invoice ${invoice.reference}`,
+    paymentMethod: paymentRail,
+    ...(paymentRail === 'ach' ? {} : {
+      purpose: { simple: { category: 'vendor', additionalInfo: invoice.recipientName } },
+    }),
+    recipientId,
+  };
+}
+
+export function canReclaimMercuryRecipientCreation(
+  receipt: ProviderResourceReceipt,
+): boolean {
+  return receipt.status === 'outcome_unknown'
+    && !receipt.resource_id
+    && !receipt.context_resource_id;
+}
+
 async function reconcile(
   context: WorkflowContext,
   client: MercuryClient,
   receipt: ProviderResourceReceipt,
   request: CreateMercuryApprovalRequest,
   accountId: string,
-): Promise<string> {
+): Promise<string | null> {
   const candidates = (await providerRead(() => client.listApprovalRequests()))
     .filter(candidate => approvalRequestMatches(candidate, request, accountId));
-  if (candidates.length !== 1) {
+  if (candidates.length === 0) return null;
+  if (candidates.length > 1) {
     await updateProviderReceipt(context.engine, receipt, 'outcome_unknown');
     throw new MercuryDraftError(
       'mercury_draft_outcome_unknown',
@@ -297,6 +396,20 @@ export async function createMercuryInvoicePaymentDraft(
   const parsed = CreateMercuryInvoicePaymentDraftInputSchema.safeParse(rawInput);
   if (!parsed.success) throw new MercuryDraftError('invalid_params', 'Invalid Mercury payment-draft input');
   const invoice = validatedInvoice(parsed.data.invoice);
+  if (Object.keys(parsed.data.providerFields).length > 0) {
+    throw new MercuryDraftError(
+      'mercury_recipient_details_required',
+      'Mercury did not request the supplied provider-specific fields',
+      { invalidFields: Object.keys(parsed.data.providerFields).sort() },
+    );
+  }
+  if (invoice.currency !== 'USD') {
+    throw new MercuryDraftError(
+      'invalid_params',
+      'Mercury request-send-money only accepts USD amounts',
+      { invalidFields: ['currency'] },
+    );
+  }
   let config;
   try {
     config = loadMercuryDraftConfig();
@@ -317,25 +430,34 @@ export async function createMercuryInvoicePaymentDraft(
     throw new MercuryDraftError('mercury_source_account_not_found', 'Configured Mercury source account is unavailable');
   }
   const recipients = (await providerRead(() => client.listRecipients())).filter(activeRecipient);
-  const exactRecipients = recipients.filter(recipient => recipientMatches(recipient, invoice));
+  const exactRecipients = recipients.filter(recipient => recipientMatches(
+    recipient,
+    invoice,
+    parsed.data.paymentRail,
+    parsed.data.recipientType,
+  ));
   if (exactRecipients.length > 1) {
     throw new MercuryDraftError('mercury_recipient_ambiguous', 'More than one Mercury recipient matches the invoice');
   }
   const idempotencyKey = `ia-${fingerprint('mercury', config.credentialOwner, parsed.data.inputRevisionId).slice(0, 32)}`;
-  const method = paymentMethod(invoice);
+  const method = parsed.data.paymentRail;
   const inputFingerprint = fingerprint(
     invoice.normalizedRecipientName,
     invoice.amountText,
     invoice.currency,
     invoice.reference,
     invoice.iban ?? '',
+    invoice.bic ? canonicalBic(invoice.bic) : '',
     invoice.accountNumber ?? '',
     invoice.routingCode ?? '',
+    parsed.data.recipientType,
+    method,
   );
   const requestFingerprint = fingerprint(
     account.id,
     invoice.normalizedRecipientName,
     invoice.iban ?? '',
+    invoice.bic ? canonicalBic(invoice.bic) : '',
     invoice.accountNumber ?? '',
     invoice.routingCode ?? '',
     invoice.amountText,
@@ -344,7 +466,7 @@ export async function createMercuryInvoicePaymentDraft(
     method,
     idempotencyKey,
   );
-  const reservation = await reserveProviderResource(context.engine, {
+  let reservation = await reserveProviderResource(context.engine, {
     provider: 'mercury',
     credentialOwner: config.credentialOwner,
     revision: parsed.data.inputRevisionId,
@@ -367,7 +489,13 @@ export async function createMercuryInvoicePaymentDraft(
   }
   let recipient: MercuryRecipient;
   try {
-    recipient = await resolveRecipient(client, invoice, exactRecipients[0]);
+    recipient = await resolveRecipient(
+      client,
+      invoice,
+      parsed.data.recipientType,
+      method,
+      exactRecipients[0],
+    );
   } catch (error) {
     if (error instanceof MercuryDraftError && error.code === 'mercury_draft_outcome_unknown') {
       await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
@@ -376,17 +504,12 @@ export async function createMercuryInvoicePaymentDraft(
     }
     throw error;
   }
-  const request: CreateMercuryApprovalRequest = {
-    amount: invoice.amountNumber,
-    externalMemo: invoice.reference,
+  const request = buildMercuryApprovalRequest(
+    invoice,
+    recipient.id,
     idempotencyKey,
-    note: `Invoice ${invoice.reference}`,
-    paymentMethod: method,
-    ...(method === 'ach' ? {} : {
-      purpose: { simple: { category: 'Vendor', additionalInfo: invoice.recipientName } },
-    }),
-    recipientId: recipient.id,
-  };
+    method,
+  );
   if (reservation.row.status === 'created' && reservation.row.resource_id) {
     const readBack = await providerRead(() => client.getApprovalRequest(reservation.row.resource_id!));
     if (!approvalRequestMatches(readBack, request, account.id)) {
@@ -407,16 +530,44 @@ export async function createMercuryInvoicePaymentDraft(
       throw new MercuryDraftError('draft_creation_in_progress', 'Mercury approval request creation is already in progress');
     }
     const draftId = await reconcile(context, client, reservation.row, request, account.id);
-    return {
-      schemaVersion: '1',
-      inputRevisionId: parsed.data.inputRevisionId,
-      status: 'draft_created',
-      provider: 'mercury',
-      draftId,
-      idempotentReplay: true,
-    };
+    if (draftId) {
+      return {
+        schemaVersion: '1',
+        inputRevisionId: parsed.data.inputRevisionId,
+        status: 'draft_created',
+        provider: 'mercury',
+        draftId,
+        idempotentReplay: true,
+      };
+    }
+    if (canReclaimMercuryRecipientCreation(reservation.row)) {
+      const reclaimed = await reclaimPreWriteProviderReservation(
+        context.engine,
+        reservation.row,
+      );
+      if (!reclaimed) {
+        throw new MercuryDraftError(
+          'draft_creation_in_progress',
+          'Mercury recipient recovery is already being continued',
+        );
+      }
+      reservation = { owned: true, row: reclaimed };
+    } else {
+      await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
+      throw new MercuryDraftError(
+        'mercury_draft_outcome_unknown',
+        'Mercury approval request requires operator reconciliation',
+      );
+    }
   }
 
+  await updateProviderReceipt(
+    context.engine,
+    reservation.row,
+    'creating',
+    undefined,
+    recipient.id,
+  );
   let created: MercuryApprovalRequest;
   try {
     created = await client.createApprovalRequest(account.id, request);
@@ -432,7 +583,13 @@ export async function createMercuryInvoicePaymentDraft(
       }
       throw providerError(error);
     }
-    await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
+    await updateProviderReceipt(
+      context.engine,
+      reservation.row,
+      'outcome_unknown',
+      undefined,
+      recipient.id,
+    );
     throw new MercuryDraftError('mercury_draft_outcome_unknown', 'Mercury approval request outcome requires operator resolution');
   }
   if (!created.id) {

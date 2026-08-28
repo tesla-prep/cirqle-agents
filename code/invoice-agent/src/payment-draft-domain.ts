@@ -5,6 +5,49 @@ import type { InvoiceField } from "./invoice-domain.js";
 export const paymentDraftProviderSchema = z.enum(["revolut", "mercury", "wise"]);
 export type PaymentDraftProvider = z.infer<typeof paymentDraftProviderSchema>;
 
+export const paymentRecipientTypeSchema = z.enum(["personal", "business"]);
+export type PaymentRecipientType = z.infer<typeof paymentRecipientTypeSchema>;
+
+export const paymentRailSchema = z.string().trim().min(1).max(100);
+export type PaymentRail = z.infer<typeof paymentRailSchema>;
+
+const providerFieldNameSchema = z.string().trim().min(1).max(200)
+  .refine(
+    (name) => [...name].every(character => {
+      const codePoint = character.codePointAt(0) ?? 0;
+      return codePoint > 0x1f && codePoint !== 0x7f;
+    }),
+    "Provider field paths may not contain control characters.",
+  )
+  .refine((name) => !name.split(".").some(
+    (part) => ["__proto__", "prototype", "constructor"].includes(part),
+  ), "Provider field paths may not contain prototype properties.");
+
+export const providerFieldEntriesSchema = z
+  .array(z.object({
+    name: providerFieldNameSchema,
+    value: z.string().trim().min(1).max(10_000),
+  }).strict())
+  .max(50)
+  .superRefine((entries, context) => {
+    if (new Set(entries.map(({ name }) => name)).size !== entries.length) {
+      context.addIssue({
+        code: "custom",
+        message: "Each provider field may appear only once.",
+      });
+    }
+  });
+
+export const providerFieldValuesSchema = z.record(
+  providerFieldNameSchema,
+  z.string().trim().min(1).max(10_000),
+).superRefine((values, context) => {
+  if (Object.keys(values).length > 50) {
+    context.addIssue({ code: "custom", message: "At most 50 provider fields are allowed." });
+  }
+});
+export type ProviderFieldValues = z.infer<typeof providerFieldValuesSchema>;
+
 export const paymentDraftToolNames = {
   revolut: "create_revolut_invoice_payment_draft",
   mercury: "create_mercury_invoice_payment_draft",
@@ -80,6 +123,7 @@ export type PaymentDraftErrorCode =
   | "wise_corridor_not_allowed"
   | "wise_recipient_ambiguous"
   | "wise_recipient_details_required"
+  | "wise_transfer_details_required"
   | "wise_recipient_outcome_unknown"
   | "wise_quote_invalid"
   | "wise_quote_fee_exceeded"
@@ -102,6 +146,13 @@ export class PaymentDraftToolError extends Error {
 }
 
 const providerFieldToInvoiceField = {
+  profile_type: "recipientType",
+  legalType: "recipientType",
+  "details.legalType": "recipientType",
+  route: "paymentRail",
+  company_name: "paymentRecipientName",
+  first_name: "paymentRecipientFirstName",
+  last_name: "paymentRecipientLastName",
   paymentRecipientAddressLine1: "paymentRecipientAddressLine1",
   paymentRecipientAddressCity: "paymentRecipientAddressCity",
   paymentRecipientAddressState: "paymentRecipientAddressState",
@@ -154,13 +205,12 @@ const providerFieldToInvoiceField = {
   "details.address.postCode": "paymentRecipientAddressPostCode",
   "address.country": "paymentRecipientAddressCountry",
   "details.address.country": "paymentRecipientAddressCountry",
-} as const satisfies Readonly<Record<string, InvoiceField>>;
+} as const satisfies Readonly<Record<string, InvoiceField | "recipientType" | "paymentRail">>;
 
 export interface BankingClarification {
-  fields: InvoiceField[];
-  missingFields: InvoiceField[];
-  invalidFields: InvoiceField[];
-  availableOptions: Partial<Record<InvoiceField, string[]>>;
+  missingFields: string[];
+  invalidFields: string[];
+  availableOptions: Record<string, string[]>;
 }
 
 function stringArray(value: unknown): string[] | undefined {
@@ -178,27 +228,20 @@ export function parseBankingClarification(
   if (!details) return undefined;
   const requestedMissing = unique(stringArray(details.missingFields) ?? []);
   const requestedInvalid = unique(stringArray(details.invalidFields) ?? []);
-  const requested = unique([...requestedMissing, ...requestedInvalid]);
-  if (requested.length === 0) return undefined;
-  const mapped = requested.map(
-    (field) => providerFieldToInvoiceField[field as keyof typeof providerFieldToInvoiceField],
-  );
-  if (mapped.some((field) => field === undefined)) return undefined;
+  if (requestedMissing.length === 0 && requestedInvalid.length === 0) return undefined;
   const availableOptions = z.record(z.string(), z.unknown()).safeParse(details.availableOptions);
-  const fields = unique(mapped as InvoiceField[]);
-  const mappedFields = (providerFields: string[]) => unique(providerFields.map(
-    (field) => providerFieldToInvoiceField[
+  const mappedField = (field: string): string =>
+    providerFieldToInvoiceField[
       field as keyof typeof providerFieldToInvoiceField
-    ],
-  ) as InvoiceField[]);
-  const mappedOptions: Partial<Record<InvoiceField, string[]>> = {};
+    ] ?? field;
+  const mappedFields = (providerFields: string[]) =>
+    unique(providerFields.map(mappedField));
+  const mappedOptions: Record<string, string[]> = {};
   if (availableOptions.success) {
     for (const [providerField, values] of Object.entries(availableOptions.data)) {
-      const field = providerFieldToInvoiceField[
-        providerField as keyof typeof providerFieldToInvoiceField
-      ];
       const parsedValues = stringArray(values);
-      if (field && parsedValues?.length) {
+      if (parsedValues?.length) {
+        const field = mappedField(providerField);
         mappedOptions[field] = unique([
           ...(mappedOptions[field] ?? []),
           ...parsedValues,
@@ -207,7 +250,6 @@ export function parseBankingClarification(
     }
   }
   return {
-    fields,
     missingFields: mappedFields(requestedMissing),
     invalidFields: mappedFields(requestedInvalid),
     availableOptions: mappedOptions,

@@ -15,6 +15,8 @@ import {
 } from '../shared/resource-receipts.js';
 import { fingerprint } from '../revolut/fingerprint.js';
 import {
+  bicMatches,
+  canonicalBic,
   canonicalDecimal,
   InvoicePaymentDataError,
   normalizeBusinessName,
@@ -35,36 +37,23 @@ import {
   validateWiseCredentialFiles,
   type WiseDraftConfig,
 } from './config.js';
+import type {
+  PaymentRecipientType,
+  ProviderFieldValues,
+} from '../../payment-draft-domain.js';
+import { WiseDraftError } from './errors.js';
+import {
+  prepareRecipientRequest,
+  prepareTransferDetails,
+  requireCompleteRecipient,
+  requireCompleteTransferDetails,
+} from './requirements.js';
 
-type WiseDraftErrorCode =
-  | "invalid_params"
-  | "wise_profile_not_found"
-  | "wise_source_balance_not_found"
-  | "wise_source_balance_ambiguous"
-  | "wise_corridor_not_allowed"
-  | "wise_recipient_ambiguous"
-  | "wise_recipient_details_required"
-  | "wise_recipient_outcome_unknown"
-  | "wise_quote_invalid"
-  | "wise_quote_fee_exceeded"
-  | "idempotency_conflict"
-  | "draft_creation_in_progress"
-  | "wise_draft_outcome_unknown"
-  | "wise_auth_unavailable"
-  | "rate_limited"
-  | "wise_provider_error"
-  | "wise_draft_verification_failed";
-
-export class WiseDraftError extends Error {
-  constructor(
-    public readonly code: WiseDraftErrorCode,
-    message: string,
-    public readonly details?: Record<string, unknown>,
-  ) {
-    super(message);
-    this.name = 'WiseDraftError';
-  }
-}
+export { WiseDraftError } from './errors.js';
+export {
+  buildRecipientRequest,
+  buildTransferDetails,
+} from './requirements.js';
 
 interface WorkflowContext {
   engine: PaymentDraftDatabase;
@@ -99,6 +88,30 @@ async function providerRead<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 
+async function requirementsRead<T>(
+  fn: () => Promise<T>,
+  code: 'wise_recipient_details_required' | 'wise_transfer_details_required',
+): Promise<T> {
+  try {
+    return await fn();
+  } catch (error) {
+    if (
+      error instanceof WiseClientError
+      && error.definitive
+      && (error.status === 400 || error.status === 422)
+    ) {
+      throw new WiseDraftError(
+        code,
+        error.details?.message ?? 'Wise rejected the supplied requirement fields',
+        error.details?.invalidFields
+          ? { invalidFields: error.details.invalidFields }
+          : undefined,
+      );
+    }
+    throw providerError(error);
+  }
+}
+
 function validatedInvoice(raw: unknown): ValidatedInvoice {
   try {
     return validateInvoice(raw as Parameters<typeof validateInvoice>[0]);
@@ -120,194 +133,69 @@ function text(value: unknown): string | undefined {
   return normalized || undefined;
 }
 
-function leafStrings(value: unknown): string[] {
-  if (typeof value === 'string' || typeof value === 'number') return [String(value)];
-  if (Array.isArray(value)) return value.flatMap(leafStrings);
-  if (value && typeof value === 'object') return Object.values(value).flatMap(leafStrings);
-  return [];
+function nestedText(value: unknown, path: readonly string[]): string | undefined {
+  let current = value;
+  for (const part of path) current = record(current)[part];
+  return text(current);
 }
 
-function recipientMatches(recipient: WiseRecipient, invoice: ValidatedInvoice): boolean {
+function wiseIdentifier(
+  recipient: WiseRecipient,
+  ...paths: ReadonlyArray<readonly string[]>
+): string | undefined {
+  for (const path of paths) {
+    const value = nestedText(recipient.raw, path);
+    if (value) return normalizeIdentifier(value);
+  }
+  return undefined;
+}
+
+export function recipientMatches(
+  recipient: WiseRecipient,
+  invoice: ValidatedInvoice,
+  paymentRail: string | null | undefined,
+  recipientType?: PaymentRecipientType,
+): boolean {
   if (normalizeBusinessName(recipient.name) !== normalizeBusinessName(invoice.recipientName)) return false;
-  const identifiers = leafStrings(recipient.raw).map(normalizeIdentifier);
-  const expected = [invoice.iban, invoice.accountNumber, invoice.routingCode].filter(
-    (value): value is string => Boolean(value),
-  );
-  return recipient.active && expected.length > 0 && expected.every(value => identifiers.includes(value));
+  const providerRail = text(recipient.raw.type);
+  if (paymentRail && providerRail?.toLowerCase() !== paymentRail.toLowerCase()) return false;
+  const legalType = wiseIdentifier(recipient, ['details', 'legalType'], ['legalType']);
+  const expectedLegalType = recipientType === 'business' ? 'BUSINESS' : 'PRIVATE';
+  if (recipientType && legalType && legalType !== expectedLegalType) return false;
+  const checks = [
+    invoice.iban
+      ? wiseIdentifier(recipient, ['details', 'iban'], ['iban']) === invoice.iban
+      : undefined,
+    invoice.bic
+      ? bicMatches(wiseIdentifier(
+          recipient,
+          ['details', 'bic'],
+          ['details', 'swift'],
+          ['details', 'swiftCode'],
+          ['bic'],
+          ['swiftCode'],
+        ) ?? '', invoice.bic)
+      : undefined,
+    invoice.accountNumber
+      ? wiseIdentifier(recipient, ['details', 'accountNumber'], ['accountNumber'])
+        === invoice.accountNumber
+      : undefined,
+    invoice.routingCode
+      ? wiseIdentifier(
+          recipient,
+          ['details', 'abartn'],
+          ['details', 'routingNumber'],
+          ['details', 'routingCode'],
+          ['details', 'sortCode'],
+        ) === invoice.routingCode
+      : undefined,
+  ].filter((matches): matches is boolean => matches !== undefined);
+  return recipient.active && checks.length > 0 && checks.every(Boolean);
 }
 
 function deterministicUuid(...parts: string[]): string {
   const hash = createHash('sha256').update(parts.join('\u0000')).digest('hex');
   return `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
-}
-
-function requirementFields(value: unknown): WiseRecord[] {
-  if (Array.isArray(value)) return value.flatMap(requirementFields);
-  const row = record(value);
-  const own = text(row.key) || text(row.name) ? [row] : [];
-  return [...own, ...Object.values(row).flatMap(requirementFields)];
-}
-
-function providerFieldValue(key: string, invoice: ValidatedInvoice): string | boolean | undefined {
-  const normalized = key.replace(/^details\./, '').toLowerCase();
-  if (normalized === 'accountholdername' || normalized === 'name') return invoice.recipientName;
-  if (normalized === 'legaltype') return 'BUSINESS';
-  if (normalized === 'currency') return invoice.currency;
-  if (normalized === 'country') return invoice.country;
-  if (normalized === 'iban') return invoice.iban;
-  if (normalized === 'bic' || normalized === 'swift' || normalized === 'swiftcode') return invoice.bic;
-  if (normalized === 'accountnumber') return invoice.accountNumber;
-  if (['abartn', 'routingnumber', 'routingcode', 'sortcode'].includes(normalized)) return invoice.routingCode;
-  if (normalized === 'accounttype') return invoice.recipientAccountType;
-  if (normalized === 'email') return invoice.recipientEmail;
-  if (normalized === 'address.firstline') return invoice.recipientAddressLine1;
-  if (normalized === 'address.city') return invoice.recipientAddressCity;
-  if (normalized === 'address.state') return invoice.recipientAddressState;
-  if (normalized === 'address.postcode') return invoice.recipientAddressPostCode;
-  if (normalized === 'address.country') return invoice.recipientAddressCountry;
-  if (normalized === 'ownedbycustomer') return false;
-  return undefined;
-}
-
-function allowedValues(field: WiseRecord): string[] {
-  if (!Array.isArray(field.valuesAllowed)) return [];
-  return field.valuesAllowed
-    .map(value => text(record(value).key))
-    .filter((value): value is string => Boolean(value));
-}
-
-function setRecipientField(body: WiseRecord, key: string, value: string | boolean): void {
-  const path = key.replace(/^details\./, '');
-  const rootFields: Record<string, string> = {
-    accountholdername: 'accountHolderName',
-    currency: 'currency',
-    email: 'email',
-    name: 'accountHolderName',
-    ownedbycustomer: 'ownedByCustomer',
-    profile: 'profile',
-    type: 'type',
-  };
-  const rootField = rootFields[path.toLowerCase()];
-  if (rootField) {
-    body[rootField] = value;
-    return;
-  }
-  const parts = path.split('.');
-  let target = body.details as WiseRecord;
-  for (const part of parts.slice(0, -1)) {
-    const nested = record(target[part]);
-    target[part] = nested;
-    target = nested;
-  }
-  target[parts.at(-1)!] = value;
-}
-
-interface RecipientCandidate {
-  type: string;
-  body: WiseRecord;
-  missing: string[];
-  invalid: string[];
-  availableOptions: Record<string, string[]>;
-}
-
-function preferredRecipientCandidate(
-  candidates: RecipientCandidate[],
-  invoice: ValidatedInvoice,
-): RecipientCandidate | undefined {
-  if (invoice.country === 'US' && invoice.routingCode) {
-    const aba = candidates.find(candidate => candidate.type === 'aba');
-    if (aba) return aba;
-  }
-  if (invoice.iban) {
-    const iban = candidates.filter(candidate => candidate.type.toLowerCase().includes('iban'));
-    if (iban.length === 1) return iban[0];
-  }
-  if (invoice.bic) {
-    const swift = candidates.filter(candidate => candidate.type.toLowerCase().includes('swift'));
-    if (swift.length === 1) return swift[0];
-  }
-  const minimumMissing = Math.min(...candidates.map(
-    candidate => candidate.missing.length + candidate.invalid.length,
-  ));
-  const closest = candidates.filter(
-    candidate => candidate.missing.length + candidate.invalid.length === minimumMissing,
-  );
-  return closest.length === 1 ? closest[0] : undefined;
-}
-
-export function buildRecipientRequest(
-  requirements: WiseRecord[],
-  profileId: string,
-  invoice: ValidatedInvoice,
-): WiseRecord {
-  const candidates: RecipientCandidate[] = [];
-  for (const group of requirements) {
-    const type = text(group.type);
-    if (!type) continue;
-    const fields = requirementFields(group.fields);
-    const body: WiseRecord = {
-      currency: invoice.currency,
-      type,
-      profile: /^\d+$/.test(profileId) ? Number(profileId) : profileId,
-      ownedByCustomer: false,
-      accountHolderName: invoice.recipientName,
-      details: { legalType: 'BUSINESS' },
-    };
-    const missing: string[] = [];
-    const invalid: string[] = [];
-    const availableOptions: Record<string, string[]> = {};
-    for (const field of fields) {
-      const key = text(field.key) ?? text(field.name);
-      if (!key || field.required !== true) continue;
-      let value = providerFieldValue(key, invoice);
-      const options = allowedValues(field);
-      if (value === undefined) {
-        missing.push(key);
-        if (options.length > 0 && options.length <= 20) availableOptions[key] = options;
-        continue;
-      }
-      if (typeof value === 'string' && options.length > 0) {
-        const normalizedValue = value.toLowerCase();
-        const canonical = options.find(option => option.toLowerCase() === normalizedValue);
-        if (!canonical) {
-          invalid.push(key);
-          if (options.length <= 20) availableOptions[key] = options;
-          continue;
-        }
-        value = canonical;
-      }
-      setRecipientField(body, key, value);
-    }
-    if (invoice.recipientAddressState) {
-      setRecipientField(body, 'address.state', invoice.recipientAddressState);
-    }
-    candidates.push({
-      type,
-      body,
-      missing: [...new Set(missing)],
-      invalid: [...new Set(invalid)],
-      availableOptions,
-    });
-  }
-  const selected = preferredRecipientCandidate(candidates, invoice);
-  if (!selected) {
-    throw new WiseDraftError(
-      'wise_recipient_ambiguous',
-      'Current Wise recipient requirements do not identify one safe recipient type',
-    );
-  }
-  if (selected.missing.length > 0 || selected.invalid.length > 0) {
-    throw new WiseDraftError(
-      'wise_recipient_details_required',
-      'Current Wise recipient requirements need more validated invoice data',
-      {
-        missingFields: selected.missing.slice(0, 10),
-        invalidFields: selected.invalid.slice(0, 10),
-        availableOptions: selected.availableOptions,
-      },
-    );
-  }
-  return selected.body;
 }
 
 async function createQuote(
@@ -322,6 +210,7 @@ async function createQuote(
       sourceCurrency: invoice.currency,
       targetCurrency: invoice.currency,
       targetAmount: invoice.amountNumber,
+      preferredPayIn: 'BALANCE',
       ...(recipientId ? { targetAccount: Number(recipientId) || recipientId } : {}),
     });
   } catch (error) {
@@ -349,12 +238,54 @@ async function resolveRecipient(
   client: WiseClient,
   config: WiseDraftConfig,
   invoice: ValidatedInvoice,
+  recipientType: PaymentRecipientType,
+  providerFields: ProviderFieldValues,
+  paymentRail: string | null | undefined,
   existing: WiseRecipient | undefined,
-): Promise<WiseRecipient> {
-  if (existing) return await providerRead(() => client.getRecipient(existing.id));
+): Promise<{ recipient: WiseRecipient; recognizedProviderFields: Set<string> }> {
+  if (existing) {
+    return {
+      recipient: await providerRead(() => client.getRecipient(existing.id)),
+      recognizedProviderFields: new Set(),
+    };
+  }
   const discoveryQuote = await createQuote(client, config, invoice);
-  const requirements = await providerRead(() => client.getRecipientRequirements(discoveryQuote.id));
-  const request = buildRecipientRequest(requirements, config.profileId, invoice);
+  let requirements = await providerRead(
+    () => client.getRecipientRequirements(discoveryQuote.id),
+  );
+  let prepared = prepareRecipientRequest(
+    requirements,
+    config.profileId,
+    invoice,
+    recipientType,
+    providerFields,
+    paymentRail,
+  );
+  const recognizedProviderFields = new Set(prepared.recognizedProviderFields);
+  const refreshedValues = new Set<string>();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const newRefreshValues = prepared.refreshValues.filter(
+      value => !refreshedValues.has(value),
+    );
+    if (newRefreshValues.length === 0) break;
+    newRefreshValues.forEach(value => refreshedValues.add(value));
+    requirements = await requirementsRead(() => client.refreshRecipientRequirements(
+      discoveryQuote.id,
+      prepared.body,
+    ), 'wise_recipient_details_required');
+    prepared = prepareRecipientRequest(
+      requirements,
+      config.profileId,
+      invoice,
+      recipientType,
+      providerFields,
+      prepared.type,
+    );
+    prepared.recognizedProviderFields.forEach(
+      field => recognizedProviderFields.add(field),
+    );
+  }
+  const request = requireCompleteRecipient(prepared);
   let created: WiseRecipient;
   try {
     created = await client.createRecipient(request);
@@ -379,10 +310,54 @@ async function resolveRecipient(
     throw new WiseDraftError('wise_recipient_outcome_unknown', 'Wise returned no verifiable recipient ID');
   }
   const readBack = await providerRead(() => client.getRecipient(created.id));
-  if (!recipientMatches(readBack, invoice)) {
+  if (!recipientMatches(readBack, invoice, prepared.type, recipientType)) {
     throw new WiseDraftError('wise_draft_verification_failed', 'Created Wise recipient does not match the validated invoice');
   }
-  return readBack;
+  return {
+    recipient: readBack,
+    recognizedProviderFields,
+  };
+}
+
+async function resolveTransferDetails(
+  client: WiseClient,
+  recipientId: string,
+  quoteId: string,
+  customerTransactionId: string,
+  reference: string,
+  providerFields: ProviderFieldValues,
+): Promise<{ details: WiseRecord; recognizedProviderFields: Set<string> }> {
+  const targetAccount = Number(recipientId) || recipientId;
+  let requirements = await requirementsRead(() => client.getTransferRequirements({
+    targetAccount,
+    quoteUuid: quoteId,
+    customerTransactionId,
+    details: { reference },
+  }), 'wise_transfer_details_required');
+  let prepared = prepareTransferDetails(requirements, reference, providerFields);
+  const recognizedProviderFields = new Set(prepared.recognizedProviderFields);
+  const refreshedValues = new Set<string>();
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    const newRefreshValues = prepared.refreshValues.filter(
+      value => !refreshedValues.has(value),
+    );
+    if (newRefreshValues.length === 0) break;
+    newRefreshValues.forEach(value => refreshedValues.add(value));
+    requirements = await requirementsRead(() => client.getTransferRequirements({
+      targetAccount,
+      quoteUuid: quoteId,
+      customerTransactionId,
+      details: prepared.details,
+    }), 'wise_transfer_details_required');
+    prepared = prepareTransferDetails(requirements, reference, providerFields);
+    prepared.recognizedProviderFields.forEach(
+      field => recognizedProviderFields.add(field),
+    );
+  }
+  return {
+    details: requireCompleteTransferDetails(prepared),
+    recognizedProviderFields,
+  };
 }
 
 function quoteExpired(quote: WiseQuote): boolean {
@@ -471,7 +446,12 @@ export async function createWiseInvoicePaymentDraft(
     && text(candidate.currency)?.toUpperCase() === invoice.currency);
   if (!balance) throw new WiseDraftError('wise_source_balance_not_found', 'Configured Wise source balance is unavailable');
   const recipients = await providerRead(() => client.listRecipients(config.profileId, invoice.currency));
-  const exactRecipients = recipients.filter(recipient => recipientMatches(recipient, invoice));
+  const exactRecipients = recipients.filter(recipient => recipientMatches(
+    recipient,
+    invoice,
+    parsed.data.paymentRail,
+    parsed.data.recipientType,
+  ));
   if (exactRecipients.length > 1) {
     throw new WiseDraftError('wise_recipient_ambiguous', 'More than one Wise recipient matches the invoice');
   }
@@ -482,8 +462,13 @@ export async function createWiseInvoicePaymentDraft(
     invoice.currency,
     invoice.reference,
     invoice.iban ?? '',
+    invoice.bic ? canonicalBic(invoice.bic) : '',
     invoice.accountNumber ?? '',
     invoice.routingCode ?? '',
+    parsed.data.recipientType,
+    parsed.data.paymentRail ?? '',
+    JSON.stringify(Object.entries(parsed.data.providerFields).sort(([left], [right]) =>
+      left.localeCompare(right))),
   );
   const requestFingerprint = fingerprint(
     config.profileId,
@@ -493,8 +478,13 @@ export async function createWiseInvoicePaymentDraft(
     invoice.reference,
     invoice.normalizedRecipientName,
     invoice.iban ?? '',
+    invoice.bic ? canonicalBic(invoice.bic) : '',
     invoice.accountNumber ?? '',
     invoice.routingCode ?? '',
+    parsed.data.recipientType,
+    parsed.data.paymentRail ?? '',
+    JSON.stringify(Object.entries(parsed.data.providerFields).sort(([left], [right]) =>
+      left.localeCompare(right))),
     customerTransactionId,
   );
   let reservation = await reserveProviderResource(context.engine, {
@@ -513,7 +503,7 @@ export async function createWiseInvoicePaymentDraft(
     throw new WiseDraftError('idempotency_conflict', 'Wise reservation conflicts with the approved invoice revision');
   }
 
-  let storedQuoteId = reservation.row.quote_id;
+  let storedQuoteId = reservation.row.context_resource_id;
   const existingRecipient = exactRecipients[0];
   if (
     !reservation.owned
@@ -530,7 +520,7 @@ export async function createWiseInvoicePaymentDraft(
       );
     }
     reservation = { owned: true, row: reclaimed };
-    storedQuoteId = reclaimed.quote_id;
+    storedQuoteId = reclaimed.context_resource_id;
   }
   if (reservation.row.status === 'created' && reservation.row.resource_id && storedQuoteId && existingRecipient) {
     const readBack = await providerRead(() => client.getTransfer(reservation.row.resource_id!));
@@ -575,8 +565,19 @@ export async function createWiseInvoicePaymentDraft(
   }
 
   let recipient: WiseRecipient;
+  let recognizedRecipientFields: Set<string>;
   try {
-    recipient = await resolveRecipient(client, config, invoice, existingRecipient);
+    const resolved = await resolveRecipient(
+      client,
+      config,
+      invoice,
+      parsed.data.recipientType,
+      parsed.data.providerFields,
+      parsed.data.paymentRail,
+      existingRecipient,
+    );
+    recipient = resolved.recipient;
+    recognizedRecipientFields = resolved.recognizedProviderFields;
   } catch (error) {
     if (error instanceof WiseDraftError && error.code === 'wise_recipient_outcome_unknown') {
       await updateProviderReceipt(context.engine, reservation.row, 'outcome_unknown');
@@ -592,6 +593,38 @@ export async function createWiseInvoicePaymentDraft(
   } catch (error) {
     await releaseProviderReservation(context.engine, reservation.row);
     throw error;
+  }
+  let transferDetails: {
+    details: WiseRecord;
+    recognizedProviderFields: Set<string>;
+  };
+  try {
+    transferDetails = await resolveTransferDetails(
+      client,
+      recipient.id,
+      quote.id,
+      customerTransactionId,
+      invoice.reference,
+      parsed.data.providerFields,
+    );
+  } catch (error) {
+    await releaseProviderReservation(context.engine, reservation.row);
+    throw error;
+  }
+  const recognizedProviderFields = new Set([
+    ...recognizedRecipientFields,
+    ...transferDetails.recognizedProviderFields,
+  ]);
+  const unknownProviderFields = Object.keys(parsed.data.providerFields).filter(
+    field => !recognizedProviderFields.has(field),
+  );
+  if (unknownProviderFields.length > 0) {
+    await releaseProviderReservation(context.engine, reservation.row);
+    throw new WiseDraftError(
+      'wise_transfer_details_required',
+      'Some supplied Wise fields are not applicable to the current requirements',
+      { invalidFields: unknownProviderFields.sort() },
+    );
   }
   await updateProviderReceipt(context.engine, reservation.row, 'creating', undefined, quote.id);
   const expected = {
@@ -609,7 +642,7 @@ export async function createWiseInvoicePaymentDraft(
       targetAccount: Number(recipient.id) || recipient.id,
       quoteUuid: quote.id,
       customerTransactionId,
-      details: { reference: invoice.reference },
+      details: transferDetails.details,
     });
   } catch (error) {
     if (error instanceof WiseClientError && error.definitive && !error.outcomeUnknown) {

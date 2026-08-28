@@ -1,14 +1,25 @@
 import { z } from "zod";
 
 import { invoiceDataSchema } from "../../invoice-domain.js";
+import {
+  paymentRailSchema,
+  paymentRecipientTypeSchema,
+  providerFieldValuesSchema,
+  type PaymentRecipientType,
+} from "../../payment-draft-domain.js";
 import { hasControlCharacters } from "../shared/text.js";
 
 const RevisionIdSchema = z.string().min(1).max(200)
   .refine(value => value.trim().length > 0 && !hasControlCharacters(value));
 
+export type RevolutRecipientType = PaymentRecipientType;
+
 export const CreateRevolutInvoicePaymentDraftInputSchema = z.object({
   inputRevisionId: RevisionIdSchema,
   invoice: invoiceDataSchema,
+  recipientType: paymentRecipientTypeSchema,
+  paymentRail: paymentRailSchema.nullable().optional(),
+  providerFields: providerFieldValuesSchema.optional().default({}),
   transferReasonCode: z.string().trim().min(1).max(100).nullable().optional(),
 }).strict();
 

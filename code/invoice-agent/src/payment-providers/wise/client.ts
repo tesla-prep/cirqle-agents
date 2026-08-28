@@ -136,10 +136,17 @@ export function wiseProviderErrorDetails(rawBody: string): WiseProviderErrorDeta
   const messages = [root, ...errors].flatMap(error => ERROR_MESSAGE_KEYS
     .map(key => boundedErrorText(error[key]))
     .filter((value): value is string => Boolean(value)));
-  const searchable = JSON.stringify(body).toLowerCase();
-  const invalidFields = [...new Set(Object.entries(WISE_FIELD_NAMES)
-    .filter(([providerField]) => searchable.includes(providerField))
-    .map(([, invoiceField]) => invoiceField))];
+  const providerPaths = errors.flatMap(error => ['path', 'field', 'key']
+    .map(key => boundedErrorText(error[key]))
+    .filter((value): value is string => Boolean(value)));
+  const invalidFields = providerPaths.length > 0
+    ? [...new Set(providerPaths.map(path => {
+        const leaf = path.replace(/^details\./i, '').replace(/[^a-z0-9]/gi, '').toLowerCase();
+        return WISE_FIELD_NAMES[leaf] ?? path;
+      }))]
+    : [...new Set(Object.entries(WISE_FIELD_NAMES)
+        .filter(([providerField]) => JSON.stringify(body).toLowerCase().includes(providerField))
+        .map(([, invoiceField]) => invoiceField))];
   const message = [...new Set(messages)].join('; ').slice(0, 1_000) || undefined;
   return message || invalidFields.length > 0
     ? { ...(message ? { message } : {}), ...(invalidFields.length > 0 ? { invalidFields } : {}) }
@@ -204,6 +211,29 @@ export class WiseClient {
     ));
   }
 
+  async refreshRecipientRequirements(
+    quoteId: string,
+    recipient: WiseRecord,
+  ): Promise<WiseRecord[]> {
+    return records(await this.request(
+      'POST',
+      `/v1/quotes/${encodeURIComponent(quoteId)}/account-requirements`,
+      recipient,
+      { 'Accept-Minor-Version': '1' },
+      false,
+    ));
+  }
+
+  async getTransferRequirements(request: WiseRecord): Promise<WiseRecord[]> {
+    return records(await this.request(
+      'POST',
+      '/v1/transfer-requirements',
+      request,
+      {},
+      false,
+    ));
+  }
+
   async createTransfer(request: WiseRecord): Promise<WiseTransfer> {
     return this.parseTransfer(await this.request('POST', '/v1/transfers', request), true);
   }
@@ -236,8 +266,10 @@ export class WiseClient {
     const row = record(value);
     const profile = record(row.profile);
     const paymentOptions = records(row.paymentOptions);
-    const firstOption = paymentOptions[0] ?? {};
-    const fee = record(firstOption.fee);
+    const selectedOption = paymentOptions.find(option =>
+      text(option.payIn)?.toUpperCase() === 'BALANCE' && option.disabled !== true,
+    ) ?? paymentOptions[0] ?? {};
+    const fee = record(selectedOption.fee);
     return {
       id: text(row.id) ?? '',
       profileId: text(row.profile) ?? text(profile.id),
@@ -247,7 +279,7 @@ export class WiseClient {
       targetAmount: text(row.targetAmount),
       targetAccount: text(row.targetAccount),
       expiresAt: text(row.rateExpirationTime) ?? text(row.expirationTime),
-      fee: text(fee.total) ?? text(fee.value) ?? text(firstOption.fee),
+      fee: text(fee.total) ?? text(fee.value) ?? text(selectedOption.fee),
       raw: row,
     };
   }
@@ -277,6 +309,7 @@ export class WiseClient {
     path: string,
     body?: object,
     extraHeaders: Record<string, string> = {},
+    mutation = method === 'POST',
   ): Promise<unknown> {
     if (!this.token) this.token = await readWiseToken(this.config.tokenPath);
     await this.waitForRateSlot();
@@ -300,8 +333,8 @@ export class WiseClient {
         'provider',
         'Wise request failed before a verifiable response',
         undefined,
-        method === 'GET',
-        method === 'POST',
+        !mutation,
+        mutation,
       );
     } finally {
       clearTimeout(timer);
@@ -311,7 +344,7 @@ export class WiseClient {
       const kind = response.status === 401 || response.status === 403
         ? 'auth'
         : response.status === 429 ? 'rate_limit' : 'provider';
-      const definitive = method === 'GET'
+      const definitive = !mutation
         || (response.status >= 400
           && response.status < 500
           && response.status !== 408
@@ -321,7 +354,7 @@ export class WiseClient {
         `Wise request failed with HTTP ${response.status}`,
         response.status,
         definitive,
-        method === 'POST' && !definitive,
+        mutation && !definitive,
         details,
       );
     }
@@ -332,8 +365,8 @@ export class WiseClient {
         'provider',
         'Wise returned an invalid success response',
         response.status,
-        method === 'GET',
-        method === 'POST',
+        !mutation,
+        mutation,
       );
     }
   }

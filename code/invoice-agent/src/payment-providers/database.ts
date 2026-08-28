@@ -37,11 +37,19 @@ const SCHEMA_SQL = `
     status text NOT NULL CHECK (status IN ('creating', 'created', 'outcome_unknown')),
     resource_id text,
     quote_id text,
+    context_resource_id text,
     created_at timestamptz NOT NULL DEFAULT now(),
     updated_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (provider, credential_owner, input_revision_id),
     UNIQUE (provider, credential_owner, idempotency_key)
   );
+
+  ALTER TABLE invoice_agent_payment_draft_resource_receipts
+    ADD COLUMN IF NOT EXISTS context_resource_id text;
+
+  UPDATE invoice_agent_payment_draft_resource_receipts
+     SET context_resource_id = quote_id
+   WHERE context_resource_id IS NULL AND quote_id IS NOT NULL;
 `;
 
 export interface PaymentDraftDatabase {

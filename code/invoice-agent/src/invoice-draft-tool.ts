@@ -10,7 +10,11 @@ import {
 import {
   parseBankingClarification,
   parseTransferReasonOptions,
+  paymentRailSchema,
+  paymentRecipientTypeSchema,
   paymentDraftProviderSchema,
+  providerFieldEntriesSchema,
+  providerFieldValuesSchema,
   PaymentDraftToolError,
   type PaymentDraftProvider,
 } from "./payment-draft-domain.js";
@@ -41,7 +45,7 @@ const invoiceFieldEntriesSchema = z
     field: invoiceFieldSchema,
     value: z.string().trim().min(1).max(10_000),
   }).strict())
-  .max(25)
+  .max(INVOICE_FIELDS.length)
   .superRefine((entries, context) => {
     if (new Set(entries.map(({ field }) => field)).size !== entries.length) {
       context.addIssue({
@@ -55,6 +59,9 @@ export const providerInvoiceDraftToolInputSchema = z
   .object({
     sourceText: z.string().trim().min(1).max(100_000).nullish(),
     invoiceFields: invoiceFieldEntriesSchema.nullish(),
+    recipientType: paymentRecipientTypeSchema.nullish(),
+    paymentRail: paymentRailSchema.nullish(),
+    providerFields: providerFieldEntriesSchema.nullish(),
   })
   .strict();
 
@@ -64,11 +71,20 @@ export const revolutInvoiceDraftToolInputSchema = providerInvoiceDraftToolInputS
   })
   .strict();
 
+export const mercuryInvoiceDraftToolInputSchema = providerInvoiceDraftToolInputSchema
+  .extend({
+    paymentRail: z.enum(["ach", "domesticWire", "internationalWire"]).nullish(),
+  })
+  .strict();
+
 const createInvoiceDraftToolInputSchema = z
   .object({
     provider: paymentDraftProviderSchema,
     sourceText: z.string().trim().min(1).max(100_000).optional(),
     invoiceFields: invoiceDataSchema.partial().optional(),
+    recipientType: paymentRecipientTypeSchema.optional(),
+    paymentRail: paymentRailSchema.optional(),
+    providerFields: providerFieldValuesSchema.optional(),
     transferReasonCode: z.string().trim().min(1).max(100).optional(),
   })
   .strict();
@@ -87,7 +103,7 @@ export type CreateInvoiceDraftToolResult =
       providerErrorCode?: string;
       providerMessage?: string;
       providerOptions?: {
-        fieldValues?: Partial<Record<InvoiceField, string[]>>;
+        fieldValues?: Record<string, string[]>;
         transferReasons?: Array<{ code: string; description: string }>;
       };
     }
@@ -262,7 +278,15 @@ export class InvoiceDraftToolService {
   ): Promise<CreateInvoiceDraftToolResult> {
     const input = createInvoiceDraftToolInputSchema.parse(rawInput);
     const invoice = invoiceFromFields(input.invoiceFields);
-    const missingFields = missingRequiredFields(invoice);
+    const missingFields: string[] = [
+      ...missingRequiredFields(invoice),
+      ...(!input.recipientType
+        ? ["recipientType"]
+        : []),
+      ...(input.provider === "mercury" && !input.paymentRail
+        ? ["paymentRail"]
+        : []),
+    ];
     if (missingFields.length > 0) {
       return {
         status: "needs_information",
@@ -270,6 +294,15 @@ export class InvoiceDraftToolService {
         missingFields,
         invalidFields: [],
         questions: [],
+        ...(input.provider === "mercury" && !input.paymentRail
+          ? {
+              providerOptions: {
+                fieldValues: {
+                  paymentRail: ["ach", "domesticWire", "internationalWire"],
+                },
+              },
+            }
+          : {}),
       };
     }
 
@@ -279,6 +312,9 @@ export class InvoiceDraftToolService {
         provider: input.provider,
         inputRevisionId: reference.inputRevisionId,
         invoice,
+        recipientType: input.recipientType!,
+        ...(input.paymentRail ? { paymentRail: input.paymentRail } : {}),
+        ...(input.providerFields ? { providerFields: input.providerFields } : {}),
         ...(input.transferReasonCode
           ? { transferReasonCode: input.transferReasonCode }
           : {}),

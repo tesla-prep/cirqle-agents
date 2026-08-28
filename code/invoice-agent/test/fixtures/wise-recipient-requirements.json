@@ -1,0 +1,22 @@
+{
+  "source": "https://docs.wise.com/api-reference/recipient/recipientaccountrequirementspost",
+  "requirements": [
+    {
+      "type": "swift_code",
+      "title": "SWIFT",
+      "fields": [
+        {
+          "name": "Legal type",
+          "group": [{ "key": "legalType", "type": "select", "required": true, "valuesAllowed": [{ "key": "PRIVATE" }, { "key": "BUSINESS" }] }]
+        },
+        { "name": "Account number", "group": [{ "key": "accountNumber", "type": "text", "required": true }] },
+        { "name": "SWIFT code", "group": [{ "key": "swiftCode", "type": "text", "required": true }] },
+        { "name": "Date of birth", "group": [{ "key": "dateOfBirth", "type": "date", "required": true }] },
+        { "name": "Address line", "group": [{ "key": "address.firstLine", "type": "text", "required": true }] },
+        { "name": "City", "group": [{ "key": "address.city", "type": "text", "required": true }] },
+        { "name": "Post code", "group": [{ "key": "address.postCode", "type": "text", "required": true }] },
+        { "name": "Country", "group": [{ "key": "address.country", "type": "select", "required": true, "refreshRequirementsOnChange": true }] }
+      ]
+    }
+  ]
+}

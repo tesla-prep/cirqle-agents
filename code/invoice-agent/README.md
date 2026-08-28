@@ -18,6 +18,14 @@ native PDF/image input через GBrain Model Gateway. Отдельного inv
 всех распознанных полей. Если в инвойсе нет банковского
 `paymentReference`, tool формирует его из номера, назначения или даты инвойса.
 Название поставщика не требуется, если получатель платежа уже известен.
+Для каждого банка агент отдельно передаёт подтверждённый тип получателя:
+физическое лицо (`personal`) или компания (`business`). Платёжный rail не
+угадывается: Mercury требует его явно, а Revolut и Wise возвращают допустимые
+варианты, когда для реквизитов доступно несколько маршрутов. Provider adapter
+возвращает агенту точные названия недостающих или отклонённых банком полей.
+Ответ пользователя передаётся обратно под тем же именем; Wise повторно
+запрашивает динамические recipient/transfer requirements после полей с
+`refreshRequirementsOnChange`.
 
 У агента три mutation tools: `create_revolut_invoice_payment_draft`,
 `create_mercury_invoice_payment_draft` и `create_wise_invoice_payment_draft`.

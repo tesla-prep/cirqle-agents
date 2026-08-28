@@ -1,0 +1,42 @@
+{
+  "source": "https://developer.revolut.com/docs/guides/manage-accounts/counterparties/create-a-counterparty",
+  "personalGb": {
+    "fields": [
+      {
+        "name": "first_name",
+        "required": true,
+        "regex": {
+          "pattern": "^[-'\\p{L} ]{1,40}$",
+          "description": "Letters, hyphens and apostrophes only, up to 40 characters"
+        }
+      },
+      {
+        "name": "last_name",
+        "required": true,
+        "regex": {
+          "pattern": "^[-'\\p{L} ]{1,40}$",
+          "description": "Letters, hyphens and apostrophes only, up to 40 characters"
+        }
+      },
+      { "name": "sort_code", "required": true, "regex": { "pattern": "^\\d{6}$" } },
+      { "name": "account_no", "required": true, "regex": { "pattern": "^\\d{8}$" } },
+      { "name": "address", "required": true }
+    ]
+  },
+  "businessUs": {
+    "fields": [
+      { "name": "company_name", "required": true, "regex": { "pattern": "^.{1,140}$" } },
+      {
+        "name": "route",
+        "required": true,
+        "options": [
+          { "value": "ach", "default": true },
+          { "value": "fedwire" }
+        ]
+      },
+      { "name": "routing_number", "required": true, "regex": { "pattern": "^\\d{9}$" } },
+      { "name": "account_no", "required": true, "regex": { "pattern": "^\\d{6,17}$" } },
+      { "name": "address", "required": true }
+    ]
+  }
+}
