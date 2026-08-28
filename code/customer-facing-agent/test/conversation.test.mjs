@@ -68,7 +68,18 @@ function receipt(kind, status, decisionId = replyPlan.decisionId) {
 
 /** Records every provider effect so a test can assert what the customer saw. */
 function createActivities(overrides = {}) {
-  const calls = { sends: 0, reconciles: 0, intents: [], receipts: [] };
+  const calls = {
+    sends: 0,
+    acknowledgements: 0,
+    reconciles: 0,
+    intents: [],
+    receipts: [],
+    assignments: [],
+    comments: [],
+    outcomes: [],
+    preparedDestinations: [],
+    order: [],
+  };
   const activities = {
     getRespondRoutingHistory: async () => [],
     assessReceptionPurpose: async () => {
@@ -78,29 +89,40 @@ function createActivities(overrides = {}) {
       status: "prospective",
       sourceVersion: "v1",
     }),
+    getCurrentProviderOwner: async () => "support",
     recordAutomationPermission: async () => undefined,
     recordRoutingDecision: async () => undefined,
     recordEffectIntent: async intent => {
       calls.intents.push(intent);
     },
-    ensureRespondAssignment: async () => receipt("assignment", "confirmed"),
+    ensureRespondAssignment: async input => {
+      calls.assignments.push(input.decision.destination);
+      calls.order.push("assignment");
+      return receipt("assignment", "confirmed", input.decision.decisionId);
+    },
     prepareReceptionAcknowledgement: async () => ({
       status: "suppressed",
       guidelinesResourceVersion: replyPlan.guidelinesResourceVersion,
       violatedRuleIds: [],
     }),
-    sendRespondAcknowledgement: async () =>
-      receipt("acknowledgement", "confirmed"),
+    sendRespondAcknowledgement: async input => {
+      calls.acknowledgements += 1;
+      calls.order.push("acknowledgement");
+      return receipt("acknowledgement", "confirmed", input.decisionId);
+    },
     reconcileRespondAcknowledgement: async () =>
       receipt("acknowledgement", "confirmed"),
     recordEffectReceipt: async value => {
       calls.receipts.push(value);
     },
     recordDestinationActivation: async () => undefined,
-    prepareDestinationTurn: async () => ({
-      state: initialDestinationConversationState,
-      plan: replyPlan,
-    }),
+    prepareDestinationTurn: async input => {
+      calls.preparedDestinations.push(input.destination);
+      return {
+        state: initialDestinationConversationState,
+        plan: { ...replyPlan, destination: input.destination },
+      };
+    },
     revalidateDestinationReply: async () => true,
     sendAgentReply: async () => {
       calls.sends += 1;
@@ -111,7 +133,13 @@ function createActivities(overrides = {}) {
       return receipt("agent_reply", "confirmed");
     },
     ensureDestinationHandoff: async () => receipt("assignment", "confirmed"),
-    recordConversationOutcome: async () => "recorded",
+    addInternalHandoffComment: async input => {
+      calls.comments.push(input.text);
+    },
+    recordConversationOutcome: async outcome => {
+      calls.outcomes.push(outcome);
+      return "recorded";
+    },
     prepareRecoveryNudge: async () => null,
     ...overrides,
   };
@@ -215,4 +243,171 @@ test("carried state resumes a conversation without replaying its turns", async (
 
   assert.equal(calls.sends, 1, "the same turn must not be answered twice");
   assert.equal(resumed.state().processedTurnCount, 1);
+});
+
+test("Reception does not add an acknowledgement when Sales answers immediately", async () => {
+  const { conversation, calls } = conversationWith({
+    assessReceptionPurpose: async input => ({
+      explicitHumanRequest: false,
+      explicitHumanEvidence: null,
+      purposes: [{
+        kind: "commercial",
+        evidence: {
+          messageId: input.turn.sourceMessageId,
+          excerpt: input.turn.text,
+        },
+      }],
+      confidence: "high",
+    }),
+    prepareReceptionAcknowledgement: async () => ({
+      status: "approved",
+      text: "Happy to help. I'm checking this for you.",
+      guidelinesResourceVersion: "guidelines-v1",
+    }),
+  });
+  conversation.admit({ ...turn, providerOwner: "reception" });
+  await conversation.drainQueue();
+
+  assert.equal(calls.sends, 1);
+  assert.equal(calls.acknowledgements, 0);
+  assert.deepEqual(calls.assignments, ["sales"]);
+});
+
+test("Reception sends a neutral acknowledgement before assigning a person", async () => {
+  const { conversation, calls } = conversationWith({
+    assessReceptionPurpose: async input => ({
+      explicitHumanRequest: true,
+      explicitHumanEvidence: {
+        messageId: input.turn.sourceMessageId,
+        excerpt: input.turn.text,
+      },
+      purposes: [{
+        kind: "general",
+        evidence: {
+          messageId: input.turn.sourceMessageId,
+          excerpt: input.turn.text,
+        },
+      }],
+      confidence: "high",
+    }),
+    prepareReceptionAcknowledgement: async () => ({
+      status: "approved",
+      text: "Happy to help. I'm checking this for you.",
+      guidelinesResourceVersion: "guidelines-v1",
+    }),
+  });
+  conversation.admit({
+    ...turn,
+    providerOwner: "reception",
+    text: "Could I speak with a person?",
+  });
+  await conversation.drainQueue();
+
+  assert.equal(calls.acknowledgements, 1);
+  assert.deepEqual(calls.assignments, ["human"]);
+  assert.deepEqual(calls.order, ["acknowledgement", "assignment"]);
+  assert.equal(calls.sends, 0);
+});
+
+test("a destination handoff writes one English note and hard-stops replies", async () => {
+  const handoffContext = [
+    "Customer handoff",
+    "Agent: Sales",
+    "Reason: The customer requested a callback.",
+    "Original customer message (verbatim):",
+    turn.text,
+  ].join("\n");
+  const outcome = {
+    schemaVersion: "1",
+    outcomeId: "agent:sales:event-1",
+    producer: "sales_agent",
+    customer: { hubspotRecordId: null, email: null, phone: null },
+    properties: { customer_agent_handoff_note: handoffContext },
+    followUp: null,
+  };
+  const { conversation, calls } = conversationWith({
+    prepareReceptionAcknowledgement: async () => ({
+      status: "approved",
+      text: "Happy to help. I'm checking this for you.",
+      guidelinesResourceVersion: "guidelines-v1",
+    }),
+    prepareDestinationTurn: async input => {
+      calls.preparedDestinations.push(input.destination);
+      return {
+        state: initialDestinationConversationState,
+        plan: {
+          decisionId: "agent:sales:event-1",
+          destination: "sales",
+          status: "handoff",
+          handoffContext,
+          reason: "callback_requested",
+          contentSnapshotId: "snapshot-1",
+          guidelinesResourceVersion: null,
+          crmOutcome: outcome,
+          recoveryNudge: null,
+        },
+      };
+    },
+  });
+  conversation.admit(turn);
+  await conversation.drainQueue();
+
+  assert.equal(calls.sends, 0);
+  assert.equal(calls.acknowledgements, 1);
+  assert.deepEqual(calls.comments, [handoffContext]);
+  assert.equal(
+    calls.outcomes[0].properties.customer_agent_handoff_note,
+    handoffContext,
+  );
+  assert.equal(conversation.state().humanControlled, true);
+  assert.equal(conversation.state().automatedOwner, null);
+});
+
+test("assigning an automated owner reprocesses the latest turn without a new message", async () => {
+  const { conversation, calls } = conversationWith({
+    prepareReceptionAcknowledgement: async () => ({
+      status: "suppressed",
+      guidelinesResourceVersion: "guidelines-v1",
+      violatedRuleIds: [],
+    }),
+    prepareDestinationTurn: async input => {
+      calls.preparedDestinations.push(input.destination);
+      if (input.destination === "sales") {
+        return {
+          state: initialDestinationConversationState,
+          plan: {
+            decisionId: "agent:sales:event-1",
+            destination: "sales",
+            status: "handoff",
+            handoffContext: "Customer handoff\nAgent: Sales",
+            reason: "policy_requires_human",
+            contentSnapshotId: "snapshot-1",
+            guidelinesResourceVersion: null,
+            crmOutcome: null,
+            recoveryNudge: null,
+          },
+        };
+      }
+      return {
+        state: initialDestinationConversationState,
+        plan: { ...replyPlan, destination: "support" },
+      };
+    },
+  });
+  conversation.admit(turn);
+  await conversation.drainQueue();
+  conversation.admit({
+    kind: "assignment_changed",
+    eventId: "assignment-support-1",
+    contactId: 42,
+    occurredAt: "2026-08-19T10:01:00.000Z",
+    providerOwner: "support",
+    policy: turn.policy,
+  });
+  await conversation.drainQueue();
+
+  assert.deepEqual(calls.preparedDestinations, ["sales", "support"]);
+  assert.equal(calls.sends, 1);
+  assert.equal(conversation.state().automatedOwner, "support");
+  assert.equal(conversation.state().humanControlled, false);
 });

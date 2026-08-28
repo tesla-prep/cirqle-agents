@@ -106,21 +106,14 @@ export function advanceConversationGeneration(
   turn: InboundCustomerMessage,
   idleMs: number,
 ): ConversationGenerationState {
-  if (turn.channel === "email") {
-    return {
-      id: `generation:${turn.eventId}`,
-      threadKey: turn.threadKey,
-      channel: turn.channel,
-      lastCustomerMessageAt: turn.occurredAt,
-    };
-  }
   const isNew =
     current === null ||
-    current.channel === "email" ||
+    current.channel !== turn.channel ||
     current.threadKey !== turn.threadKey ||
-    milliseconds(turn.occurredAt) -
-        milliseconds(current.lastCustomerMessageAt) >=
-      idleMs;
+    (turn.channel !== "email" &&
+      milliseconds(turn.occurredAt) -
+          milliseconds(current.lastCustomerMessageAt) >=
+        idleMs);
   if (isNew) {
     return {
       id: `generation:${turn.eventId}`,

@@ -7,6 +7,7 @@ import {
   validateGroundedProposal,
 } from "../dist/destination-responder.js";
 import { initialDestinationConversationState } from "../dist/contracts.js";
+import { salesAutomationFromContent } from "../dist/sales-conversion-goals.js";
 
 const source = {
   sourceId: "agent-content:approved_qa:v1",
@@ -47,8 +48,9 @@ test("Destination responders receive the reply and handoff field contract", () =
     },
   });
 
-  assert.equal(instructions.length, 2);
-  for (const value of instructions) {
+  assert.equal(instructions.length, 3);
+  assert.match(instructions[0], /Interpret meaning and conversational context/);
+  for (const value of instructions.slice(1)) {
     assert.match(
       value,
       /For action "reply", reply must be\s+non-null and handoffReason must be null\./,
@@ -89,6 +91,46 @@ test("Sales replies require exact source evidence and cannot claim forbidden act
     }).approved,
     false,
   );
+});
+
+test("legacy published Sales goals remain readable without restoring old admin controls", () => {
+  const configured = salesAutomationFromContent(
+    {
+      schemaVersion: "1",
+      namespace: "sales",
+      snapshotId: "legacy-sales-v1",
+      resolvedAt: "2026-08-18T10:00:00.000Z",
+      versions: [{
+        slot: "sales_configuration",
+        versionId: "legacy-sales-configuration-v1",
+        versionNumber: 1,
+        contentHash: "a".repeat(64),
+        payload: {
+          compiled: {
+            qualificationFields: ["old_admin_field"],
+            recoveryPolicy: { chatDelayMinutes: 5 },
+            conversionGoals: [{ id: "book_call" }],
+          },
+        },
+      }],
+    },
+    {
+      qualificationFields: ["deployment_field"],
+      requiredQualificationFields: [],
+      conversionGoals: [],
+      recoveryPolicy: { chatDelayMinutes: 60, emailDelayMinutes: 1_440 },
+    },
+  );
+
+  assert.deepEqual(configured.qualificationFields, ["deployment_field"]);
+  assert.equal(configured.recoveryPolicy.chatDelayMinutes, 60);
+  assert.deepEqual(configured.conversionGoals, [{
+    id: "book_call",
+    name: "book_call",
+    enabled: true,
+    eligibility: "A sales manager should review this outcome.",
+    requiredQualificationFields: [],
+  }]);
 });
 
 const guidelines = {
@@ -150,7 +192,7 @@ const firstTurn = {
   identifiers: { email: "parent@example.com", phone: null, crmIdentity: null },
 };
 
-test("Support can answer from a confirmed customer record without Support Knowledge", async () => {
+test("Support can answer from Customer DB when GBrain is unavailable", async () => {
   let bindingWrites = 0;
   let searches = 0;
   const capabilities = {
@@ -175,10 +217,15 @@ test("Support can answer from a confirmed customer record without Support Knowle
     },
     searchCustomerKnowledge: async () => {
       searches += 1;
-      return { snapshotId: "gbrain-snapshot-v1", results: [] };
+      throw new Error("GBrain is unavailable");
     },
   };
   const responder = {
+    assessHandoff: async () => ({
+      action: "continue",
+      reason: null,
+      summaryEnglish: null,
+    }),
     respond: async () => ({
       action: "reply",
       reply: "The reset link is in Settings.",
@@ -201,7 +248,7 @@ test("Support can answer from a confirmed customer record without Support Knowle
     limits: { guidelinesMaxAgeMs: 300_000 },
   };
   const agent = new DestinationAgent(configuration, capabilities, responder);
-  const challenged = await agent.prepare({
+  const answered = await agent.prepare({
     destination: "support",
     conversationGenerationId: "generation:support-1",
     turn: firstTurn,
@@ -209,33 +256,175 @@ test("Support can answer from a confirmed customer record without Support Knowle
     state: initialDestinationConversationState,
     evaluatedAt: "2026-08-18T10:01:00.000Z",
   });
-  assert.equal(challenged.plan.status, "reply");
-  assert.equal(challenged.plan.reason, "identity_confirmation");
-  assert.equal(bindingWrites, 0);
-  assert.equal(searches, 0);
-
-  const confirmed = await agent.prepare({
-    destination: "support",
-    conversationGenerationId: "generation:support-1",
-    turn: {
-      ...firstTurn,
-      eventId: "support-2",
-      turnId: "42:101",
-      sourceMessageId: "101",
-      text: "parent@example.com",
-    },
-    history: [],
-    state: challenged.state,
-    evaluatedAt: "2026-08-18T10:02:00.000Z",
-  });
-  assert.equal(confirmed.plan.status, "reply");
-  assert.equal(confirmed.plan.reason, "grounded_answer");
+  assert.equal(answered.plan.status, "reply");
+  assert.equal(answered.plan.reason, "grounded_answer");
   assert.equal(bindingWrites, 1);
   assert.equal(searches, 1);
   assert.equal(
-    confirmed.state.support.identityBinding.customerRecordId,
+    answered.state.support.identityBinding.customerRecordId,
     "contact-1",
   );
+});
+
+test("Support can answer from GBrain when an active Customer DB refresh fails", async () => {
+  const binding = {
+    conversationGenerationId: "generation:support-gbrain",
+    providerContactReference: "42",
+    customerRecordId: "contact-1",
+    sourceVersion: "hubspot:contact-1:v1",
+    confirmedAt: "2026-08-18T10:00:00.000Z",
+  };
+  const agent = new DestinationAgent(
+    {
+      guidelinesResourceId: guidelines.resourceId,
+      limits: { guidelinesMaxAgeMs: 300_000 },
+    },
+    {
+      getAgentContentSnapshot: async () => content,
+      getCommunicationGuidelines: async () => guidelines,
+      getCustomerRecord: async () => {
+        throw new Error("Customer DB refresh is unavailable");
+      },
+      recordCustomerIdentityBinding: async () => undefined,
+      searchCustomerKnowledge: async () => ({
+        snapshotId: "gbrain-snapshot-v2",
+        results: [{
+          sourceId: "reset-guide",
+          contentHash: "d".repeat(64),
+          text: "The reset link is in Settings.",
+          updatedAt: null,
+        }],
+      }),
+    },
+    {
+      assessHandoff: async () => ({
+        action: "continue",
+        reason: null,
+        summaryEnglish: null,
+      }),
+      respond: async () => ({
+        action: "reply",
+        reply: "The reset link is in Settings.",
+        claims: [{
+          text: "The reset link is in Settings.",
+          sourceId: `gbrain:gbrain-snapshot-v2:reset-guide:${"d".repeat(64)}`,
+          quote: "The reset link is in Settings.",
+        }],
+        qualificationUpdates: {},
+        qualificationQuestionField: null,
+        conversionGoalId: null,
+        handoffReason: null,
+        sentiment: "neutral",
+      }),
+    },
+  );
+  const result = await agent.prepare({
+    destination: "support",
+    conversationGenerationId: binding.conversationGenerationId,
+    turn: firstTurn,
+    history: [],
+    state: {
+      ...initialDestinationConversationState,
+      support: {
+        ...initialDestinationConversationState.support,
+        identityBinding: binding,
+      },
+    },
+    evaluatedAt: "2026-08-18T10:01:00.000Z",
+  });
+
+  assert.equal(result.plan.status, "reply");
+  assert.equal(result.plan.reason, "grounded_answer");
+});
+
+test("Support records a diagnostic question and rejects the same step twice", async () => {
+  const diagnosticContent = {
+    ...content,
+    snapshotId: "support-diagnostics-v1",
+    versions: [{
+      slot: "approved_qa",
+      versionId: "support-diagnostics-knowledge-v1",
+      versionNumber: 1,
+      contentHash: "f".repeat(64),
+      payload: {
+        text: "Diagnostic steps:\n1. Does the reset email appear in your spam folder?\n2. Is the account email correct?",
+      },
+    }],
+  };
+  const agent = new DestinationAgent(
+    {
+      guidelinesResourceId: guidelines.resourceId,
+      limits: { guidelinesMaxAgeMs: 300_000 },
+    },
+    {
+      getAgentContentSnapshot: async () => diagnosticContent,
+      getCommunicationGuidelines: async () => guidelines,
+      getCustomerRecord: async () => ({
+        outcome: "matched",
+        status: "enrolled",
+        sourceVersion: "hubspot:contact-1:v1",
+        record: {
+          source: "hubspot",
+          recordId: "contact-1",
+          lifecycleStage: "customer",
+          profile: { email: "parent@example.com" },
+        },
+      }),
+      recordCustomerIdentityBinding: async () => undefined,
+      searchCustomerKnowledge: async () => ({
+        snapshotId: "gbrain-empty",
+        results: [],
+      }),
+    },
+    {
+      assessHandoff: async () => ({
+        action: "continue",
+        reason: null,
+        summaryEnglish: null,
+      }),
+      respond: async input => {
+        assert.match(input.sources[0].text, /Diagnostic steps/);
+        return {
+          action: "reply",
+          reply: "Does the reset email appear in your spam folder?",
+          claims: [],
+          qualificationUpdates: {},
+          qualificationQuestionField: null,
+          conversionGoalId: null,
+          handoffReason: null,
+          sentiment: "neutral",
+        };
+      },
+    },
+  );
+  const first = await agent.prepare({
+    destination: "support",
+    conversationGenerationId: "generation:support-diagnostics",
+    turn: firstTurn,
+    history: [],
+    state: initialDestinationConversationState,
+    evaluatedAt: "2026-08-18T10:01:00.000Z",
+  });
+  assert.deepEqual(first.state.support.diagnosticQuestionsAsked, [
+    "Does the reset email appear in your spam folder?",
+  ]);
+
+  const repeated = await agent.prepare({
+    destination: "support",
+    conversationGenerationId: "generation:support-diagnostics",
+    turn: {
+      ...firstTurn,
+      eventId: "support-diagnostic-2",
+      turnId: "42:diagnostic-2",
+      sourceMessageId: "112",
+      text: "I am not sure.",
+    },
+    history: [],
+    state: first.state,
+    evaluatedAt: "2026-08-18T10:02:00.000Z",
+  });
+  assert.equal(repeated.plan.status, "handoff");
+  assert.equal(repeated.plan.reason, "grounding_failed");
 });
 
 test("negative Support sentiment is latched and handed off before identity or G-Brain reads", async () => {
@@ -260,6 +449,11 @@ test("negative Support sentiment is latched and handed off before identity or G-
       },
     },
     {
+      assessHandoff: async () => ({
+        action: "handoff",
+        reason: "negative_or_uncertain_sentiment",
+        summaryEnglish: "The customer reports an unresolved issue and is upset.",
+      }),
       respond: async () => {
         modelCalls += 1;
         throw new Error("model must not be called");
@@ -282,37 +476,49 @@ test("negative Support sentiment is latched and handed off before identity or G-
   });
   assert.equal(result.plan.status, "handoff");
   assert.equal(result.plan.reason, "negative_or_uncertain_sentiment");
-  assert.ok(result.plan.acknowledgement?.text.includes("sorry"));
+  assert.match(result.plan.handoffContext, /unresolved issue/);
   assert.equal(result.state.support.deescalationLatched, true);
   assert.equal(recordReads, 0);
   assert.equal(searches, 0);
   assert.equal(modelCalls, 0);
 });
 
-test("Support confirmation must resolve to the same exact CRM record", async () => {
+test("Support keeps an unmatched email challenge and resumes the original request", async () => {
   let recordReads = 0;
   let searches = 0;
+  const emailTurn = {
+    ...firstTurn,
+    channel: "email",
+    threadKey: "email:9:42:reset-thread",
+    emailReplyToMessageId: 100,
+  };
   const capabilities = {
     getAgentContentSnapshot: async () => content,
     getCommunicationGuidelines: async () => guidelines,
     getCustomerRecord: async () => {
       recordReads += 1;
-      return {
-        outcome: "matched",
-        status: "enrolled",
-        sourceVersion: `hubspot:contact-${recordReads}:v1`,
-        record: {
-          source: "hubspot",
-          recordId: `contact-${recordReads}`,
-          lifecycleStage: "customer",
-          profile: { email: "parent@example.com" },
-        },
-      };
+      return recordReads === 1
+        ? { outcome: "no_match", sourceVersion: "hubspot:v1" }
+        : {
+            outcome: "matched",
+            status: "enrolled",
+            sourceVersion: "hubspot:contact-1:v2",
+            record: {
+              source: "hubspot",
+              recordId: "contact-1",
+              lifecycleStage: "customer",
+              profile: {
+                email: "parent@example.com",
+                support_note: "The reset link is in Settings.",
+              },
+            },
+          };
     },
     searchCustomerKnowledge: async () => {
       searches += 1;
       return { snapshotId: "gbrain-snapshot-v1", results: [] };
     },
+    recordCustomerIdentityBinding: async () => undefined,
   };
   const agent = new DestinationAgent(
     {
@@ -320,21 +526,45 @@ test("Support confirmation must resolve to the same exact CRM record", async () 
       limits: { guidelinesMaxAgeMs: 300_000 },
     },
     capabilities,
-    { respond: async () => proposal() },
+    {
+      assessHandoff: async () => ({
+        action: "continue",
+        reason: null,
+        summaryEnglish: null,
+      }),
+      respond: async input => {
+        assert.equal(input.turn.text, emailTurn.text);
+        return {
+          action: "reply",
+          reply: "The reset link is in Settings.",
+          claims: [{
+            text: "The reset link is in Settings.",
+            sourceId: "customer-record:hubspot:contact-1:v2",
+            quote: "The reset link is in Settings.",
+          }],
+          qualificationUpdates: {},
+          qualificationQuestionField: null,
+          conversionGoalId: null,
+          handoffReason: null,
+          sentiment: "neutral",
+        };
+      },
+    },
   );
   const challenged = await agent.prepare({
     destination: "support",
     conversationGenerationId: "generation:support-mismatch",
-    turn: firstTurn,
+    turn: emailTurn,
     history: [],
     state: initialDestinationConversationState,
     evaluatedAt: "2026-08-18T10:01:00.000Z",
   });
+  assert.equal(challenged.plan.reason, "identity_confirmation");
   const result = await agent.prepare({
     destination: "support",
     conversationGenerationId: "generation:support-mismatch",
     turn: {
-      ...firstTurn,
+      ...emailTurn,
       eventId: "support-mismatch-2",
       turnId: "42:mismatch-2",
       sourceMessageId: "111",
@@ -344,9 +574,10 @@ test("Support confirmation must resolve to the same exact CRM record", async () 
     state: challenged.state,
     evaluatedAt: "2026-08-18T10:02:00.000Z",
   });
-  assert.equal(result.plan.status, "handoff");
-  assert.equal(result.plan.reason, "identity_unavailable");
-  assert.equal(searches, 0);
+  assert.equal(result.plan.status, "reply", JSON.stringify(result.plan));
+  assert.equal(result.plan.reason, "grounded_answer");
+  assert.equal(result.state.support.identityBinding.customerRecordId, "contact-1");
+  assert.equal(searches, 1);
 });
 
 test("Sales qualification keeps source provenance and schedules only one grounded nudge", async () => {
@@ -363,6 +594,23 @@ test("Sales qualification keeps source provenance and schedules only one grounde
         contentHash: "c".repeat(64),
         payload: { text: "Tuition is 100 USD." },
       },
+      {
+        slot: "sales_configuration",
+        versionId: "sales-configuration-v1",
+        versionNumber: 1,
+        contentHash: "e".repeat(64),
+        payload: {
+          compiled: {
+            conversionGoals: [{
+              id: "book_call",
+              name: "Book a call",
+              enabled: true,
+              eligibility: "The customer explicitly wants to speak with Sales.",
+              requiredQualificationFields: ["start_month"],
+            }],
+          },
+        },
+      },
     ],
   };
   let salesCalls = 0;
@@ -372,7 +620,15 @@ test("Sales qualification keeps source provenance and schedules only one grounde
       salesAutomation: {
         qualificationFields: ["start_month"],
         requiredQualificationFields: ["start_month"],
-        conversionGoalIds: ["book_call"],
+        conversionGoals: [
+          {
+            id: "legacy_goal",
+            name: "Legacy goal",
+            enabled: true,
+            eligibility: "Deployment fallback only.",
+            requiredQualificationFields: [],
+          },
+        ],
         recoveryPolicy: { chatDelayMinutes: 60, emailDelayMinutes: 1_440 },
       },
       limits: { guidelinesMaxAgeMs: 300_000 },
@@ -382,6 +638,11 @@ test("Sales qualification keeps source provenance and schedules only one grounde
       getCommunicationGuidelines: async () => guidelines,
     },
     {
+      assessHandoff: async () => ({
+        action: "continue",
+        reason: null,
+        summaryEnglish: null,
+      }),
       respond: async () => {
         salesCalls += 1;
         return salesCalls === 1
@@ -394,13 +655,20 @@ test("Sales qualification keeps source provenance and schedules only one grounde
                   quote: "Tuition is 100 USD.",
                 },
               ],
+              qualificationUpdates: {},
+              qualificationQuestionField: "start_month",
+              conversionGoalId: null,
+            })
+          : proposal({
+              reply: "Tuition is 100 USD.",
+              claims: [{
+                text: "Tuition is 100 USD.",
+                sourceId: "agent-content:approved_qa:sales-qa-v1",
+                quote: "Tuition is 100 USD.",
+              }],
               qualificationUpdates: { start_month: "October" },
               qualificationQuestionField: null,
               conversionGoalId: "book_call",
-            })
-          : proposal({
-              reply: "What start month works for you?",
-              claims: [],
             });
       },
     },
@@ -414,22 +682,18 @@ test("Sales qualification keeps source provenance and schedules only one grounde
       eventId: "sales-1",
       turnId: "42:sales-1",
       sourceMessageId: "120",
-      text: "October",
+      text: "I would like to learn more.",
     },
     history: [],
     state: initialDestinationConversationState,
     evaluatedAt: "2026-08-18T10:01:00.000Z",
   });
-  assert.equal(result.plan.status, "reply");
-  assert.equal(result.state.sales.selectedGoalId, "book_call");
-  assert.deepEqual(result.state.sales.qualification.start_month, {
-    value: "October",
-    sourceMessageId: "120",
-    capturedAt: "2026-08-18T10:01:00.000Z",
-  });
+  assert.equal(result.plan.status, "reply", JSON.stringify(result.plan));
+  assert.equal(result.state.sales.selectedGoalId, null);
+  assert.equal(result.state.sales.qualification.start_month, undefined);
   assert.equal(result.plan.recoveryNudge?.dueAt, "2026-08-18T11:01:00.000Z");
 
-  const repeatedQuestion = await agent.prepare({
+  const converted = await agent.prepare({
     destination: "sales",
     conversationGenerationId: "generation:sales-1",
     turn: {
@@ -438,12 +702,19 @@ test("Sales qualification keeps source provenance and schedules only one grounde
       eventId: "sales-2",
       turnId: "42:sales-2",
       sourceMessageId: "121",
-      text: "Anything else?",
+      text: "October, please book a call.",
     },
     history: [],
     state: result.state,
     evaluatedAt: "2026-08-18T10:02:00.000Z",
   });
-  assert.equal(repeatedQuestion.plan.status, "handoff");
-  assert.equal(repeatedQuestion.plan.reason, "policy_requires_human");
+  assert.equal(converted.plan.status, "handoff");
+  assert.equal(converted.plan.reason, "policy_requires_human");
+  assert.equal(converted.state.sales.selectedGoalId, "book_call");
+  assert.deepEqual(converted.state.sales.qualification.start_month, {
+    value: "October",
+    sourceMessageId: "121",
+    capturedAt: "2026-08-18T10:02:00.000Z",
+  });
+  assert.match(converted.plan.handoffContext, /Book a call/);
 });

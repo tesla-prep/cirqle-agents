@@ -93,7 +93,7 @@ test("verified operator activity raises an immediate side-effect barrier", () =>
   );
 });
 
-test("chat generations use inactivity while every email reply reopens a generation", () => {
+test("chat generations use inactivity while one email thread keeps its generation", () => {
   const first = advanceConversationGeneration(null, turn, 1_800_000);
   const withinWindow = advanceConversationGeneration(
     first,
@@ -125,6 +125,17 @@ test("chat generations use inactivity while every email reply reopens a generati
     { ...email, eventId: "event-email-2", turnId: "42:103" },
     1_800_000,
   );
-  assert.notEqual(replyEmail.id, firstEmail.id);
+  assert.equal(replyEmail.id, firstEmail.id);
   assert.equal(replyEmail.threadKey, firstEmail.threadKey);
+  const otherThread = advanceConversationGeneration(
+    replyEmail,
+    {
+      ...email,
+      eventId: "event-email-3",
+      turnId: "42:104",
+      threadKey: "email:9:42:other-thread",
+    },
+    1_800_000,
+  );
+  assert.notEqual(otherThread.id, firstEmail.id);
 });

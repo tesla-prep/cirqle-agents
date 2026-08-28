@@ -326,7 +326,7 @@ const AGENT_CONTENT_SLOT_POLICY: Readonly<
 > = {
   sales: {
     required: new Set(["approved_qa"]),
-    allowed: new Set(["approved_qa"]),
+    allowed: new Set(["approved_qa", "sales_configuration"]),
   },
   customer_support: {
     required: new Set(),

@@ -9,6 +9,7 @@ import type {
   InboundCustomerMessage,
   ProviderEffectReceipt,
   ProviderEffectIntent,
+  ProviderOwner,
   PurposeAssessment,
   ReceptionRoutingDecision,
   RoutingHistoryEntry,
@@ -44,6 +45,7 @@ export type CustomerConversationWorkflowCarry = {
   destinationState: DestinationConversationState;
   lastDestinationPlan: DestinationTurnResult["plan"] | null;
   pendingRecoveryNudge: PendingRecoveryNudge | null;
+  latestCustomerTurn: InboundCustomerMessage | null;
   lastFailure: string | null;
 };
 
@@ -75,6 +77,7 @@ export interface CustomerFacingActivities {
   getCustomerRoutingStatus(
     turn: InboundCustomerMessage,
   ): Promise<CustomerRoutingStatusResult>;
+  getCurrentProviderOwner(contactId: number): Promise<ProviderOwner>;
   recordAutomationPermission(record: AutomationPermissionRecord): Promise<void>;
   recordRoutingDecision(decision: ReceptionRoutingDecision): Promise<void>;
   recordEffectIntent(intent: ProviderEffectIntent): Promise<void>;
@@ -142,6 +145,10 @@ export interface CustomerFacingActivities {
     turn: InboundCustomerMessage;
     recordedAt: string;
   }): Promise<ProviderEffectReceipt>;
+  addInternalHandoffComment(input: {
+    contactId: number;
+    text: string;
+  }): Promise<void>;
   recordConversationOutcome(
     outcome: ConversationOutcome,
   ): Promise<"recorded" | "review_required">;
