@@ -40,8 +40,6 @@ jobs:
       CRM_AGENT_GBRAIN_MCP_CLIENT_ID: ${{ vars.CRM_AGENT_GBRAIN_MCP_CLIENT_ID }}
       MCP_INGRESS_PORT: ${{ vars.MCP_INGRESS_PORT }}
       INVOICE_MCP_CLIENT_ID: ${{ vars.INVOICE_MCP_CLIENT_ID }}
-      PAYMENT_DRAFT_MCP_URL: ${{ vars.PAYMENT_DRAFT_MCP_URL }}
-      PAYMENT_DRAFT_MCP_CLIENT_ID: ${{ vars.PAYMENT_DRAFT_MCP_CLIENT_ID }}
       TEMPORAL_ADDRESS: ${{ vars.TEMPORAL_ADDRESS }}
       TEMPORAL_NAMESPACE: ${{ vars.TEMPORAL_NAMESPACE }}
       TEMPORAL_INVOICE_TASK_QUEUE: ${{ vars.TEMPORAL_INVOICE_TASK_QUEUE }}
@@ -158,7 +156,7 @@ jobs:
           GBRAIN_WORKER_CLIENT_SECRET: ${{ secrets.GBRAIN_WORKER_CLIENT_SECRET }}
           CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET: ${{ secrets.CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET }}
           INVOICE_MCP_CLIENT_SECRET: ${{ secrets.INVOICE_MCP_CLIENT_SECRET }}
-          PAYMENT_DRAFT_MCP_CLIENT_SECRET: ${{ secrets.PAYMENT_DRAFT_MCP_CLIENT_SECRET }}
+          INVOICE_PAYMENT_PROVIDER_CONFIGURATION: ${{ secrets.INVOICE_PAYMENT_PROVIDER_CONFIGURATION }}
           TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
           CRM_AGENT_TELEGRAM_BOT_TOKEN: ${{ secrets.CRM_AGENT_TELEGRAM_BOT_TOKEN }}
           CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET: ${{ secrets.CRM_AGENT_HUBSPOT_MCP_CLIENT_SECRET }}
@@ -203,6 +201,39 @@ jobs:
           test -n "$CRM_AGENT_GBRAIN_MCP_CLIENT_SECRET"
           test -n "$MCP_ACCESS_REGISTRY_DATABASE_URL"
           test -n "$MCP_INGRESS_PORT"
+          test -n "$INVOICE_PAYMENT_PROVIDER_CONFIGURATION"
+          provider_env_raw="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-providers-raw.env"
+          provider_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-providers.env"
+          printf '%s\n' "$INVOICE_PAYMENT_PROVIDER_CONFIGURATION" > "$provider_env_raw"
+          awk '
+            /^[[:space:]]*$/ { next }
+            !/^INVOICE_(PROVIDER_DATABASE_URL|REVOLUT_[A-Z0-9_]+|MERCURY_[A-Z0-9_]+|WISE_[A-Z0-9_]+)=[^[:space:]]+$/ { exit 1 }
+            {
+              key = $0
+              sub(/=.*/, "", key)
+              if (seen[key]++) exit 1
+              print
+            }
+          ' "$provider_env_raw" > "$provider_env"
+          for key in \
+            INVOICE_PROVIDER_DATABASE_URL \
+            INVOICE_REVOLUT_CLIENT_ID \
+            INVOICE_REVOLUT_ISSUER \
+            INVOICE_REVOLUT_PRIVATE_KEY_PATH \
+            INVOICE_REVOLUT_REFRESH_TOKEN_PATH \
+            INVOICE_MERCURY_DRAFTS_ENABLED \
+            INVOICE_MERCURY_TOKEN_PATH \
+            INVOICE_MERCURY_CREDENTIAL_OWNER \
+            INVOICE_MERCURY_SOURCE_ACCOUNTS \
+            INVOICE_WISE_DRAFTS_ENABLED \
+            INVOICE_WISE_TOKEN_PATH \
+            INVOICE_WISE_PRIVATE_KEY_PATH \
+            INVOICE_WISE_CREDENTIAL_OWNER \
+            INVOICE_WISE_PROFILE_ID \
+            INVOICE_WISE_SOURCE_BALANCES \
+            INVOICE_WISE_CORRIDORS; do
+            grep -q "^$key=" "$provider_env"
+          done
           {
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
             printf 'TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
@@ -229,9 +260,7 @@ jobs:
             printf 'INVOICE_MCP_URL=%s\n' "$INVOICE_MCP_URL"
             printf 'INVOICE_MCP_CLIENT_ID=%s\n' "$INVOICE_MCP_CLIENT_ID"
             printf 'INVOICE_MCP_CLIENT_SECRET=%s\n' "$INVOICE_MCP_CLIENT_SECRET"
-            printf 'PAYMENT_DRAFT_MCP_URL=%s\n' "$PAYMENT_DRAFT_MCP_URL"
-            printf 'PAYMENT_DRAFT_MCP_CLIENT_ID=%s\n' "$PAYMENT_DRAFT_MCP_CLIENT_ID"
-            printf 'PAYMENT_DRAFT_MCP_CLIENT_SECRET=%s\n' "$PAYMENT_DRAFT_MCP_CLIENT_SECRET"
+            cat "$provider_env"
             printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"

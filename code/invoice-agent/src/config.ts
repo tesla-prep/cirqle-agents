@@ -16,6 +16,14 @@ const serviceUrl = z.url().refine((value) => {
       (url.hostname === "localhost" || url.hostname === "127.0.0.1"))
   );
 });
+const postgresUrl = z.string().trim().min(1).refine((value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === "postgres:" || url.protocol === "postgresql:";
+  } catch {
+    return false;
+  }
+});
 
 const temporalEnvironmentSchema = z.object({
   TEMPORAL_ADDRESS: temporalAddress,
@@ -77,13 +85,7 @@ const workerEnvironmentSchema = temporalEnvironmentSchema.extend({
     .trim()
     .min(1)
     .default("INVOICE_MCP_CLIENT_SECRET"),
-  PAYMENT_DRAFT_MCP_URL: serviceUrl,
-  PAYMENT_DRAFT_MCP_CLIENT_ID: gbrainClientId,
-  PAYMENT_DRAFT_MCP_CLIENT_SECRET_ENV: z
-    .string()
-    .trim()
-    .min(1)
-    .default("PAYMENT_DRAFT_MCP_CLIENT_SECRET"),
+  INVOICE_PROVIDER_DATABASE_URL: postgresUrl,
   MAX_MODEL_TURNS: positiveInteger.default(8),
   MCP_TIMEOUT_MS: positiveInteger.default(120_000),
   RUN_TIMEOUT_MS: positiveInteger.default(180_000),
@@ -135,9 +137,7 @@ export interface InvoiceWorkerConfiguration {
   invoiceMcpUrl: string;
   invoiceMcpClientId: string;
   invoiceMcpClientSecret: string;
-  paymentDraftMcpUrl: string;
-  paymentDraftMcpClientId: string;
-  paymentDraftMcpClientSecret: string;
+  paymentDraftDatabaseUrl: string;
   healthFilePath?: string;
   limits: {
     maxModelTurns: number;
@@ -272,12 +272,7 @@ export function readInvoiceWorkerConfiguration(
         environment,
         parsed.INVOICE_MCP_CLIENT_SECRET_ENV,
       ),
-      paymentDraftMcpUrl: parsed.PAYMENT_DRAFT_MCP_URL,
-      paymentDraftMcpClientId: parsed.PAYMENT_DRAFT_MCP_CLIENT_ID,
-      paymentDraftMcpClientSecret: readSecretReference(
-        environment,
-        parsed.PAYMENT_DRAFT_MCP_CLIENT_SECRET_ENV,
-      ),
+      paymentDraftDatabaseUrl: parsed.INVOICE_PROVIDER_DATABASE_URL,
       ...(parsed.INVOICE_WORKER_HEALTH_FILE
         ? { healthFilePath: parsed.INVOICE_WORKER_HEALTH_FILE }
         : {}),

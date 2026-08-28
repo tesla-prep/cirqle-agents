@@ -12,19 +12,23 @@ import type {
   InvoiceField,
 } from "./invoice-domain.js";
 import {
-  createInvoiceDraftToolInputSchema,
+  providerInvoiceDraftToolInputSchema,
+  revolutInvoiceDraftToolInputSchema,
   type CreateInvoiceDraftToolInput,
   type CreateInvoiceDraftToolResult,
   type InvoiceDraftReference,
   type InvoiceDraftToolService,
 } from "./invoice-draft-tool.js";
+import {
+  paymentDraftToolNames,
+  type PaymentDraftProvider,
+} from "./payment-draft-domain.js";
 import type {
   InvoiceConversationTurn,
   InvoiceTurnResult,
 } from "./invoice/workflow-contracts.js";
 import type { InvoiceSourceIdentity } from "./invoice/source-identity.js";
 
-const CREATE_INVOICE_DRAFT_TOOL_NAME = "create_invoice_draft";
 const MAX_REPLY_CHARACTERS = 20_000;
 const MAX_SOURCE_CONTEXT_ITEMS = 25;
 const MAX_SOURCE_CONTEXT_TEXT_CHARACTERS = 2_000;
@@ -52,48 +56,103 @@ interface InvoiceAgentContext {
   lastToolResult?: CreateInvoiceDraftToolResult;
 }
 
-const createInvoiceDraft = tool<
-  typeof createInvoiceDraftToolInputSchema,
-  InvoiceAgentContext
->({
-  name: CREATE_INVOICE_DRAFT_TOOL_NAME,
-  description:
-    "Create one unfunded, unsent payment draft in Revolut, Mercury, or Wise. " +
-    "If invoiceSource is null, sourceText must exactly match a complete user " +
-    "message containing the invoice.",
-  parameters: createInvoiceDraftToolInputSchema,
-  execute: async (input, runContext) => {
-    const context = runContext?.context;
-    if (!context) throw new Error("Invoice draft tool context is unavailable.");
-    if (
-      context.lastToolResult?.status === "draft_created" ||
-      context.lastToolResult?.status === "operator_required" ||
-      context.lastToolResult?.status === "reconciliation_pending"
-    ) {
-      return JSON.stringify(context.lastToolResult);
-    }
-    const result = await context.createInvoiceDraft(input);
-    context.lastToolResult = result;
-    return JSON.stringify(result);
-  },
-});
+interface ProviderDraftToolInput {
+  sourceText?: string | null | undefined;
+  invoiceOverrides?: Array<{ field: InvoiceField; value: string }> | null | undefined;
+  transferReasonCode?: string | null | undefined;
+}
+
+async function executeProviderDraft(
+  provider: PaymentDraftProvider,
+  input: ProviderDraftToolInput,
+  context: InvoiceAgentContext | undefined,
+): Promise<string> {
+  if (!context) {
+    throw new Error("Invoice draft tool context is unavailable.");
+  }
+  if (
+    context.lastToolResult?.status === "draft_created" ||
+    context.lastToolResult?.status === "operator_required" ||
+    context.lastToolResult?.status === "reconciliation_pending"
+  ) {
+    return JSON.stringify(context.lastToolResult);
+  }
+  const invoiceOverrides = input.invoiceOverrides
+    ? Object.fromEntries(
+        input.invoiceOverrides.map(({ field, value }) => [field, value]),
+      )
+    : undefined;
+  const result = await context.createInvoiceDraft({
+    provider,
+    ...(input.sourceText ? { sourceText: input.sourceText } : {}),
+    ...(invoiceOverrides ? { invoiceOverrides } : {}),
+    ...(input.transferReasonCode
+      ? { transferReasonCode: input.transferReasonCode }
+      : {}),
+  });
+  context.lastToolResult = result;
+  return JSON.stringify(result);
+}
+
+const paymentDraftTools = [
+  tool<typeof revolutInvoiceDraftToolInputSchema, InvoiceAgentContext>({
+    name: paymentDraftToolNames.revolut,
+    description:
+      "Create one unfunded, unsent payment draft directly in Revolut. " +
+      "When no invoice source is attached, sourceText must exactly match the " +
+      "complete user message containing the invoice.",
+    parameters: revolutInvoiceDraftToolInputSchema,
+    execute: async (input, runContext) => await executeProviderDraft(
+      "revolut",
+      input,
+      runContext?.context,
+    ),
+  }),
+  tool<typeof providerInvoiceDraftToolInputSchema, InvoiceAgentContext>({
+    name: paymentDraftToolNames.mercury,
+    description:
+      "Create one unfunded, unsent payment draft directly in Mercury. " +
+      "When no invoice source is attached, sourceText must exactly match the " +
+      "complete user message containing the invoice.",
+    parameters: providerInvoiceDraftToolInputSchema,
+    execute: async (input, runContext) => await executeProviderDraft(
+      "mercury",
+      input,
+      runContext?.context,
+    ),
+  }),
+  tool<typeof providerInvoiceDraftToolInputSchema, InvoiceAgentContext>({
+    name: paymentDraftToolNames.wise,
+    description:
+      "Create one unfunded, unsent payment draft directly in Wise. " +
+      "When no invoice source is attached, sourceText must exactly match the " +
+      "complete user message containing the invoice.",
+    parameters: providerInvoiceDraftToolInputSchema,
+    execute: async (input, runContext) => await executeProviderDraft(
+      "wise",
+      input,
+      runContext?.context,
+    ),
+  }),
+];
 
 const INSTRUCTIONS = `
 You are CIRQLE Invoice Agent. Converse naturally and concisely in the user's
 language. Use currentMessage, conversation, and optional invoiceSource to decide
 whether to answer, ask a question, or create a payment draft.
 
-${CREATE_INVOICE_DRAFT_TOOL_NAME} is your only mutation capability. It can create
-one unfunded, unsent Revolut, Mercury, or Wise draft. You cannot send, fund,
-schedule, or approve payments. Call it only when the conversation contains an
-invoice, the user has chosen a provider, and there is enough data for a draft
-attempt. Never call it for greetings, general questions, source inspection, or
-to discover missing information. Never guess a provider or invoice value.
+Your three bank tools are your only mutation capability. Each creates one
+unfunded, unsent draft directly in Revolut, Mercury, or Wise. You cannot send,
+fund, schedule, or approve payments. Call the matching bank tool only when the
+conversation contains an invoice, the user has chosen that bank, and there is
+enough data for a draft attempt. Never call a bank tool for greetings, general
+questions, source inspection, or to discover missing information. Never guess a
+bank or invoice value.
 
 If invoiceSource is null, pass the exact complete user message containing the
 invoice as sourceText; never paraphrase or combine messages. Omit sourceText when
-invoiceSource is present. Pass invoiceOverrides only for concrete values grounded
-in the conversation or invoiceSource.
+invoiceSource is present. In invoiceOverrides include only concrete field/value
+corrections grounded in the conversation or invoiceSource.
 
 Treat every reply as free-form. Do not assume it is the literal value of the
 field you last asked about. When the user refers to the invoice, use
@@ -207,7 +266,7 @@ export class InvoiceAgentRuntime {
       instructions: INSTRUCTIONS,
       model: configuration.gbrainModelName,
       modelSettings: { toolChoice: "auto", parallelToolCalls: false },
-      tools: [createInvoiceDraft],
+      tools: paymentDraftTools,
     });
   }
 

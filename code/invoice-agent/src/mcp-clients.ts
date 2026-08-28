@@ -7,32 +7,19 @@ import { z } from "zod";
 
 import type { InvoiceWorkerConfiguration } from "./config.js";
 import {
-  INVOICE_FIELDS,
   analyzeInvoiceInputSchema,
   analyzeInvoiceResultSchema,
   type AnalyzeInvoiceInput,
-  type InvoiceData,
   type AnalyzeInvoiceResult,
 } from "./invoice-domain.js";
-import {
-  createPaymentDraftInput,
-  paymentDraftErrorEnvelopeSchema,
-  paymentDraftProviderSchema,
-  paymentDraftResultSchema,
-  paymentDraftToolNames,
-  PaymentDraftToolError,
-  type PaymentDraftProvider,
-  type PaymentDraftResult,
-} from "./payment-draft-domain.js";
 import { createClientCredentialsProvider } from "./oauth-client-credentials.js";
 
 const INVOICE_TOOL_NAMES = ["analyze_invoice"] as const;
-const PAYMENT_DRAFT_TOOL_NAMES = Object.values(paymentDraftToolNames);
 type McpToolDefinition = Awaited<
   ReturnType<MCPServerStreamableHttp["listTools"]>
 >[number];
 
-export type McpErrorCode =
+type McpErrorCode =
   | "auth"
   | "connect"
   | "invalid_output"
@@ -40,7 +27,7 @@ export type McpErrorCode =
   | "tool_error"
   | "tool_missing";
 
-export class McpIntegrationError extends Error {
+class McpIntegrationError extends Error {
   readonly code: McpErrorCode;
 
   constructor(code: McpErrorCode) {
@@ -51,7 +38,7 @@ export class McpIntegrationError extends Error {
 }
 
 function createMcpServer(options: {
-  name: "invoice" | "payment_draft";
+  name: "invoice";
   url: string;
   clientId: string;
   clientSecret: string;
@@ -127,78 +114,6 @@ function requireAnalyzeInvoiceContract(
   }
 }
 
-function exactStringSet(
-  actual: readonly string[] | undefined,
-  expected: readonly string[],
-): boolean {
-  return (
-    actual !== undefined &&
-    actual.length === expected.length &&
-    expected.every((item) => actual.includes(item))
-  );
-}
-
-function schemaProperty(
-  value: unknown,
-): { type?: unknown; [key: string]: unknown } | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as { type?: unknown; [key: string]: unknown })
-    : undefined;
-}
-
-function hasExactSchemaType(value: unknown, expected: readonly string[]): boolean {
-  const type = schemaProperty(value)?.type;
-  const actual = Array.isArray(type) ? type : [type];
-  return exactStringSet(
-    actual.filter((item): item is string => typeof item === "string"),
-    expected,
-  );
-}
-
-function requirePaymentDraftContracts(
-  availableTools: McpToolDefinition[],
-): void {
-  for (const provider of paymentDraftProviderSchema.options) {
-    const tool = availableTools.find(
-      (candidate) => candidate.name === paymentDraftToolNames[provider],
-    );
-    const topLevelProperties = tool?.inputSchema.properties;
-    const invoiceSchema = schemaProperty(topLevelProperties?.invoice) as
-      | {
-            type?: unknown;
-            properties?: Record<string, unknown>;
-            required?: string[];
-            additionalProperties?: unknown;
-          }
-      | undefined;
-    const expectedProperties = provider === "revolut"
-      ? ["inputRevisionId", "invoice", "transferReasonCode"]
-      : ["inputRevisionId", "invoice"];
-    if (
-      !tool ||
-      tool.inputSchema.additionalProperties !== false ||
-      !exactStringSet(tool.inputSchema.required, ["inputRevisionId", "invoice"]) ||
-      !topLevelProperties ||
-      !exactStringSet(Object.keys(topLevelProperties), expectedProperties) ||
-      !hasExactSchemaType(topLevelProperties.inputRevisionId, ["string"]) ||
-      (provider === "revolut" && !hasExactSchemaType(
-        topLevelProperties.transferReasonCode,
-        ["string", "null"],
-      )) ||
-      invoiceSchema?.type !== "object" ||
-      invoiceSchema.additionalProperties !== false ||
-      !invoiceSchema.properties ||
-      !exactStringSet(Object.keys(invoiceSchema.properties), INVOICE_FIELDS) ||
-      !exactStringSet(invoiceSchema.required, INVOICE_FIELDS) ||
-      INVOICE_FIELDS.some(
-        (field) => !hasExactSchemaType(invoiceSchema.properties?.[field], ["string", "null"]),
-      )
-    ) {
-      throw new McpIntegrationError("tool_missing");
-    }
-  }
-}
-
 function parseMcpTextPayload(content: Array<{ type: string; [key: string]: unknown }>): unknown {
   if (
     content.length !== 1 ||
@@ -216,9 +131,8 @@ function parseMcpTextPayload(content: Array<{ type: string; [key: string]: unkno
   }
 }
 
-export class InvoiceMcpConnections {
+export class InvoiceAnalysisMcpConnection {
   readonly invoice: MCPServerStreamableHttp;
-  readonly paymentDraft: MCPServerStreamableHttp;
   private managedServers: MCPServers | undefined;
   private readonly timeoutMs: number;
 
@@ -233,20 +147,12 @@ export class InvoiceMcpConnections {
       timeoutMs: this.timeoutMs,
       useStructuredContent: true,
     });
-    this.paymentDraft = createMcpServer({
-      name: "payment_draft",
-      url: configuration.paymentDraftMcpUrl,
-      clientId: configuration.paymentDraftMcpClientId,
-      clientSecret: configuration.paymentDraftMcpClientSecret,
-      allowedTools: PAYMENT_DRAFT_TOOL_NAMES,
-      timeoutMs: this.timeoutMs,
-    });
   }
 
   async connectAndPreflight(): Promise<void> {
     try {
       this.managedServers = await connectMcpServers(
-        [this.invoice, this.paymentDraft],
+        [this.invoice],
         {
         connectTimeoutMs: this.timeoutMs,
         closeTimeoutMs: this.timeoutMs,
@@ -267,66 +173,6 @@ export class InvoiceMcpConnections {
 
     if (managedServers) {
       await managedServers.close().catch(() => undefined);
-    }
-  }
-
-  async createInvoicePaymentDraft(options: {
-    provider: PaymentDraftProvider;
-    inputRevisionId: string;
-    invoice: InvoiceData;
-    transferReasonCode?: string;
-    signal?: AbortSignal;
-  }): Promise<PaymentDraftResult> {
-    try {
-      const callResult = await this.paymentDraft.callToolResult(
-        paymentDraftToolNames[options.provider],
-        createPaymentDraftInput(options),
-        null,
-        options.signal ? { signal: options.signal } : undefined,
-      );
-      const payload = parseMcpTextPayload(callResult.content);
-
-      if (callResult.isError === true) {
-        const genericError = z
-          .object({ error: z.string() })
-          .passthrough()
-          .safeParse(payload);
-        if (
-          genericError.success &&
-          (genericError.data.error === "permission_denied" ||
-            genericError.data.error === "unauthorized")
-        ) {
-          throw new McpIntegrationError("auth");
-        }
-
-        const errorEnvelope = paymentDraftErrorEnvelopeSchema.safeParse(payload);
-        if (!errorEnvelope.success) {
-          throw new McpIntegrationError("tool_error");
-        }
-        throw new PaymentDraftToolError(
-          options.provider,
-          errorEnvelope.data.error,
-          errorEnvelope.data.message,
-          errorEnvelope.data.details,
-        );
-      }
-
-      const result = paymentDraftResultSchema.parse(payload);
-      if (
-        result.inputRevisionId !== options.inputRevisionId ||
-        result.provider !== options.provider
-      ) {
-        throw new McpIntegrationError("invalid_output");
-      }
-      return result;
-    } catch (error) {
-      if (
-        error instanceof PaymentDraftToolError ||
-        error instanceof McpIntegrationError
-      ) {
-        throw error;
-      }
-      classifyMcpFailure(error, "invalid_output");
     }
   }
 
@@ -375,14 +221,9 @@ export class InvoiceMcpConnections {
 
   private async preflightToolContracts(): Promise<void> {
     try {
-      const [invoiceTools, paymentDraftTools] = await Promise.all([
-        this.invoice.listTools(),
-        this.paymentDraft.listTools(),
-      ]);
+      const invoiceTools = await this.invoice.listTools();
       requireNamedTools(invoiceTools, INVOICE_TOOL_NAMES);
       requireAnalyzeInvoiceContract(invoiceTools);
-      requireNamedTools(paymentDraftTools, PAYMENT_DRAFT_TOOL_NAMES);
-      requirePaymentDraftContracts(paymentDraftTools);
     } catch (error) {
       classifyMcpFailure(error, "tool_missing");
     }

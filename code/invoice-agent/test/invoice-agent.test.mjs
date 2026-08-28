@@ -136,3 +136,36 @@ test("the runtime never substitutes a canned user-facing message", async () => {
     await runtime.close();
   }
 });
+
+test("the model receives three direct bank tools and no generic draft tool", async () => {
+  const runtime = new InvoiceAgentRuntime(
+    {
+      gbrainModelAuthToken: "synthetic-token",
+      gbrainModelBaseUrl: "https://gbrain.invalid/v1",
+      gbrainModelName: "synthetic-model",
+      limits: { maxModelTurns: 2, runTimeoutMs: 60_000 },
+    },
+    {},
+  );
+
+  try {
+    const [revolutTool, mercuryTool, wiseTool] = runtime.agent.tools;
+    assert.deepEqual(
+      runtime.agent.tools.map((bankTool) => bankTool.name),
+      [
+        "create_revolut_invoice_payment_draft",
+        "create_mercury_invoice_payment_draft",
+        "create_wise_invoice_payment_draft",
+      ],
+    );
+    assert.equal(
+      revolutTool.parameters.properties.invoiceOverrides.anyOf[0].type,
+      "array",
+    );
+    assert.ok(revolutTool.parameters.properties.transferReasonCode);
+    assert.equal(mercuryTool.parameters.properties.transferReasonCode, undefined);
+    assert.equal(wiseTool.parameters.properties.transferReasonCode, undefined);
+  } finally {
+    await runtime.close();
+  }
+});

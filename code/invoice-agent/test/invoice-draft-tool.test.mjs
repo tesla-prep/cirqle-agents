@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { InvoiceDraftToolService } from "../dist/invoice-draft-tool.js";
-import { McpIntegrationError } from "../dist/mcp-clients.js";
 import { PaymentDraftToolError } from "../dist/payment-draft-domain.js";
 
 const reference = {
@@ -104,11 +103,13 @@ function harness({
         return { status: "operator_required", deliveryId: "delivery-operator" };
       },
     },
-    mcp: {
+    analysis: {
       async analyzeInvoice() {
         analysisCalls += 1;
         return analysis;
       },
+    },
+    paymentDrafts: {
       async createInvoicePaymentDraft(input) {
         draftInputs.push(input);
         return await createDraft(input);
@@ -392,12 +393,18 @@ test("persistent ambiguity remains retryable without operator escalation", async
   ]);
 });
 
-test("an ambiguous MCP timeout is reconciled with the same draft request", async () => {
+test("an ambiguous bank timeout is reconciled with the same draft request", async () => {
   let attempt = 0;
   const { service, analysis, draftInputs, events, waits } = harness({
     createDraft: async ({ provider, inputRevisionId }) => {
       attempt += 1;
-      if (attempt === 1) throw new McpIntegrationError("timeout");
+      if (attempt === 1) {
+        throw new PaymentDraftToolError(
+          "wise",
+          "wise_draft_outcome_unknown",
+          "The bank request timed out before its outcome could be verified.",
+        );
+      }
       return {
         schemaVersion: "1",
         status: "draft_created",

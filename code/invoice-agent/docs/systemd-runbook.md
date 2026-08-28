@@ -12,8 +12,14 @@ Production состоит из двух процессов:
 
 Environment files принадлежат runtime user и имеют mode `0600`. Ingress env
 содержит DSN общего employee MCP access registry, но не содержит model или
-provider credentials. Worker payment-draft client разрешает только три
-`create_*_invoice_payment_draft` операции.
+provider credentials. Worker содержит три прямых банковских adapters и
+идемпотентные receipts; outbound payment-draft MCP connection отсутствует.
+
+Production environment GitHub хранит эти настройки одним multiline secret
+`INVOICE_PAYMENT_PROVIDER_CONFIGURATION`. Deploy workflow разрешает в нём
+только `INVOICE_PROVIDER_DATABASE_URL` и ключи с префиксами
+`INVOICE_REVOLUT_`, `INVOICE_MERCURY_`, `INVOICE_WISE_`, после чего записывает
+их только в защищённый `invoice-worker.env`.
 
 ## Проверка release
 
@@ -53,6 +59,6 @@ sudo systemctl status --no-pager cirqle-invoice-worker.service
 ```
 
 Worker оставляют работающим, пока provider mutation не получил достоверный
-результат. Чтобы остановить создание новых drafts, отзывают OAuth client из
-`PAYMENT_DRAFT_MCP_CLIENT_ID`. `outcome_unknown` нельзя повторять до ручной
-проверки банка.
+результат. Чтобы остановить создание новых drafts, отключают банковские
+credentials в `invoice-worker.env`. Неоднозначный результат повторяют только с
+тем же immutable revision: adapter сначала ищет и проверяет уже созданный draft.

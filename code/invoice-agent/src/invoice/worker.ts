@@ -9,7 +9,9 @@ import type { InvoiceWorkerConfiguration } from "../config.js";
 import { InvoiceWorkerClient } from "./worker-client.js";
 import { InvoiceAgentRuntime } from "../invoice-agent.js";
 import { InvoiceDraftToolService } from "../invoice-draft-tool.js";
-import { InvoiceMcpConnections } from "../mcp-clients.js";
+import { InvoiceAnalysisMcpConnection } from "../mcp-clients.js";
+import { PostgresPaymentDraftDatabase } from "../payment-providers/database.js";
+import { DirectInvoicePaymentDraftGateway } from "../payment-providers/gateway.js";
 import { createInvoiceActivities } from "./activities.js";
 
 export interface InvoiceWorkerHandle {
@@ -19,7 +21,8 @@ export interface InvoiceWorkerHandle {
 
 interface WorkerResources {
   connection: NativeConnection;
-  mcp: InvoiceMcpConnections;
+  analysis: InvoiceAnalysisMcpConnection;
+  paymentDraftDatabase: PostgresPaymentDraftDatabase;
   runtime: InvoiceAgentRuntime;
 }
 
@@ -27,16 +30,25 @@ export async function startInvoiceWorker(
   configuration: InvoiceWorkerConfiguration,
 ): Promise<InvoiceWorkerHandle> {
   const invoiceApi = new InvoiceWorkerClient(configuration.invoiceApi);
-  const mcp = new InvoiceMcpConnections(configuration);
+  const analysis = new InvoiceAnalysisMcpConnection(configuration);
+  const paymentDraftDatabase = new PostgresPaymentDraftDatabase(
+    configuration.paymentDraftDatabaseUrl,
+  );
+  const paymentDrafts = new DirectInvoicePaymentDraftGateway(
+    paymentDraftDatabase,
+    { info: (message) => console.info(message) },
+  );
   const runtime = new InvoiceAgentRuntime(
     configuration,
-    new InvoiceDraftToolService({ invoiceApi, mcp }),
+    new InvoiceDraftToolService({ invoiceApi, analysis, paymentDrafts }),
   );
   let connection: NativeConnection | undefined;
 
   try {
     await invoiceApi.preflight();
-    await mcp.connectAndPreflight();
+    await paymentDraftDatabase.initialize();
+    await paymentDrafts.preflight();
+    await analysis.connectAndPreflight();
     connection = await connectTemporalWorker(configuration.temporal);
     const activities = createInvoiceActivities({
       invoiceApi,
@@ -55,7 +67,12 @@ export async function startInvoiceWorker(
     });
     const healthHeartbeat = startHealthHeartbeat(configuration.healthFilePath);
     let stopping = false;
-    const resources: WorkerResources = { connection, mcp, runtime };
+    const resources: WorkerResources = {
+      connection,
+      analysis,
+      paymentDraftDatabase,
+      runtime,
+    };
     const completion = worker.run().finally(async () => {
       if (healthHeartbeat) {
         clearInterval(healthHeartbeat);
@@ -78,7 +95,8 @@ export async function startInvoiceWorker(
   } catch (error) {
     await closeWorkerResources({
       ...(connection ? { connection } : {}),
-      mcp,
+      analysis,
+      paymentDraftDatabase,
       runtime,
     });
     throw error;
@@ -87,10 +105,12 @@ export async function startInvoiceWorker(
 
 async function closeWorkerResources(resources: {
   connection?: NativeConnection;
-  mcp: InvoiceMcpConnections;
+  analysis: InvoiceAnalysisMcpConnection;
+  paymentDraftDatabase: PostgresPaymentDraftDatabase;
   runtime: InvoiceAgentRuntime;
 }): Promise<void> {
-  await resources.mcp.close();
+  await resources.analysis.close();
+  await resources.paymentDraftDatabase.close();
   await resources.runtime.close();
   await resources.connection?.close();
 }
