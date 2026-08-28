@@ -51,7 +51,7 @@ const inputRevisionIdSchema = z
 
 const invoiceFieldSchema = z.enum(INVOICE_FIELDS);
 
-const invoiceDataSchema = z
+export const invoiceDataSchema = z
   .object({
     supplierName: nullableInvoiceValueSchema,
     supplierAddress: nullableInvoiceValueSchema,
@@ -251,6 +251,10 @@ export const analyzeInvoiceInputSchema = z
 const baseResultSchema = z.object({
   schemaVersion: z.literal("1"),
   inputRevisionId: z.string(),
+  invalidFields: z
+    .array(invoiceFieldSchema)
+    .max(INVOICE_FIELDS.length)
+    .optional(),
 });
 
 export const analyzeInvoiceResultSchema = z.discriminatedUnion("status", [

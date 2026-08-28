@@ -7,8 +7,8 @@ import { Bot } from "grammy";
 
 import type { InvoiceWorkerConfiguration } from "../config.js";
 import { InvoiceWorkerClient } from "./worker-client.js";
-import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
-import { InvoiceAgentRuntime } from "../invoice-runtime.js";
+import { InvoiceAgentRuntime } from "../invoice-agent.js";
+import { InvoiceDraftToolService } from "../invoice-draft-tool.js";
 import { InvoiceMcpConnections } from "../mcp-clients.js";
 import { createInvoiceActivities } from "./activities.js";
 
@@ -28,22 +28,19 @@ export async function startInvoiceWorker(
 ): Promise<InvoiceWorkerHandle> {
   const invoiceApi = new InvoiceWorkerClient(configuration.invoiceApi);
   const mcp = new InvoiceMcpConnections(configuration);
-  const runtime = new InvoiceAgentRuntime(configuration);
+  const runtime = new InvoiceAgentRuntime(
+    configuration,
+    new InvoiceDraftToolService({ invoiceApi, mcp }),
+  );
   let connection: NativeConnection | undefined;
 
   try {
     await invoiceApi.preflight();
     await mcp.connectAndPreflight();
     connection = await connectTemporalWorker(configuration.temporal);
-    const agent = createInvoiceRecognitionAgent(
-      mcp.servers,
-      configuration.gbrainModelName,
-    );
     const activities = createInvoiceActivities({
       invoiceApi,
       runtime,
-      agent,
-      mcp,
       telegramBot: new Bot(configuration.telegramBotToken),
       modelName: configuration.gbrainModelName,
     });

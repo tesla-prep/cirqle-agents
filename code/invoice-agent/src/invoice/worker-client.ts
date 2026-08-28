@@ -1,43 +1,34 @@
-import type {
-  AnalyzeInvoiceInput,
-  AnalyzeInvoiceResult,
-  InvoiceData,
-  InvoiceField,
-} from "../invoice-domain.js";
+import type { AnalyzeInvoiceResult } from "../invoice-domain.js";
 import {
   paymentDraftResultSchema,
   type PaymentDraftProvider,
   type PaymentDraftResult,
-  type TransferReasonOption,
 } from "../payment-draft-domain.js";
-import type {
-  DraftOperatorReason,
-  InvoiceAnalysisActivityResult,
-  InvoiceWorkflowStatus,
-  PaymentDraftActivityResult,
-} from "./workflow-contracts.js";
-import type {
-  DeliveryId,
-  InputRevisionId,
-  RunId,
-  SnapshotId,
-} from "./identifiers.js";
 import {
-  analysisActivityResponseSchema,
-  analysisInputResponseSchema,
+  analysisCacheResponseSchema,
+  cacheAnalysisResponseSchema,
   deliveryReservationSchema,
-  draftInputResponseSchema,
-  draftClarificationResponseSchema,
   draftCreatedResponseSchema,
   draftOperatorResponseSchema,
   emptyResponseSchema,
   finalizeResponseSchema,
   type DeliveryReservation,
 } from "./contracts.js";
-import { InvoiceHttpClient } from "./http-client.js";
+import { InvoiceIngressClient } from "./ingress-client.js";
+import type {
+  DeliveryId,
+  InputRevisionId,
+  RunId,
+  SnapshotId,
+} from "./identifiers.js";
+import type {
+  DraftOperatorReason,
+  InvoiceRunState,
+  PaymentDraftActivityResult,
+} from "./workflow-contracts.js";
 
-export class InvoiceWorkerClient extends InvoiceHttpClient {
-  async preflight(): Promise<void> {
+export class InvoiceWorkerClient extends InvoiceIngressClient {
+  override async preflight(): Promise<void> {
     await this.request(
       "v1/invoice/preflight",
       { method: "GET" },
@@ -45,7 +36,7 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     );
   }
 
-  async recordRunState(status: InvoiceWorkflowStatus): Promise<void> {
+  async recordRunState(status: InvoiceRunState): Promise<void> {
     const { runId } = status;
     await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/state`,
@@ -59,65 +50,33 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     );
   }
 
-  async loadAnalysisInput(options: {
+  async loadAnalysisCache(options: {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
-  }): Promise<AnalyzeInvoiceInput> {
+  }) {
     const { runId, ...body } = options;
     return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/analysis-input:load`,
+      `v1/invoice/${encodeURIComponent(runId)}/analysis-cache/load`,
       "POST",
       body,
-      analysisInputResponseSchema,
+      analysisCacheResponseSchema,
     );
   }
 
-  async saveAnalysisResult(options: {
+  async cacheAnalysisResult(options: {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
     result: AnalyzeInvoiceResult;
-  }): Promise<InvoiceAnalysisActivityResult> {
+  }): Promise<void> {
     const { runId, ...body } = options;
-    return await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/analysis-results`,
-      "POST",
+    await this.jsonRequest(
+      `v1/invoice/${encodeURIComponent(runId)}/analysis-cache`,
+      "PUT",
       body,
-      analysisActivityResponseSchema,
+      cacheAnalysisResponseSchema,
     );
-  }
-
-  async loadDraftInput(options: {
-    runId: RunId;
-    snapshotId: SnapshotId;
-    inputRevisionId: InputRevisionId;
-    provider: PaymentDraftProvider;
-  }): Promise<
-    | {
-        status: "ready";
-        invoice: InvoiceData;
-        provider: PaymentDraftProvider;
-        transferReasonCode?: string;
-      }
-    | { status: "rejected"; deliveryId: DeliveryId }
-  > {
-    const { runId, ...body } = options;
-    const draftInput = await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/draft-input:load`,
-      "POST",
-      body,
-      draftInputResponseSchema,
-    );
-    if (draftInput.status === "rejected") return draftInput;
-    return {
-      status: "ready",
-      invoice: draftInput.invoice,
-      provider: draftInput.provider,
-      ...(draftInput.transferReasonCode
-        ? { transferReasonCode: draftInput.transferReasonCode }
-        : {}),
-    };
   }
 
   async saveDraftCreated(options: {
@@ -136,38 +95,15 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
     return { status: "draft_created", ...saved };
   }
 
-  async saveDraftClarification(options: {
-    runId: RunId;
-    snapshotId: SnapshotId;
-    inputRevisionId: InputRevisionId;
-    provider: PaymentDraftProvider;
-    kind: "banking" | "transfer_reason";
-    fields?: InvoiceField[];
-    questions?: Array<{ field: InvoiceField; question: string }>;
-    transferReasonOptions?: TransferReasonOption[];
-  }): Promise<Extract<PaymentDraftActivityResult, { status: "needs_clarification" }>> {
-    const { runId, ...body } = options;
-    const saved = await this.jsonRequest(
-      `v1/invoice/${encodeURIComponent(runId)}/draft-clarifications`,
-      "POST",
-      body,
-      draftClarificationResponseSchema,
-    );
-    return {
-      status: "needs_clarification",
-      ...saved,
-      resumeAfterClarification:
-        options.kind === "banking" ? "analysis" : "draft",
-    };
-  }
-
   async saveDraftOperatorRequired(options: {
     runId: RunId;
     snapshotId: SnapshotId;
     inputRevisionId: InputRevisionId;
     provider: PaymentDraftProvider;
     reason: DraftOperatorReason;
-  }): Promise<Extract<PaymentDraftActivityResult, { status: "operator_required" }>> {
+  }): Promise<
+    Extract<PaymentDraftActivityResult, { status: "operator_required" }>
+  > {
     const { runId, ...body } = options;
     const saved = await this.jsonRequest(
       `v1/invoice/${encodeURIComponent(runId)}/draft-operator-receipts`,
@@ -220,7 +156,12 @@ export class InvoiceWorkerClient extends InvoiceHttpClient {
 
   async finalizeRun(options: {
     runId: RunId;
-    outcome: "cancelled" | "completed" | "not_invoice" | "operator_required" | "failed";
+    outcome:
+      | "cancelled"
+      | "completed"
+      | "not_invoice"
+      | "operator_required"
+      | "failed";
   }): Promise<{ deliveryId?: DeliveryId }> {
     const { runId, ...body } = options;
     const finalized = await this.jsonRequest(

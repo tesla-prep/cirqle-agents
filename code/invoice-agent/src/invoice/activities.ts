@@ -1,41 +1,19 @@
-import { MaxTurnsExceededError } from "@openai/agents";
 import { ApplicationFailure } from "@temporalio/common";
 import { Bot, GrammyError } from "grammy";
 import {
   renderTelegramAgentRunFooter,
   renderTelegramRichHtml,
+  splitTelegramRichHtml,
 } from "@cirqle/telegram";
 
-import {
-  InvoiceHttpError,
-} from "./http-client.js";
-import { InvoiceWorkerClient } from "./worker-client.js";
-import { serializeAgentInput } from "../invoice-input.js";
-import { createInvoiceRecognitionAgent } from "../invoice-recognition-agent.js";
-import {
-  InvoiceAgentRuntime,
-  InvoiceEvidenceError,
-} from "../invoice-runtime.js";
-import {
-  InvoiceMcpConnections,
-  McpIntegrationError,
-} from "../mcp-clients.js";
-import {
-  parseBankingClarification,
-  parseTransferReasonOptions,
-  PaymentDraftToolError,
-  type PaymentDraftErrorCode,
-} from "../payment-draft-domain.js";
-import type {
-  DraftOperatorReason,
-  InvoiceWorkflowActivities,
-} from "./workflow-contracts.js";
+import type { InvoiceAgentRuntime } from "../invoice-agent.js";
+import { InvoiceHttpError } from "./http-client.js";
+import type { InvoiceWorkerClient } from "./worker-client.js";
+import type { InvoiceWorkflowActivities } from "./workflow-contracts.js";
 
 interface InvoiceActivityDependencies {
   invoiceApi: InvoiceWorkerClient;
   runtime: InvoiceAgentRuntime;
-  agent: ReturnType<typeof createInvoiceRecognitionAgent>;
-  mcp: InvoiceMcpConnections;
   telegramBot: Bot;
   modelName: string;
 }
@@ -43,34 +21,29 @@ interface InvoiceActivityDependencies {
 function invoiceApiFailure(error: InvoiceHttpError): ApplicationFailure {
   switch (error.code) {
     case "auth":
-      return ApplicationFailure.nonRetryable("Invoice API authorization failed.", "invoice_api_auth");
+      return ApplicationFailure.nonRetryable(
+        "Invoice API authorization failed.",
+        "invoice_api_auth",
+      );
     case "contract":
-      return ApplicationFailure.nonRetryable("Invoice API contract failed.", "invoice_api_contract");
+      return ApplicationFailure.nonRetryable(
+        "Invoice API contract failed.",
+        "invoice_api_contract",
+      );
     case "invalid_input":
     case "not_found":
     case "conflict":
-      return ApplicationFailure.nonRetryable("Invoice API input was rejected.", "invoice_api_invalid_input");
+      return ApplicationFailure.nonRetryable(
+        "Invoice API input was rejected.",
+        "invoice_api_invalid_input",
+      );
     case "timeout":
     case "unavailable":
-      return ApplicationFailure.retryable("Invoice API is unavailable.", "invoice_api_unavailable");
+      return ApplicationFailure.retryable(
+        "Invoice API is unavailable.",
+        "invoice_api_unavailable",
+      );
   }
-}
-
-function analysisFailure(error: unknown): ApplicationFailure {
-  if (error instanceof InvoiceHttpError) {
-    return invoiceApiFailure(error);
-  }
-  if (
-    error instanceof InvoiceEvidenceError ||
-    error instanceof MaxTurnsExceededError ||
-    (error instanceof McpIntegrationError && error.code === "invalid_output")
-  ) {
-    return ApplicationFailure.nonRetryable("Invoice analysis contract failed.", "analysis_contract");
-  }
-  if (error instanceof McpIntegrationError && error.code === "auth") {
-    return ApplicationFailure.nonRetryable("Invoice analysis authorization failed.", "analysis_invalid_input");
-  }
-  return ApplicationFailure.retryable("Invoice analysis dependency is unavailable.", "analysis_transient");
 }
 
 async function persistInvoiceApiOutcome<T>(
@@ -82,232 +55,104 @@ async function persistInvoiceApiOutcome<T>(
   } catch (error) {
     throw error instanceof InvoiceHttpError
       ? invoiceApiFailure(error)
-      : ApplicationFailure.retryable(failureMessage, "invoice_api_unavailable");
+      : ApplicationFailure.retryable(
+          failureMessage,
+          "invoice_api_unavailable",
+        );
   }
 }
 
 async function persistSideEffectOutcome<T>(
   operation: () => Promise<T>,
   failureMessage: string,
-  errorType: "draft_unknown_outcome" | "delivery_ambiguous",
 ): Promise<T> {
   try {
     return await operation();
   } catch {
-    throw ApplicationFailure.nonRetryable(failureMessage, errorType);
+    throw ApplicationFailure.nonRetryable(
+      failureMessage,
+      "delivery_ambiguous",
+    );
   }
-}
-
-function operatorReason(
-  errorCode: PaymentDraftErrorCode,
-): DraftOperatorReason {
-  if (errorCode.endsWith("_auth_unavailable")) return "auth";
-  if (errorCode === "idempotency_conflict") return "idempotency";
-  if (
-    errorCode === "draft_creation_in_progress" ||
-    errorCode === "revolut_counterparty_creation_in_progress"
-  ) return "in_progress";
-  if (errorCode.endsWith("_outcome_unknown")) return "unknown_outcome";
-  if (errorCode.endsWith("_verification_failed")) return "verification";
-  if (errorCode === "invalid_params" || errorCode.endsWith("_details_required")) {
-    return "unsupported_data";
-  }
-  return "provider";
 }
 
 export function createInvoiceActivities(
   dependencies: InvoiceActivityDependencies,
 ): InvoiceWorkflowActivities {
   return {
-    async recordInvoiceRunState(input) {
+    async processInvoiceTurn(input) {
       try {
-        await dependencies.invoiceApi.recordRunState(input);
-      } catch (error) {
-        throw error instanceof InvoiceHttpError
-          ? invoiceApiFailure(error)
-          : ApplicationFailure.retryable("Run state could not be recorded.", "invoice_api_unavailable");
-      }
-    },
-
-    async analyzeInvoice(input) {
-      try {
-        const analysisInput = await dependencies.invoiceApi.loadAnalysisInput(input);
-        if (analysisInput.inputRevisionId !== input.inputRevisionId) {
-          throw ApplicationFailure.nonRetryable(
-            "Invoice revision does not match Activity input.",
-            "analysis_invalid_input",
-          );
-        }
-        const run = await dependencies.runtime.run(
-          dependencies.agent,
-          serializeAgentInput(analysisInput),
-          input.inputRevisionId,
-        );
-        return await dependencies.invoiceApi.saveAnalysisResult({
-          ...input,
-          result: run.result,
-        });
-      } catch (error) {
-        if (error instanceof ApplicationFailure) {
-          throw error;
-        }
-        throw analysisFailure(error);
-      }
-    },
-
-    async createPaymentDraft(input) {
-      try {
-        const draftInput = await dependencies.invoiceApi.loadDraftInput(input);
-        if (draftInput.status === "rejected") {
-          return {
-            status: "operator_required",
-            deliveryId: draftInput.deliveryId,
-          };
-        }
-        if (draftInput.provider !== input.provider) {
-          throw ApplicationFailure.nonRetryable(
-            "Draft provider does not match Activity input.",
-            "draft_contract",
-          );
-        }
-        const result = await dependencies.mcp.createInvoicePaymentDraft({
-          provider: input.provider,
-          inputRevisionId: input.inputRevisionId,
-          invoice: draftInput.invoice,
-          ...(draftInput.transferReasonCode
-            ? { transferReasonCode: draftInput.transferReasonCode }
+        const sourceIdentity = input.turn.channel === "telegram"
+          ? {
+              channel: "telegram" as const,
+              updateId: input.turn.updateId,
+              messageId: input.turn.messageId,
+              chatId: input.turn.chatId,
+              actorId: input.turn.senderUserId,
+              sentAt: input.turn.sentAt,
+            }
+          : {
+              channel: "mcp" as const,
+              actorId: input.turn.actorId,
+              requestId: input.turn.requestId,
+            };
+        return await dependencies.runtime.run({
+          sourceIdentity,
+          ...(input.invoiceReference
+            ? { invoiceReference: input.invoiceReference }
             : {}),
+          currentMessage: input.turn.text,
+          conversation: input.conversation,
         });
-        return await persistSideEffectOutcome(
-          async () => await dependencies.invoiceApi.saveDraftCreated({
-            runId: input.runId,
-            snapshotId: input.snapshotId,
-            inputRevisionId: input.inputRevisionId,
-            result,
-          }),
-          "Draft result could not be recorded.",
-          "draft_unknown_outcome",
-        );
       } catch (error) {
-        if (error instanceof ApplicationFailure) {
-          throw error;
-        }
-        if (error instanceof InvoiceHttpError) {
-          throw invoiceApiFailure(error);
-        }
-        if (error instanceof PaymentDraftToolError) {
-          if (
-            error.code === "draft_creation_in_progress" ||
-            error.code === "revolut_counterparty_creation_in_progress" ||
-            error.code === "rate_limited"
-          ) {
-            throw ApplicationFailure.retryable(
-              "Payment draft provider is not ready.",
-              "draft_transient",
-            );
-          }
-          if (error.code.endsWith("_details_required")) {
-            const clarification = parseBankingClarification(error.details);
-            if (clarification) {
-              return await persistSideEffectOutcome(
-                async () => await dependencies.invoiceApi.saveDraftClarification({
-                  runId: input.runId,
-                  snapshotId: input.snapshotId,
-                  inputRevisionId: input.inputRevisionId,
-                  provider: input.provider,
-                  kind: "banking",
-                  fields: clarification.fields,
-                  questions: clarification.questions,
-                }),
-                "Draft clarification could not be recorded.",
-                "draft_unknown_outcome",
-              );
-            }
-          }
-          if (error.code === "revolut_transfer_reason_required") {
-            const options = parseTransferReasonOptions(error.details);
-            if (options) {
-              return await persistSideEffectOutcome(
-                async () => await dependencies.invoiceApi.saveDraftClarification({
-                  runId: input.runId,
-                  snapshotId: input.snapshotId,
-                  inputRevisionId: input.inputRevisionId,
-                  provider: input.provider,
-                  kind: "transfer_reason",
-                  transferReasonOptions: options,
-                }),
-                "Draft clarification could not be recorded.",
-                "draft_unknown_outcome",
-              );
-            }
-          }
-          return await persistSideEffectOutcome(
-            async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
-              runId: input.runId,
-              snapshotId: input.snapshotId,
-              inputRevisionId: input.inputRevisionId,
-              provider: input.provider,
-              reason: operatorReason(error.code),
-            }),
-            "Draft operator outcome could not be recorded.",
-            "draft_unknown_outcome",
-          );
-        }
-        if (error instanceof McpIntegrationError) {
-          return await persistSideEffectOutcome(
-            async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
-              runId: input.runId,
-              snapshotId: input.snapshotId,
-              inputRevisionId: input.inputRevisionId,
-              provider: input.provider,
-              reason:
-                error.code === "auth"
-                  ? "auth"
-                  : error.code === "invalid_output"
-                    ? "invalid_output"
-                    : "unknown_outcome",
-            }),
-            "Draft operator outcome could not be recorded.",
-            "draft_unknown_outcome",
-          );
-        }
-        return await persistSideEffectOutcome(
-          async () => await dependencies.invoiceApi.saveDraftOperatorRequired({
-            runId: input.runId,
-            snapshotId: input.snapshotId,
-            inputRevisionId: input.inputRevisionId,
-            provider: input.provider,
-            reason: "unknown_outcome",
-          }),
-          "Draft operator outcome could not be recorded.",
-          "draft_unknown_outcome",
-        );
+        console.error("invoice_turn_failed", {
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        });
+        return {
+          message:
+            "I could not process this turn because a dependency is unavailable. Please try again.",
+          workedMs: 0,
+          outcome: "active",
+        };
       }
+    },
+
+    async deliverInvoiceConversationMessage(input) {
+      const rendered =
+        renderTelegramRichHtml(input.result.message) +
+        renderTelegramAgentRunFooter(
+          dependencies.modelName,
+          input.result.workedMs,
+        );
+      for (const html of splitTelegramRichHtml(rendered)) {
+        await dependencies.telegramBot.api.sendRichMessage(input.chatId, {
+          html,
+        });
+      }
+    },
+
+    async recordInvoiceRunState(input) {
+      await persistInvoiceApiOutcome(
+        async () => await dependencies.invoiceApi.recordRunState(input),
+        "Run state could not be recorded.",
+      );
     },
 
     async deliverInvoiceMessage(input) {
-      let reservation;
-      try {
-        reservation = await dependencies.invoiceApi.reserveDelivery({
-          runId: input.runId,
-          deliveryId: input.deliveryId,
-        });
-      } catch (error) {
-        throw error instanceof InvoiceHttpError
-          ? invoiceApiFailure(error)
-          : ApplicationFailure.retryable("Delivery could not be reserved.", "invoice_api_unavailable");
-      }
-      if (reservation.status === "confirmed") {
-        return { status: "delivered" };
-      }
+      const reservation = await persistInvoiceApiOutcome(
+        async () =>
+          await dependencies.invoiceApi.reserveDelivery({
+            runId: input.runId,
+            deliveryId: input.deliveryId,
+          }),
+        "Delivery could not be reserved.",
+      );
+      if (reservation.status === "confirmed") return { status: "delivered" };
       if (reservation.status === "operator_required") {
         return { status: "operator_required" };
       }
 
       try {
-        // Worker deliveries carry the invoice card, so they render through the
-        // same pipeline as the ingress replies instead of arriving as the one
-        // plain-text message in the conversation.
         const message = await dependencies.telegramBot.api.sendRichMessage(
           reservation.telegramChatId,
           {
@@ -320,49 +165,47 @@ export function createInvoiceActivities(
           },
         );
         await persistInvoiceApiOutcome(
-          async () => await dependencies.invoiceApi.confirmDelivery({
-            runId: input.runId,
-            deliveryId: input.deliveryId,
-            reservationToken: reservation.reservationToken,
-            telegramMessageId: message.message_id,
-          }),
+          async () =>
+            await dependencies.invoiceApi.confirmDelivery({
+              runId: input.runId,
+              deliveryId: input.deliveryId,
+              reservationToken: reservation.reservationToken,
+              telegramMessageId: message.message_id,
+            }),
           "Delivery confirmation could not be recorded.",
         );
         return { status: "delivered" };
       } catch (error) {
         if (error instanceof GrammyError) {
           await persistSideEffectOutcome(
-            async () => await dependencies.invoiceApi.markDeliveryRejected({
-              runId: input.runId,
-              deliveryId: input.deliveryId,
-              reservationToken: reservation.reservationToken,
-            }),
+            async () =>
+              await dependencies.invoiceApi.markDeliveryRejected({
+                runId: input.runId,
+                deliveryId: input.deliveryId,
+                reservationToken: reservation.reservationToken,
+              }),
             "Rejected delivery could not be recorded.",
-            "delivery_ambiguous",
           );
           return { status: "operator_required" };
         }
         await persistSideEffectOutcome(
-          async () => await dependencies.invoiceApi.markDeliveryAmbiguous({
-            runId: input.runId,
-            deliveryId: input.deliveryId,
-            reservationToken: reservation.reservationToken,
-          }),
+          async () =>
+            await dependencies.invoiceApi.markDeliveryAmbiguous({
+              runId: input.runId,
+              deliveryId: input.deliveryId,
+              reservationToken: reservation.reservationToken,
+            }),
           "Ambiguous delivery could not be recorded.",
-          "delivery_ambiguous",
         );
         return { status: "operator_required" };
       }
     },
 
     async finalizeInvoiceRun(input) {
-      try {
-        return await dependencies.invoiceApi.finalizeRun(input);
-      } catch (error) {
-        throw error instanceof InvoiceHttpError
-          ? invoiceApiFailure(error)
-          : ApplicationFailure.retryable("Invoice run could not be finalized.", "invoice_api_unavailable");
-      }
+      return await persistInvoiceApiOutcome(
+        async () => await dependencies.invoiceApi.finalizeRun(input),
+        "Invoice run could not be finalized.",
+      );
     },
   };
 }

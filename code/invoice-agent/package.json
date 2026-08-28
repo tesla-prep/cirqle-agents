@@ -13,9 +13,9 @@
     "start:worker": "node dist/worker-main.js",
     "config:check": "node dist/config-check.js",
     "lint": "eslint src",
+    "test": "npm run build && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "npm run lint && npm run typecheck",
-    "start:mcp": "node dist/mcp-main.js"
+    "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
     "@cirqle/mcp-access-registry": "*",

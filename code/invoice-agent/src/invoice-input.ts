@@ -1,4 +1,3 @@
-import type { AnalyzeInvoiceInput } from "./invoice-domain.js";
 import type { TelegramInboundMessage } from "./telegram-inbound-message.js";
 
 export class InvoiceInputError extends Error {
@@ -35,8 +34,4 @@ export function boundedInvoiceText(
     throw new InvoiceInputError("text_too_long");
   }
   return normalized;
-}
-
-export function serializeAgentInput(input: AnalyzeInvoiceInput): string {
-  return JSON.stringify(input);
 }
