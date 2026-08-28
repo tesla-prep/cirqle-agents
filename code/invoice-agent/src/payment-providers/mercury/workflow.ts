@@ -10,15 +10,15 @@ import {
   updateProviderReceipt,
   type ProviderResourceReceipt,
 } from '../shared/resource-receipts.js';
-import { RevolutDraftError } from '../revolut/errors.js';
 import { fingerprint } from '../revolut/fingerprint.js';
 import {
   canonicalDecimal,
+  InvoicePaymentDataError,
   normalizeBusinessName,
   normalizeIdentifier,
   validateInvoice,
   type ValidatedInvoice,
-} from '../revolut/invoice-validation.js';
+} from '../shared/invoice-payment-data.js';
 import {
   MercuryClient,
   MercuryClientError,
@@ -94,7 +94,7 @@ function validatedInvoice(raw: unknown): ValidatedInvoice {
   try {
     return validateInvoice(raw as Parameters<typeof validateInvoice>[0]);
   } catch (error) {
-    if (error instanceof RevolutDraftError) {
+    if (error instanceof InvoicePaymentDataError) {
       throw new MercuryDraftError('invalid_params', error.message, error.details);
     }
     throw error;
@@ -108,7 +108,7 @@ function leafStrings(value: unknown): string[] {
   return [];
 }
 
-function recipientMatches(recipient: MercuryRecipient, invoice: ValidatedInvoice): boolean {
+export function recipientMatches(recipient: MercuryRecipient, invoice: ValidatedInvoice): boolean {
   if (normalizeBusinessName(recipient.name ?? '') !== normalizeBusinessName(invoice.recipientName)) return false;
   const identifiers = leafStrings(recipient.raw).map(normalizeIdentifier);
   const expected = [invoice.iban, invoice.accountNumber, invoice.routingCode].filter(
@@ -130,6 +130,9 @@ function extractRecipientEmail(invoice: ValidatedInvoice): string | null {
 }
 
 function mercuryRoutingInfo(invoice: ValidatedInvoice): MercuryRecord | null {
+  const accountType = invoice.recipientAccountType === 'CHECKING'
+    ? 'businessChecking'
+    : invoice.recipientAccountType === 'SAVINGS' ? 'businessSavings' : undefined;
   if (
     !invoice.accountNumber
     || !invoice.routingCode
@@ -139,11 +142,10 @@ function mercuryRoutingInfo(invoice: ValidatedInvoice): MercuryRecord | null {
     || !invoice.recipientAddressState
     || !invoice.recipientAddressPostCode
     || !invoice.recipientAddressCountry
+    || !accountType
   ) return null;
   return {
-    electronicAccountType: invoice.recipientAccountType === 'SAVINGS'
-      ? 'businessSavings'
-      : 'businessChecking',
+    electronicAccountType: accountType,
     accountNumber: invoice.accountNumber,
     routingNumber: invoice.routingCode,
     address: {
@@ -161,6 +163,8 @@ function missingMercuryRecipientFields(invoice: ValidatedInvoice, email: string 
     ...(!email ? ['paymentRecipientEmail'] : []),
     ...(!invoice.accountNumber ? ['accountNumber'] : []),
     ...(!invoice.routingCode || invoice.country !== 'US' ? ['routingCode'] : []),
+    ...(!['CHECKING', 'SAVINGS'].includes(invoice.recipientAccountType ?? '')
+      ? ['paymentRecipientAccountType'] : []),
     ...(!invoice.recipientAddressLine1 ? ['paymentRecipientAddressLine1'] : []),
     ...(!invoice.recipientAddressCity ? ['paymentRecipientAddressCity'] : []),
     ...(!invoice.recipientAddressState ? ['paymentRecipientAddressState'] : []),
@@ -169,12 +173,19 @@ function missingMercuryRecipientFields(invoice: ValidatedInvoice, email: string 
   ];
 }
 
-async function resolveRecipient(
+export async function resolveRecipient(
   client: MercuryClient,
   invoice: ValidatedInvoice,
   existing?: MercuryRecipient,
 ): Promise<MercuryRecipient> {
   if (existing) return await providerRead(() => client.getRecipient(existing.id));
+
+  if (invoice.country !== 'US') {
+    throw new MercuryDraftError(
+      'mercury_recipient_not_found',
+      'Mercury requires an international-wire recipient to be set up through a recipient invite or the Mercury dashboard before an approval draft can be created',
+    );
+  }
 
   const email = extractRecipientEmail(invoice);
   const missingFields = missingMercuryRecipientFields(invoice, email);
@@ -223,7 +234,7 @@ async function resolveRecipient(
   return readBack;
 }
 
-function paymentMethod(invoice: ValidatedInvoice): CreateMercuryApprovalRequest['paymentMethod'] {
+export function paymentMethod(invoice: ValidatedInvoice): CreateMercuryApprovalRequest['paymentMethod'] {
   if (invoice.country === 'US' && invoice.routingCode) return 'ach';
   return invoice.country === 'US' ? 'domesticWire' : 'internationalWire';
 }

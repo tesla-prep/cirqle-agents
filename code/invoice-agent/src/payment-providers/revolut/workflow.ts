@@ -28,7 +28,11 @@ import {
 } from './draft-idempotency.js';
 import { RevolutDraftError, mapClientError, safeProviderRead } from './errors.js';
 import { fingerprint } from './fingerprint.js';
-import { validateInvoice, type ValidatedInvoice } from './invoice-validation.js';
+import {
+  InvoicePaymentDataError,
+  validateInvoice,
+  type ValidatedInvoice,
+} from '../shared/invoice-payment-data.js';
 
 export { RevolutDraftError } from './errors.js';
 
@@ -38,6 +42,17 @@ interface WorkflowContext {
   engine: PaymentDraftDatabase;
   clientId: string;
   logger: PaymentDraftLogger;
+}
+
+function validatedInvoice(raw: Parameters<typeof validateInvoice>[0]): ValidatedInvoice {
+  try {
+    return validateInvoice(raw);
+  } catch (error) {
+    if (error instanceof InvoicePaymentDataError) {
+      throw new RevolutDraftError('invalid_params', error.message, error.details);
+    }
+    throw error;
+  }
 }
 
 function sourceAccountActive(state: string | undefined): boolean {
@@ -114,7 +129,7 @@ export async function createRevolutInvoicePaymentDraft(
   const parsed = CreateRevolutInvoicePaymentDraftInputSchema.safeParse(rawInput);
   if (!parsed.success) throw new RevolutDraftError('invalid_params', 'Invalid create_revolut_invoice_payment_draft input');
   const input = parsed.data;
-  const invoice = validateInvoice(input.invoice);
+  const invoice = validatedInvoice(input.invoice);
   const inputFingerprint = fingerprint(
     invoice.normalizedRecipientName,
     invoice.amountText,

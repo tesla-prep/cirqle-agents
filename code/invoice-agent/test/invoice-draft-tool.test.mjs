@@ -260,6 +260,28 @@ test("one free-form turn can supply a provider and several invoice overrides", a
   ]);
 });
 
+test("a Mercury international-recipient limitation is explained by the agent", async () => {
+  const providerMessage = "Mercury requires an international-wire recipient to be set up through a recipient invite or the Mercury dashboard before an approval draft can be created";
+  const { service, analysis, events } = harness({
+    createDraft: async () => {
+      throw new PaymentDraftToolError(
+        "mercury",
+        "mercury_recipient_not_found",
+        providerMessage,
+      );
+    },
+  });
+
+  const result = await service.create(reference, analysis, { provider: "mercury" });
+
+  assert.equal(result.status, "needs_information");
+  assert.equal(result.providerMessage, providerMessage);
+  assert.deepEqual(events, [
+    ["state", "creating_draft"],
+    ["state", "analyzing"],
+  ]);
+});
+
 test("draft mutation requires the agent to choose a provider", async () => {
   const { service, analysis, draftInputs } = harness();
 
