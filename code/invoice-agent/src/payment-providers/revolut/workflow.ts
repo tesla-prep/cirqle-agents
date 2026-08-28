@@ -12,12 +12,13 @@ import {
   buildCounterpartyRequest,
   chooseExactCounterparty,
   findExactCounterparties,
-  mapCounterpartyFieldValue,
   resolveCounterparty,
+  selectCounterpartyRail,
 } from './counterparty-resolution.js';
 import {
   CreateRevolutInvoicePaymentDraftInputSchema,
   type CreateRevolutInvoicePaymentDraftResult,
+  type RevolutRecipientType,
 } from './contracts.js';
 import {
   draftMatches,
@@ -29,6 +30,7 @@ import {
 import { RevolutDraftError, mapClientError, safeProviderRead } from './errors.js';
 import { fingerprint } from './fingerprint.js';
 import {
+  canonicalBic,
   InvoicePaymentDataError,
   validateInvoice,
   type ValidatedInvoice,
@@ -62,9 +64,17 @@ function sourceAccountActive(state: string | undefined): boolean {
 async function validateProviderPreconditions(
   client: RevolutClient,
   invoice: ValidatedInvoice,
+  recipientType: RevolutRecipientType,
   transferReasonCode: string | null | undefined,
   needsCounterpartyCreate: boolean,
-): Promise<{ sourceAccountId: string; fields: RevolutCounterpartyField[]; transferReasonCode?: string }> {
+  paymentRail: string | null | undefined,
+  providerFields: Readonly<Record<string, string>>,
+): Promise<{
+  sourceAccountId: string;
+  fields: RevolutCounterpartyField[];
+  paymentRail?: string;
+  transferReasonCode?: string;
+}> {
   const accounts = await safeProviderRead(() => client.listAccounts());
   const sourceAccounts = accounts.filter(account => sourceAccountActive(account.state) && account.currency.toUpperCase() === invoice.currency);
   if (sourceAccounts.length === 0) {
@@ -86,19 +96,25 @@ async function validateProviderPreconditions(
         { missingFields: ['supportedCountryCurrency'] },
       );
     }
-    fields = await safeProviderRead(() => client.listCounterpartyFields(invoice.country, invoice.currency));
+    fields = await safeProviderRead(() => client.listCounterpartyFields(
+      invoice.country,
+      invoice.currency,
+      recipientType,
+    ));
     const routeField = fields.find(field => field.name === 'route');
-    const route = routeField ? mapCounterpartyFieldValue(routeField, invoice) : undefined;
-    if (route !== undefined && route !== null && String(route).length > 0) {
+    const route = selectCounterpartyRail(routeField, paymentRail, providerFields);
+    if (routeField && route) {
       const routeFields = await safeProviderRead(() => client.listCounterpartyFields(
         invoice.country,
         invoice.currency,
+        recipientType,
         String(route),
       ));
-      fields = routeFields.some(field => field.name === 'route')
-        ? routeFields
-        : [routeField!, ...routeFields];
+      fields = [...new Map(
+        [...fields, ...routeFields].map(field => [field.name, field]),
+      ).values()];
     }
+    paymentRail = route ?? paymentRail;
   }
 
   const reasons = (await safeProviderRead(() => client.listTransferReasons()))
@@ -108,7 +124,11 @@ async function validateProviderPreconditions(
     if (transferReasonCode) {
       throw new RevolutDraftError('revolut_transfer_reason_invalid', 'The supplied transfer reason is not valid for this payment');
     }
-    return { sourceAccountId: sourceAccounts[0]!.id, fields };
+    return {
+      sourceAccountId: sourceAccounts[0]!.id,
+      fields,
+      ...(paymentRail ? { paymentRail } : {}),
+    };
   }
   if (!transferReasonCode) {
     throw new RevolutDraftError(
@@ -119,7 +139,12 @@ async function validateProviderPreconditions(
   }
   const reason = reasons.find(candidate => candidate.code === transferReasonCode);
   if (!reason) throw new RevolutDraftError('revolut_transfer_reason_invalid', 'The supplied transfer reason is not currently valid for this payment');
-  return { sourceAccountId: sourceAccounts[0]!.id, fields, transferReasonCode: reason.code };
+  return {
+    sourceAccountId: sourceAccounts[0]!.id,
+    fields,
+    ...(paymentRail ? { paymentRail } : {}),
+    transferReasonCode: reason.code,
+  };
 }
 
 export async function createRevolutInvoicePaymentDraft(
@@ -136,10 +161,14 @@ export async function createRevolutInvoicePaymentDraft(
     invoice.currency,
     invoice.reference,
     invoice.iban ?? '',
-    invoice.bic ?? '',
+    invoice.bic ? canonicalBic(invoice.bic) : '',
     invoice.accountNumber ?? '',
     invoice.routingCode ?? '',
     invoice.country,
+    input.recipientType,
+    input.paymentRail ?? '',
+    JSON.stringify(Object.entries(input.providerFields).sort(([left], [right]) =>
+      left.localeCompare(right))),
     input.transferReasonCode ?? '',
   );
   const priorReceipt = await loadDraftReceipt(
@@ -174,19 +203,37 @@ export async function createRevolutInvoicePaymentDraft(
     throw mapClientError(error);
   }
   const existingCounterparty = chooseExactCounterparty(
-    await safeProviderRead(() => findExactCounterparties(client, invoice)),
+    await safeProviderRead(() => findExactCounterparties(
+      client,
+      invoice,
+      input.recipientType,
+      input.paymentRail,
+    )),
   );
   const preconditions = await validateProviderPreconditions(
     client,
     invoice,
+    input.recipientType,
     input.transferReasonCode,
     !existingCounterparty,
+    input.paymentRail,
+    input.providerFields,
   );
   const counterparty = await resolveCounterparty(
     context.engine,
     client,
     invoice,
-    buildCounterpartyRequest(preconditions.fields, invoice),
+    input.recipientType,
+    preconditions.paymentRail ?? input.paymentRail,
+    existingCounterparty
+      ? undefined
+      : buildCounterpartyRequest(
+          preconditions.fields,
+          invoice,
+          input.recipientType,
+          input.providerFields,
+          preconditions.paymentRail ?? input.paymentRail,
+        ),
     existingCounterparty,
   );
 

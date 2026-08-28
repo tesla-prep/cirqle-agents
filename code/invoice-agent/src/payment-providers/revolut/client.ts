@@ -6,6 +6,7 @@ import {
 import { RevolutClientError } from './client-error.js';
 import { asRecord, collection, stringValue } from './provider-json.js';
 import { replaceControlCharacters } from '../shared/text.js';
+import type { RevolutRecipientType } from './contracts.js';
 
 export type { RevolutDraftConfig } from './authentication.js';
 export { RevolutClientError } from './client-error.js';
@@ -81,8 +82,12 @@ export interface RevolutPaymentDraft {
 }
 
 export interface CreateRevolutCounterpartyRequest {
-  profile_type: 'business';
-  company_name: string;
+  profile_type: RevolutRecipientType;
+  company_name?: string;
+  individual_name?: {
+    first_name: string;
+    last_name: string;
+  };
   bank_country: string;
   currency: string;
   [key: string]: unknown;
@@ -102,6 +107,12 @@ export interface CreateRevolutPaymentDraftRequest {
 
 const ERROR_MESSAGE_KEYS = ['message', 'error', 'detail', 'reason'] as const;
 const REVOLUT_FIELD_NAMES: Readonly<Record<string, string>> = {
+  profile_type: 'paymentRecipientType',
+  company_name: 'paymentRecipientName',
+  individual_name: 'individual_name',
+  first_name: 'paymentRecipientFirstName',
+  last_name: 'paymentRecipientLastName',
+  address: 'address',
   iban: 'iban',
   bic: 'bicSwift',
   bic_swift: 'bicSwift',
@@ -123,7 +134,7 @@ function boundedErrorText(value: unknown): string | undefined {
   return normalized ? normalized.slice(0, 1_000) : undefined;
 }
 
-function revolutProviderErrorDetails(rawBody: string) {
+export function revolutProviderErrorDetails(rawBody: string) {
   let body: unknown;
   try {
     body = JSON.parse(rawBody);
@@ -143,10 +154,23 @@ function revolutProviderErrorDetails(rawBody: string) {
       if (message) messages.push(message);
     }
   }
-  const searchable = JSON.stringify(body).toLowerCase();
-  const invalidFields = [...new Set(Object.entries(REVOLUT_FIELD_NAMES)
-    .filter(([providerField]) => searchable.includes(providerField))
-    .map(([, invoiceField]) => invoiceField))];
+  const providerPaths = [root, ...collection(root.errors)].flatMap(error => {
+    const entry = asRecord(error);
+    return ['path', 'field', 'key', 'parameter']
+      .map(key => boundedErrorText(entry[key]))
+      .filter((value): value is string => Boolean(value));
+  });
+  const invalidFields = providerPaths.length > 0
+    ? [...new Set(providerPaths.map(path => {
+        const normalized = path.replace(/^\/?(?:body[./])?/i, '');
+        const leaf = normalized.split(/[./]/).at(-1)?.toLowerCase() ?? normalized;
+        return REVOLUT_FIELD_NAMES[normalized.toLowerCase()]
+          ?? REVOLUT_FIELD_NAMES[leaf]
+          ?? normalized;
+      }))]
+    : [...new Set(Object.entries(REVOLUT_FIELD_NAMES)
+        .filter(([providerField]) => JSON.stringify(body).toLowerCase().includes(providerField))
+        .map(([, invoiceField]) => invoiceField))];
   const message = [...new Set(messages)].join('; ').slice(0, 1_000) || undefined;
   return message || invalidFields.length > 0
     ? {
@@ -199,8 +223,17 @@ export class RevolutClient {
     }).filter(item => item.country);
   }
 
-  async listCounterpartyFields(country: string, currency: string, route?: string): Promise<RevolutCounterpartyField[]> {
-    const query = new URLSearchParams({ country, currency, recipient_type: 'business' });
+  async listCounterpartyFields(
+    country: string,
+    currency: string,
+    recipientType: RevolutRecipientType,
+    route?: string,
+  ): Promise<RevolutCounterpartyField[]> {
+    const query = new URLSearchParams({
+      country,
+      currency,
+      recipient_type: recipientType,
+    });
     if (route) query.set('route', route);
     const body = await this.get(`/counterparties/fields?${query.toString()}`);
     return collection(body, 'fields').map(item => {

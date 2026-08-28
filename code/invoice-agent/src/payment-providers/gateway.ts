@@ -4,6 +4,7 @@ import {
   type PaymentDraftErrorCode,
   type PaymentDraftProvider,
   type PaymentDraftResult,
+  type PaymentRecipientType,
 } from "../payment-draft-domain.js";
 import { readMercuryToken, loadMercuryDraftConfig } from "./mercury/config.js";
 import {
@@ -18,6 +19,10 @@ import {
   createRevolutInvoicePaymentDraft,
   RevolutDraftError,
 } from "./revolut/workflow.js";
+import type {
+  PaymentRail,
+  ProviderFieldValues,
+} from "../payment-draft-domain.js";
 import type { PaymentDraftLogger } from "./shared/logger.js";
 import type { PaymentDraftDatabase } from "./database.js";
 import {
@@ -34,6 +39,9 @@ export interface CreatePaymentDraftInput {
   provider: PaymentDraftProvider;
   inputRevisionId: string;
   invoice: InvoiceData;
+  recipientType: PaymentRecipientType;
+  paymentRail?: PaymentRail;
+  providerFields?: ProviderFieldValues;
   transferReasonCode?: string;
   signal?: AbortSignal;
 }
@@ -84,6 +92,9 @@ implements InvoicePaymentDraftGateway {
             {
               inputRevisionId: input.inputRevisionId,
               invoice: input.invoice,
+              recipientType: input.recipientType,
+              paymentRail: input.paymentRail ?? null,
+              providerFields: input.providerFields ?? {},
               transferReasonCode: input.transferReasonCode ?? null,
             },
             this.context,
@@ -93,6 +104,9 @@ implements InvoicePaymentDraftGateway {
             {
               inputRevisionId: input.inputRevisionId,
               invoice: input.invoice,
+              recipientType: input.recipientType,
+              paymentRail: input.paymentRail,
+              providerFields: input.providerFields ?? {},
             },
             this.context,
           );
@@ -101,6 +115,9 @@ implements InvoicePaymentDraftGateway {
             {
               inputRevisionId: input.inputRevisionId,
               invoice: input.invoice,
+              recipientType: input.recipientType,
+              paymentRail: input.paymentRail,
+              providerFields: input.providerFields ?? {},
             },
             this.context,
           );

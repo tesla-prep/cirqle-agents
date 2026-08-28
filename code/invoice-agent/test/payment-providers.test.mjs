@@ -6,7 +6,6 @@ import {
 } from "../dist/payment-providers/revolut/counterparty-resolution.js";
 import {
   MercuryDraftError,
-  paymentMethod,
   recipientMatches as mercuryRecipientMatches,
   resolveRecipient as resolveMercuryRecipient,
 } from "../dist/payment-providers/mercury/workflow.js";
@@ -27,6 +26,8 @@ const invoice = {
   supplierTaxId: null,
   supplierRegistrationId: null,
   paymentRecipientName: "Synthetic Supplier Ltd",
+  paymentRecipientFirstName: null,
+  paymentRecipientLastName: null,
   paymentRecipientEmail: "billing@example.com",
   paymentRecipientAccountType: null,
   paymentRecipientAddressLine1: "10 Downing Street",
@@ -73,6 +74,7 @@ test("Revolut receives its required legal address as one nested object", () => {
   const request = buildCounterpartyRequest(
     [{ name: "address", required: true }],
     validateInvoice(invoice),
+    "business",
   );
 
   assert.deepEqual(request.address, {
@@ -87,6 +89,7 @@ test("a partial Revolut address is validated by Revolut instead of local guesses
   const request = buildCounterpartyRequest(
     [{ name: "address", required: true }],
     validateInvoice({ ...invoice, paymentRecipientAddressPostCode: null }),
+    "business",
   );
 
   assert.deepEqual(request.address, {
@@ -126,6 +129,7 @@ test("Revolut receives only the SWIFT fields requested by its requirements API",
       { name: "address", required: true },
     ],
     validateInvoice(hongKongSwiftInvoice),
+    "business",
   );
 
   assert.equal(request.account_no, "63003726751");
@@ -143,6 +147,7 @@ test("Revolut account-type options come from its requirements API", () => {
         options: [{ value: "checking" }, { value: "savings" }],
       }],
       validateInvoice(hongKongSwiftInvoice),
+      "business",
     ),
     (error) => {
       assert.equal(error.code, "revolut_counterparty_details_required");
@@ -154,6 +159,33 @@ test("Revolut account-type options come from its requirements API", () => {
       return true;
     },
   );
+});
+
+test("Revolut builds a personal recipient with structured first and last names", () => {
+  const request = buildCounterpartyRequest(
+    [
+      { name: "first_name", required: true },
+      { name: "last_name", required: true },
+      { name: "account_no", required: true },
+      { name: "bic", required: true },
+    ],
+    validateInvoice({
+      ...hongKongSwiftInvoice,
+      paymentRecipientName: "Li Fang",
+      paymentRecipientFirstName: "Li",
+      paymentRecipientLastName: "Fang",
+    }),
+    "personal",
+  );
+
+  assert.equal(request.profile_type, "personal");
+  assert.deepEqual(request.individual_name, {
+    first_name: "Li",
+    last_name: "Fang",
+  });
+  assert.equal(request.company_name, undefined);
+  assert.equal(request.first_name, undefined);
+  assert.equal(request.last_name, undefined);
 });
 
 test("Wise builds a SWIFT recipient from its dynamic requirements without routing code", () => {
@@ -172,6 +204,9 @@ test("Wise builds a SWIFT recipient from its dynamic requirements without routin
     }],
     "123",
     validateInvoice(hongKongSwiftInvoice),
+    "business",
+    {},
+    "swift_code",
   );
 
   assert.equal(request.type, "swift_code");
@@ -204,13 +239,20 @@ test("Mercury can match an existing international-wire recipient without routing
     },
   };
 
-  assert.equal(mercuryRecipientMatches(recipient, validated), true);
-  assert.equal(paymentMethod(validated), "internationalWire");
+  assert.equal(
+    mercuryRecipientMatches(recipient, validated, "internationalWire", "business"),
+    true,
+  );
 });
 
 test("Mercury reports its real setup requirement for a new international recipient", async () => {
   await assert.rejects(
-    () => resolveMercuryRecipient({}, validateInvoice(hongKongSwiftInvoice)),
+    () => resolveMercuryRecipient(
+      {},
+      validateInvoice(hongKongSwiftInvoice),
+      "business",
+      "internationalWire",
+    ),
     (error) => {
       assert.ok(error instanceof MercuryDraftError);
       assert.equal(error.code, "mercury_recipient_not_found");

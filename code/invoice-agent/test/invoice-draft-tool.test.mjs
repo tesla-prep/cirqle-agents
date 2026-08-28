@@ -16,6 +16,8 @@ const invoice = {
   supplierTaxId: null,
   supplierRegistrationId: null,
   paymentRecipientName: "Rochelle Miranda",
+  paymentRecipientFirstName: null,
+  paymentRecipientLastName: null,
   paymentRecipientEmail: null,
   paymentRecipientAccountType: null,
   paymentRecipientAddressLine1: null,
@@ -128,6 +130,7 @@ test("a missing payment reference is generated without user clarification", asyn
 
   const result = await service.create(reference, {
     provider: "revolut",
+    recipientType: "personal",
     invoiceFields: populatedFields({
       invoiceNumber: null,
       paymentPurpose: null,
@@ -145,6 +148,8 @@ for (const provider of ["revolut", "mercury", "wise"]) {
 
     const result = await service.create(reference, {
       provider,
+      recipientType: "personal",
+      ...(provider === "mercury" ? { paymentRail: "ach" } : {}),
       invoiceFields: populatedFields({ supplierName: null }),
     });
 
@@ -159,6 +164,7 @@ test("one free-form turn can supply a provider and all grounded invoice fields",
 
   const result = await service.create(reference, {
     provider: "wise",
+    recipientType: "business",
     invoiceFields: populatedFields({
       paymentRecipientName: "Rochelle Miranda LLC",
       accountNumber: "12345678",
@@ -192,6 +198,7 @@ test("missing core values are returned as agent-readable information", async () 
 
   const result = await service.create(reference, {
     provider: "wise",
+    recipientType: "business",
     invoiceFields: { currency: "USD" },
   });
 
@@ -199,6 +206,96 @@ test("missing core values are returned as agent-readable information", async () 
   assert.deepEqual(result.missingFields, ["paymentRecipientName", "amount"]);
   assert.equal(result.invoice.paymentReference, "Invoice payment");
   assert.equal(draftInputs.length, 0);
+});
+
+test("Revolut asks for a grounded recipient type before provider discovery", async () => {
+  const { service, draftInputs } = harness();
+
+  const result = await service.create(reference, {
+    provider: "revolut",
+    invoiceFields: populatedFields(),
+  });
+
+  assert.equal(result.status, "needs_information");
+  assert.deepEqual(result.missingFields, ["recipientType"]);
+  assert.equal(draftInputs.length, 0);
+});
+
+test("Revolut receives the grounded recipient type", async () => {
+  const { service, draftInputs } = harness();
+
+  const result = await service.create(reference, {
+    provider: "revolut",
+    recipientType: "business",
+    invoiceFields: populatedFields(),
+  });
+
+  assert.equal(result.status, "draft_created");
+  assert.equal(draftInputs[0].recipientType, "business");
+});
+
+test("Mercury asks for an explicit payment rail with provider options", async () => {
+  const { service, draftInputs } = harness();
+
+  const result = await service.create(reference, {
+    provider: "mercury",
+    recipientType: "business",
+    invoiceFields: populatedFields(),
+  });
+
+  assert.equal(result.status, "needs_information");
+  assert.deepEqual(result.missingFields, ["paymentRail"]);
+  assert.deepEqual(result.providerOptions?.fieldValues?.paymentRail, [
+    "ach",
+    "domesticWire",
+    "internationalWire",
+  ]);
+  assert.equal(draftInputs.length, 0);
+});
+
+test("dynamic provider fields survive the tool-to-gateway round trip", async () => {
+  const { service, draftInputs } = harness();
+
+  const result = await service.create(reference, {
+    provider: "wise",
+    recipientType: "personal",
+    paymentRail: "swift_code",
+    providerFields: {
+      "details.dateOfBirth": "1986-04-12",
+      "details.transferPurpose": "verification.transfers.purpose.pay.bills",
+    },
+    invoiceFields: populatedFields(),
+  });
+
+  assert.equal(result.status, "draft_created");
+  assert.equal(draftInputs[0].paymentRail, "swift_code");
+  assert.deepEqual(draftInputs[0].providerFields, {
+    "details.dateOfBirth": "1986-04-12",
+    "details.transferPurpose": "verification.transfers.purpose.pay.bills",
+  });
+});
+
+test("unknown Revolut requirement names remain exact agent context", async () => {
+  const { service } = harness({
+    createDraft: async () => {
+      throw new PaymentDraftToolError(
+        "revolut",
+        "revolut_counterparty_details_required",
+        "Revolut requires more recipient details.",
+        { missingFields: ["address"] },
+      );
+    },
+  });
+
+  const result = await service.create(reference, {
+    provider: "revolut",
+    recipientType: "business",
+    invoiceFields: populatedFields(),
+  });
+
+  assert.equal(result.status, "needs_information");
+  assert.deepEqual(result.missingFields, ["address"]);
+  assert.equal(result.providerMessage, "Revolut requires more recipient details.");
 });
 
 test("provider validation details remain recoverable agent context", async () => {
@@ -215,6 +312,8 @@ test("provider validation details remain recoverable agent context", async () =>
 
   const result = await service.create(reference, {
     provider: "mercury",
+    recipientType: "business",
+    paymentRail: "ach",
     invoiceFields: populatedFields(),
   });
 
@@ -239,6 +338,8 @@ test("provider validation distinguishes invalid data from missing data", async (
 
   const result = await service.create(reference, {
     provider: "mercury",
+    recipientType: "business",
+    paymentRail: "ach",
     invoiceFields: populatedFields(),
   });
 
@@ -273,6 +374,7 @@ test("an unknown outcome is recovered through an idempotent provider replay", as
 
   const result = await service.create(reference, {
     provider: "wise",
+    recipientType: "business",
     invoiceFields: populatedFields(),
   });
 
@@ -295,6 +397,7 @@ test("persistent ambiguity remains retryable without operator escalation", async
 
   const result = await service.create(reference, {
     provider: "wise",
+    recipientType: "business",
     invoiceFields: populatedFields(),
   });
 
@@ -316,6 +419,7 @@ test("an idempotency conflict is never retried", async () => {
 
   const result = await service.create(reference, {
     provider: "revolut",
+    recipientType: "personal",
     invoiceFields: populatedFields(),
   });
 

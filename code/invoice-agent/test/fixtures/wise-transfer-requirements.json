@@ -1,0 +1,38 @@
+{
+  "source": "https://docs.wise.com/api-reference/transfer/transferrequirementsvalidate",
+  "requirements": [
+    {
+      "type": "transfer",
+      "fields": [
+        {
+          "name": "Reference",
+          "group": [{ "key": "reference", "type": "text", "required": true }]
+        },
+        {
+          "name": "Source of funds",
+          "group": [{
+            "key": "sourceOfFunds",
+            "type": "select",
+            "required": true,
+            "valuesAllowed": [
+              { "key": "verification.source.of.funds.salary" },
+              { "key": "verification.source.of.funds.business" }
+            ]
+          }]
+        },
+        {
+          "name": "Transfer purpose",
+          "group": [{
+            "key": "transferPurpose",
+            "type": "select",
+            "required": true,
+            "valuesAllowed": [
+              { "key": "verification.transfers.purpose.pay.bills" },
+              { "key": "verification.transfers.purpose.pay.goods" }
+            ]
+          }]
+        }
+      ]
+    }
+  ]
+}

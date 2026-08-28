@@ -5,6 +5,8 @@ export interface ValidatedInvoice {
   invoice: InvoiceData;
   recipientName: string;
   normalizedRecipientName: string;
+  recipientFirstName?: string | undefined;
+  recipientLastName?: string | undefined;
   amountText: string;
   amountNumber: number;
   currency: string;
@@ -53,6 +55,17 @@ export function normalizeBusinessName(value: string): string {
 
 export function normalizeIdentifier(value: string): string {
   return value.replace(/[\s-]/g, '').toUpperCase();
+}
+
+export function canonicalBic(value: string): string {
+  const normalized = normalizeIdentifier(value);
+  return normalized.length === 11 && normalized.endsWith('XXX')
+    ? normalized.slice(0, 8)
+    : normalized;
+}
+
+export function bicMatches(left: string, right: string): boolean {
+  return canonicalBic(left) === canonicalBic(right);
 }
 
 export function canonicalDecimal(value: string): string | null {
@@ -143,6 +156,8 @@ export function validateInvoice(invoice: InvoiceData): ValidatedInvoice {
     invoice,
     recipientName,
     normalizedRecipientName: normalizeName(recipientName),
+    recipientFirstName: invoice.paymentRecipientFirstName?.trim(),
+    recipientLastName: invoice.paymentRecipientLastName?.trim(),
     amountText: exactAmount.text,
     amountNumber: exactAmount.number,
     currency,

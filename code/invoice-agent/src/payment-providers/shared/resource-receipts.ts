@@ -10,12 +10,12 @@ export interface ProviderResourceReceipt {
   idempotency_key: string;
   status: 'creating' | 'created' | 'outcome_unknown';
   resource_id: string | null;
-  quote_id: string | null;
+  context_resource_id: string | null;
   updated_at: Date | string;
 }
 
 const RECEIPT_COLUMNS = `provider, credential_owner, input_revision_id, input_fingerprint,
-  request_fingerprint, idempotency_key, status, resource_id, quote_id, updated_at`;
+  request_fingerprint, idempotency_key, status, resource_id, context_resource_id, updated_at`;
 
 export async function reserveProviderResource(
   engine: PaymentDraftDatabase,
@@ -63,13 +63,13 @@ export async function updateProviderReceipt(
   receipt: Pick<ProviderResourceReceipt, 'provider' | 'credential_owner' | 'input_revision_id'>,
   status: ProviderResourceReceipt['status'],
   resourceId?: string,
-  quoteId?: string,
+  contextResourceId?: string,
 ): Promise<void> {
   await engine.executeRaw(
     `UPDATE invoice_agent_payment_draft_resource_receipts
         SET status = $4,
             resource_id = COALESCE($5, resource_id),
-            quote_id = COALESCE($6, quote_id),
+            context_resource_id = COALESCE($6, context_resource_id),
             updated_at = now()
       WHERE provider = $1 AND credential_owner = $2 AND input_revision_id = $3`,
     [
@@ -78,7 +78,7 @@ export async function updateProviderReceipt(
       receipt.input_revision_id,
       status,
       resourceId ?? null,
-      quoteId ?? null,
+      contextResourceId ?? null,
     ],
   );
 }
@@ -93,7 +93,7 @@ export async function reclaimPreWriteProviderReservation(
       WHERE provider = $1 AND credential_owner = $2 AND input_revision_id = $3
         AND status = 'outcome_unknown'
         AND resource_id IS NULL
-        AND quote_id IS NULL
+        AND context_resource_id IS NULL
       RETURNING ${RECEIPT_COLUMNS}`,
     [receipt.provider, receipt.credential_owner, receipt.input_revision_id],
   );

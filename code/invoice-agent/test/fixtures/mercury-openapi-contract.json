@@ -1,0 +1,42 @@
+{
+  "sources": [
+    "https://docs.mercury.com/reference/createrecipient.md",
+    "https://docs.mercury.com/reference/requestsendmoney.md"
+  ],
+  "components": {
+    "schemas": {
+      "ElectronicAccountType": {
+        "enum": [
+          "businessChecking",
+          "businessSavings",
+          "personalChecking",
+          "personalSavings"
+        ]
+      },
+      "RequestSendMoneyPaymentMethod": {
+        "enum": ["ach", "check", "domesticWire", "internationalWire"]
+      },
+      "SimplePurpose": {
+        "properties": {
+          "category": {
+            "enum": [
+              "employee",
+              "landlord",
+              "vendor",
+              "contractor",
+              "subsidiary",
+              "transferToMyExternalAccount",
+              "familyMemberOrFriend",
+              "forGoodsOrServices",
+              "angelInvestment",
+              "savingsOrInvestments",
+              "expenses",
+              "travel",
+              "other"
+            ]
+          }
+        }
+      }
+    }
+  }
+}

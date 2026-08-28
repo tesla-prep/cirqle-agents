@@ -55,7 +55,8 @@ export interface MercuryApprovalRequest {
 export interface CreateMercuryRecipientRequest {
   name: string;
   emails: string[];
-  electronicRoutingInfo: MercuryRecord;
+  electronicRoutingInfo?: MercuryRecord;
+  domesticWireRoutingInfo?: MercuryRecord;
 }
 
 export interface CreateMercuryApprovalRequest {
@@ -64,7 +65,7 @@ export interface CreateMercuryApprovalRequest {
   idempotencyKey: string;
   note: string;
   paymentMethod: 'ach' | 'domesticWire' | 'internationalWire';
-  purpose?: { simple: { category: 'Vendor'; additionalInfo: string } };
+  purpose?: { simple: { category: 'vendor'; additionalInfo: string } };
   recipientId: string;
 }
 
