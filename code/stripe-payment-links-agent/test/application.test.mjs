@@ -85,7 +85,7 @@ test("rejects an oversized employee MCP turn before Temporal", async () => {
   assert.equal(calls, 0);
 });
 
-test("authorises the sender before starting durable work", async () => {
+test("rejects absent and non-allowlisted senders before durable work", async () => {
   let calls = 0;
   const temporal = {
     async submitTurn() {
@@ -97,18 +97,20 @@ test("authorises the sender before starting durable work", async () => {
     temporal,
   );
 
-  assert.deepEqual(
-    await application.handleTelegramText(
-      {
-        chatId: 1,
-        messageId: 2,
-        senderUserId: 8,
-        text: "September bootcamp 1500 EUR",
-      },
-      deliveryReady,
-    ),
-    { status: "unauthorized" },
-  );
+  for (const senderUserId of [undefined, 8]) {
+    assert.deepEqual(
+      await application.handleTelegramText(
+        {
+          chatId: 1,
+          messageId: 2,
+          ...(senderUserId === undefined ? {} : { senderUserId }),
+          text: "September bootcamp 1500 EUR",
+        },
+        deliveryReady,
+      ),
+      { status: "unauthorized" },
+    );
+  }
   assert.equal(calls, 0);
 });
 
