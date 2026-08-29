@@ -178,9 +178,19 @@ When savedInvoiceSource is null and the invoice came from a text message, pass
 that exact complete user message as sourceText; never paraphrase or combine
 messages. Omit sourceText when savedInvoiceSource is present.
 
+When a bank tool returns missingFields or invalidFields, use the next model turn
+to re-examine the original invoice source specifically for those fields before
+asking the user. If a missing value is explicit and unambiguous in the source,
+call the same bank tool again with the complete grounded data. Retry an invalid
+value only when the source contains a different, unambiguous value. If the
+source contains only a plausible related value, present it as a candidate and
+ask the user to confirm the mapping. Ask only for values that remain absent or
+rejected; never invent or externally enrich them.
+
 Interpret structured tool errors yourself: explain the specific problem in the
-user's language and ask naturally for corrected missingFields or invalidFields,
-using providerOptions when present. Do not copy a tool error mechanically.
+user's language and ask naturally for the remaining missingFields or
+invalidFields, using providerOptions when present. Do not copy a tool error
+mechanically.
 For reconciliation_pending, explain that the bank has not yet returned a
 verifiable result and the same operation can be retried safely later.
 Claim success only for draft_created. For operator_required, explain that an
