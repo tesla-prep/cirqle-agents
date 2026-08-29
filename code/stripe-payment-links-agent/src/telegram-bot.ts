@@ -11,6 +11,7 @@ import { TelegramThinkingDraft } from "@cirqle/telegram";
 import type {
   StripePaymentLinksApplication,
   StripePaymentLinksApplicationResult,
+  TelegramPaymentLinkRequest,
 } from "./application.js";
 
 const ACCESS_DENIED = "This bot is restricted to authorised team members.";
@@ -37,6 +38,16 @@ export function createStripePaymentLinksTelegramBot(
   const bot = new Bot(token);
   bot.on("message:text", async context => {
     const message = context.message;
+    const input: TelegramPaymentLinkRequest = {
+      chatId: message.chat.id,
+      messageId: message.message_id,
+      ...(message.from ? { senderUserId: message.from.id } : {}),
+      text: message.text,
+    };
+    if (!application.isTelegramMessageAuthorized(input)) {
+      await context.reply(ACCESS_DENIED);
+      return;
+    }
     const thinkingDraft = new TelegramThinkingDraft(
       modelName,
       async richMessage =>
@@ -47,12 +58,7 @@ export function createStripePaymentLinksTelegramBot(
     try {
       await thinkingDraft.start();
       const result = await application.handleTelegramText(
-        {
-          chatId: message.chat.id,
-          messageId: message.message_id,
-          ...(message.from ? { senderUserId: message.from.id } : {}),
-          text: message.text,
-        },
+        input,
         async () => await thinkingDraft.stop(),
         progress => thinkingDraft.update(progress),
       );

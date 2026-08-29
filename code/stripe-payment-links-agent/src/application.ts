@@ -31,6 +31,15 @@ export class StripePaymentLinksApplication {
     private readonly temporal: StripePaymentLinksTemporalClient,
   ) {}
 
+  isTelegramMessageAuthorized(
+    input: Pick<TelegramPaymentLinkRequest, "senderUserId">,
+  ): boolean {
+    return (
+      input.senderUserId !== undefined &&
+      this.configuration.allowedTelegramUserIds.has(input.senderUserId)
+    );
+  }
+
   async handleMcpConversation(
     clientId: string,
     question: StripeQuestion,
@@ -58,10 +67,7 @@ export class StripePaymentLinksApplication {
     progress?: (progress: StripeAgentRunProgress) => void,
   ): Promise<StripePaymentLinksApplicationResult> {
     const senderUserId = input.senderUserId;
-    if (
-      senderUserId === undefined ||
-      !this.configuration.allowedTelegramUserIds.has(senderUserId)
-    ) {
+    if (senderUserId === undefined || !this.isTelegramMessageAuthorized(input)) {
       return { status: "unauthorized" };
     }
     const text = input.text.trim();
