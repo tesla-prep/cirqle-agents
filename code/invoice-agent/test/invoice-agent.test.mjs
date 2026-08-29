@@ -185,6 +185,18 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
       );
     }
     assert.match(runtime.agent.instructions, /Analyze invoice text and media yourself/);
+    assert.match(
+      runtime.agent.instructions,
+      /call the matching bank tool in that turn with\s+every grounded value available/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /Never predict a bank's\s+requirements before this first tool call/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /do not ask for\s+a missing or ambiguous invoice value before the first bank-tool call/,
+    );
     assert.match(runtime.agent.instructions, /multiple\s+plausible payment amounts/);
     assert.match(runtime.agent.instructions, /include every concrete value/);
     assert.match(runtime.agent.instructions, /exact returned field name/);
@@ -199,6 +211,7 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
       /present it as a candidate and\s+ask the user to confirm the mapping/,
     );
     assert.match(runtime.agent.instructions, /never invent or externally enrich/);
+    assert.doesNotMatch(runtime.agent.instructions, /enough grounded data for a draft attempt/);
     assert.doesNotMatch(runtime.agent.instructions, /analyze_invoice|invoiceOverrides/);
   } finally {
     await runtime.close();
