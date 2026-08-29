@@ -189,6 +189,16 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     assert.match(runtime.agent.instructions, /include every concrete value/);
     assert.match(runtime.agent.instructions, /exact returned field name/);
     assert.match(runtime.agent.instructions, /do not substitute a related invoice value/);
+    assert.match(
+      runtime.agent.instructions,
+      /re-examine the original invoice source specifically for those fields/,
+    );
+    assert.match(runtime.agent.instructions, /call the same bank tool again/);
+    assert.match(
+      runtime.agent.instructions,
+      /present it as a candidate and\s+ask the user to confirm the mapping/,
+    );
+    assert.match(runtime.agent.instructions, /never invent or externally enrich/);
     assert.doesNotMatch(runtime.agent.instructions, /analyze_invoice|invoiceOverrides/);
   } finally {
     await runtime.close();
