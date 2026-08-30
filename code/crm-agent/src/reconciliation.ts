@@ -20,11 +20,33 @@ export interface GBrainRevisionSnapshot {
 }
 
 export interface GBrainRevisionReader {
-  listPagesUpdatedAfter(checkpoint: string): Promise<GBrainPageCandidate[]>;
+  listPagesUpdatedAfter(
+    checkpoint: string,
+    limit: number,
+  ): Promise<GBrainPageCandidate[]>;
   listRevisionSnapshots(
     candidate: GBrainPageCandidate,
   ): Promise<GBrainRevisionSnapshot[]>;
 }
+
+/**
+ * Pages read in one scan.
+ *
+ * A scan used to run until the corpus was exhausted. When the brain grew past
+ * ~89k pages that produced a 91 MB activity result, Temporal rejected it
+ * (payloads are capped at 2 MB), the scan retried from the same checkpoint,
+ * and the retry re-read everything again — 5M `list_page_revisions` calls a
+ * day, which filled the brain host's disk and took its database down with it.
+ * Bounding the scan is what makes a backlog drain instead of loop: whatever
+ * this pass does not reach, the next one picks up from the reported cutoff.
+ */
+const MAX_CANDIDATES_PER_SCAN = 200;
+
+/**
+ * Compiled truth carried in one batch. Pages are ~1 KB at the median but reach
+ * 600 KB, so a page count alone does not bound the payload.
+ */
+const MAX_DELTA_BYTES_PER_SCAN = 1_000_000;
 
 export interface GBrainReconciliationDelta extends GBrainRevisionSnapshot {
   deltaId: string;
@@ -38,13 +60,11 @@ export interface CrmReconciliationBatch {
   outcome: "changes" | "no_change";
   deltas: GBrainReconciliationDelta[];
   deferredCandidates: string[];
-  sourceFingerprints: Record<string, string>;
 }
 
 export interface CrmReconciliationInput {
   checkpoint: string;
   cutoff: string;
-  sourceFingerprints: Record<string, string>;
 }
 
 function canonicalJson(value: JsonValue): string {
@@ -78,6 +98,14 @@ function timestamp(value: string): number {
   return parsed;
 }
 
+function newestFirst(
+  left: GBrainRevisionSnapshot,
+  right: GBrainRevisionSnapshot,
+): number {
+  const timeDifference = timestamp(right.revisedAt) - timestamp(left.revisedAt);
+  return timeDifference || right.versionId.localeCompare(left.versionId);
+}
+
 function latestEligibleRevision(
   revisions: GBrainRevisionSnapshot[],
   checkpoint: number,
@@ -88,10 +116,25 @@ function latestEligibleRevision(
       const revisedAt = timestamp(revision.revisedAt);
       return revisedAt > checkpoint && revisedAt <= cutoff;
     })
-    .sort((left, right) => {
-      const timeDifference = timestamp(right.revisedAt) - timestamp(left.revisedAt);
-      return timeDifference || right.versionId.localeCompare(left.versionId);
-    })[0];
+    .sort(newestFirst)[0];
+}
+
+/**
+ * The revision this one replaced.
+ *
+ * A new revision does not mean new content — the projection rewrites a page
+ * whenever its source is re-synced. Comparing against the revision immediately
+ * before it is what separates "the page was touched" from "the page changed".
+ * GBrain keeps the whole revision history, so this baseline is a read, not
+ * state the workflow has to carry between scans.
+ */
+function replacedRevision(
+  revisions: GBrainRevisionSnapshot[],
+  current: GBrainRevisionSnapshot,
+): GBrainRevisionSnapshot | undefined {
+  return revisions
+    .filter(revision => newestFirst(revision, current) > 0)
+    .sort(newestFirst)[0];
 }
 
 function fingerprint(revision: GBrainRevisionSnapshot): string {
@@ -112,7 +155,12 @@ export async function reconcileGBrain(
     throw new Error("CRM reconciliation cutoff must follow its checkpoint.");
   }
 
-  const candidates = await reader.listPagesUpdatedAfter(input.checkpoint);
+  // `updated_asc` order is what makes a partial scan resumable: the cutoff
+  // this returns is the last page it reached, so the next scan starts there.
+  const candidates = await reader.listPagesUpdatedAfter(
+    input.checkpoint,
+    MAX_CANDIDATES_PER_SCAN,
+  );
   const uniqueCandidates = new Map<string, GBrainPageCandidate>();
   for (const candidate of candidates) {
     uniqueCandidates.set(
@@ -123,14 +171,28 @@ export async function reconcileGBrain(
 
   const deltas: GBrainReconciliationDelta[] = [];
   const deferredCandidates: string[] = [];
-  const sourceFingerprints = { ...input.sourceFingerprints };
+  let scanned = 0;
+  let deltaBytes = 0;
+  let scanCutoff = input.cutoff;
 
-  for (const [identity, candidate] of [...uniqueCandidates.entries()].sort()) {
-    const revision = latestEligibleRevision(
-      await reader.listRevisionSnapshots(candidate),
-      checkpoint,
-      cutoff,
-    );
+  for (const [identity, candidate] of uniqueCandidates) {
+    const updatedAt = timestamp(candidate.updatedAt);
+    if (updatedAt > cutoff) break;
+    // Stop on a whole timestamp, never inside one: the next scan resumes from
+    // `updated_at` alone, so a page sharing the cutoff instant with one this
+    // scan already took would otherwise never be read.
+    if (
+      (scanned >= MAX_CANDIDATES_PER_SCAN ||
+        deltaBytes >= MAX_DELTA_BYTES_PER_SCAN) &&
+      candidate.updatedAt !== scanCutoff
+    ) {
+      break;
+    }
+
+    scanned += 1;
+    scanCutoff = candidate.updatedAt;
+    const revisions = await reader.listRevisionSnapshots(candidate);
+    const revision = latestEligibleRevision(revisions, checkpoint, cutoff);
     if (!revision) {
       deferredCandidates.push(identity);
       continue;
@@ -143,7 +205,8 @@ export async function reconcileGBrain(
     }
 
     const contentFingerprint = fingerprint(revision);
-    if (sourceFingerprints[identity] !== contentFingerprint) {
+    const replaced = replacedRevision(revisions, revision);
+    if (!replaced || fingerprint(replaced) !== contentFingerprint) {
       deltas.push({
         ...revision,
         deltaId: stableId(
@@ -155,17 +218,16 @@ export async function reconcileGBrain(
         ),
         contentFingerprint,
       });
+      deltaBytes += revision.compiledTruth.length;
     }
-    sourceFingerprints[identity] = contentFingerprint;
   }
 
   return {
-    batchId: stableId("crm_scan", input.checkpoint, input.cutoff),
+    batchId: stableId("crm_scan", input.checkpoint, scanCutoff),
     checkpoint: input.checkpoint,
-    cutoff: input.cutoff,
+    cutoff: scanCutoff,
     outcome: deltas.length > 0 ? "changes" : "no_change",
     deltas,
     deferredCandidates,
-    sourceFingerprints,
   };
 }

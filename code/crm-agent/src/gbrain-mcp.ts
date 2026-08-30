@@ -117,6 +117,7 @@ export class GBrainMcpConnection implements GBrainRevisionReader {
 
   async listPagesUpdatedAfter(
     checkpoint: string,
+    limit: number,
   ): Promise<GBrainPageCandidate[]> {
     const candidates: GBrainPageCandidate[] = [];
     let cursorUpdatedAt = checkpoint;
@@ -142,6 +143,10 @@ export class GBrainMcpConnection implements GBrainRevisionReader {
         })),
       );
       if (page.length < GBRAIN_PAGE_LIMIT) return candidates;
+      // The caller bounds one scan; paging past that bound only buys work the
+      // scan will not do. `updated_asc` makes the tail resumable from the
+      // checkpoint the scan reports back.
+      if (candidates.length >= limit) return candidates;
       const lastCandidate = page.at(-1);
       if (!lastCandidate) return candidates;
       cursorUpdatedAt = lastCandidate.updated_at;
