@@ -94,7 +94,6 @@ export interface CrmReconciliationWorkflowInput {
   telegramChatId: number;
   reconciliationTaskQueue?: string;
   checkpoint?: string;
-  sourceFingerprints?: Record<string, string>;
   completedScans?: number;
   failedScans?: number;
   reviewHistory?: ReviewPreference[];

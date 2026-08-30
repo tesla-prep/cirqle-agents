@@ -177,7 +177,6 @@ function singletonReconciliationBatch(
     outcome: "changes",
     deltas: [item.delta],
     deferredCandidates: [],
-    sourceFingerprints: {},
   };
 }
 
@@ -234,7 +233,6 @@ export async function crmReconciliationWorkflow(
   let checkpoint =
     input.checkpoint ??
     new Date(Date.now() - input.intervalMs).toISOString();
-  let sourceFingerprints = { ...input.sourceFingerprints };
   let completedScans = input.completedScans ?? 0;
   let failedScans = input.failedScans ?? 0;
   const reviewHistory = [...(input.reviewHistory ?? [])];
@@ -872,7 +870,6 @@ export async function crmReconciliationWorkflow(
       const batch = await reconciliationActivities.reconcileGBrain({
         checkpoint,
         cutoff,
-        sourceFingerprints,
       });
       const proposalBatch = await reconciliationActivities.buildProposalBatch({
         reconciliation: batch,
@@ -887,7 +884,6 @@ export async function crmReconciliationWorkflow(
         lastProposalBatch = proposalBatch;
         proposalMessageMappings.push(...publication.mappings);
       }
-      sourceFingerprints = batch.sourceFingerprints;
       checkpoint = batch.cutoff;
       completedScans += 1;
     } catch {
@@ -904,7 +900,6 @@ export async function crmReconciliationWorkflow(
           ? { reconciliationTaskQueue: input.reconciliationTaskQueue }
           : {}),
         checkpoint,
-        sourceFingerprints,
         completedScans,
         failedScans,
         reviewHistory: patched(CRM_REVIEW_FLOW_V2_PATCH) ? [] : reviewHistory,
@@ -1031,7 +1026,6 @@ export async function crmReconciliationWorkflow(
       const batch = await reconciliationActivities.reconcileGBrain({
         checkpoint,
         cutoff,
-        sourceFingerprints,
       });
       const knownDeltaIds = new Set(
         pendingDeltas.map(item => item.delta.deltaId),
@@ -1047,7 +1041,6 @@ export async function crmReconciliationWorkflow(
         knownDeltaIds.add(delta.deltaId);
       }
       lastBatch = batch;
-      sourceFingerprints = batch.sourceFingerprints;
       checkpoint = batch.cutoff;
       completedScans += 1;
     } catch {
@@ -1067,7 +1060,6 @@ export async function crmReconciliationWorkflow(
           input.reconciliationTaskQueue ??
           DEFAULT_CRM_RECONCILIATION_TASK_QUEUE,
         checkpoint,
-        sourceFingerprints,
         completedScans,
         failedScans,
         reviewHistory: durableReviewFlowV2 ? [] : reviewHistory,
