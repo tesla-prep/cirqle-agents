@@ -184,34 +184,31 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
         /supplierName is optional when paymentRecipientName is known/,
       );
     }
-    assert.match(runtime.agent.instructions, /Analyze invoice text and media yourself/);
+    assert.match(runtime.agent.instructions, /Analyze invoice text, PDFs, and images yourself/);
     assert.match(
       runtime.agent.instructions,
-      /call the matching bank tool in that turn with\s+every grounded value available/,
+      /If the bank, amount, currency, payment recipient, or recipient type is missing/,
     );
     assert.match(
       runtime.agent.instructions,
-      /Never predict a bank's\s+requirements before this first tool call/,
+      /ask one concise clarification question before calling the bank tool/,
     );
     assert.match(
       runtime.agent.instructions,
-      /do not ask for\s+a missing or ambiguous invoice value before the first bank-tool call/,
+      /Do not preemptively ask for\s+provider-specific fields/,
     );
-    assert.match(runtime.agent.instructions, /multiple\s+plausible payment amounts/);
-    assert.match(runtime.agent.instructions, /include every concrete value/);
-    assert.match(runtime.agent.instructions, /exact returned field name/);
-    assert.match(runtime.agent.instructions, /do not substitute a related invoice value/);
     assert.match(
       runtime.agent.instructions,
-      /re-examine the original invoice source specifically for those fields/,
+      /re-read the original invoice\s+specifically for those fields/,
     );
-    assert.match(runtime.agent.instructions, /call the same bank tool again/);
     assert.match(
       runtime.agent.instructions,
-      /present it as a candidate and\s+ask the user to confirm the mapping/,
+      /If those values are not present, ask the user/,
     );
-    assert.match(runtime.agent.instructions, /never invent or externally enrich/);
-    assert.doesNotMatch(runtime.agent.instructions, /enough grounded data for a draft attempt/);
+    assert.match(runtime.agent.instructions, /call the tool again with the values found/);
+    assert.match(runtime.agent.instructions, /free-form conversation context/);
+    assert.match(runtime.agent.instructions, /Never copy internal error\s+messages mechanically/);
+    assert.match(runtime.agent.instructions, /only when the bank tool\s+confirms success/);
     assert.doesNotMatch(runtime.agent.instructions, /analyze_invoice|invoiceOverrides/);
   } finally {
     await runtime.close();
