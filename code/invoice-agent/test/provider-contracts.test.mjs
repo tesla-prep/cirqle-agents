@@ -253,7 +253,7 @@ test("BIC participates in recipient matching for every bank", async () => {
   };
 
   assert.deepEqual(revolutMatches, []);
-  assert.equal(wiseRecipientMatches(wiseRecipient, invoice, "swift_code"), false);
+  assert.equal(wiseRecipientMatches(wiseRecipient, invoice), false);
   assert.equal(
     mercuryRecipientMatches(mercuryRecipient, invoice, "internationalWire", "business"),
     false,
@@ -295,7 +295,7 @@ test("BIC8 and the equivalent XXX branch BIC share one identity", async () => {
         swiftCode: "CHASUS33XXX",
       },
     },
-  }, invoice, "swift_code", "business"), true);
+  }, invoice), true);
   assert.equal(mercuryRecipientMatches({
     id: "mercury-recipient",
     name: invoice.recipientName,
@@ -308,6 +308,28 @@ test("BIC8 and the equivalent XXX branch BIC share one identity", async () => {
       },
     },
   }, { ...invoice, routingCode: undefined }, "internationalWire", "business"), true);
+});
+
+test("Wise recipient matching ignores provider-formatted metadata", () => {
+  const invoice = validateInvoice({
+    ...baseInvoice,
+    bicSwift: "CHASUS33",
+  });
+
+  assert.equal(wiseRecipientMatches({
+    id: "wise-recipient",
+    name: invoice.recipientName,
+    active: true,
+    raw: {
+      type: "SwiftCode",
+      details: {
+        legalType: "PRIVATE",
+        accountNumber: invoice.accountNumber,
+        abartn: invoice.routingCode,
+        swiftCode: "CHASUS33XXX",
+      },
+    },
+  }, invoice), true);
 });
 
 test("Mercury only reclaims an ambiguous recipient creation", () => {
