@@ -153,15 +153,8 @@ function wiseIdentifier(
 export function recipientMatches(
   recipient: WiseRecipient,
   invoice: ValidatedInvoice,
-  paymentRail: string | null | undefined,
-  recipientType?: PaymentRecipientType,
 ): boolean {
   if (normalizeBusinessName(recipient.name) !== normalizeBusinessName(invoice.recipientName)) return false;
-  const providerRail = text(recipient.raw.type);
-  if (paymentRail && providerRail?.toLowerCase() !== paymentRail.toLowerCase()) return false;
-  const legalType = wiseIdentifier(recipient, ['details', 'legalType'], ['legalType']);
-  const expectedLegalType = recipientType === 'business' ? 'BUSINESS' : 'PRIVATE';
-  if (recipientType && legalType && legalType !== expectedLegalType) return false;
   const checks = [
     invoice.iban
       ? wiseIdentifier(recipient, ['details', 'iban'], ['iban']) === invoice.iban
@@ -310,7 +303,7 @@ async function resolveRecipient(
     throw new WiseDraftError('wise_recipient_outcome_unknown', 'Wise returned no verifiable recipient ID');
   }
   const readBack = await providerRead(() => client.getRecipient(created.id));
-  if (!recipientMatches(readBack, invoice, prepared.type, recipientType)) {
+  if (!recipientMatches(readBack, invoice)) {
     throw new WiseDraftError('wise_draft_verification_failed', 'Created Wise recipient does not match the validated invoice');
   }
   return {
@@ -449,8 +442,6 @@ export async function createWiseInvoicePaymentDraft(
   const exactRecipients = recipients.filter(recipient => recipientMatches(
     recipient,
     invoice,
-    parsed.data.paymentRail,
-    parsed.data.recipientType,
   ));
   if (exactRecipients.length > 1) {
     throw new WiseDraftError('wise_recipient_ambiguous', 'More than one Wise recipient matches the invoice');
