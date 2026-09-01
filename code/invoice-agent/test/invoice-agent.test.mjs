@@ -187,6 +187,14 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     assert.match(runtime.agent.instructions, /Analyze invoice text, PDFs, and images yourself/);
     assert.match(
       runtime.agent.instructions,
+      /Only call a bank tool when the current message requests a draft or answers a\s+clarification for the active draft/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /For greetings, general questions, or\s+unrelated messages, reply without calling a bank tool/,
+    );
+    assert.match(
+      runtime.agent.instructions,
       /If the bank, amount, currency, payment recipient, or recipient type is missing/,
     );
     assert.match(
