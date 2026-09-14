@@ -32,6 +32,9 @@ jobs:
       GBRAIN_MODEL_BASE_URL: ${{ vars.GBRAIN_MODEL_BASE_URL }}
       GBRAIN_MODEL_NAME: ${{ vars.GBRAIN_MODEL_NAME }}
       GBRAIN_MODEL_CLIENT_ID: ${{ vars.GBRAIN_MODEL_CLIENT_ID }}
+      JEFF_API_ENABLED: ${{ vars.JEFF_API_ENABLED }}
+      GBRAIN_JEFF_PROCESSOR_CLIENT_ID: ${{ vars.GBRAIN_JEFF_PROCESSOR_CLIENT_ID }}
+      JEFF_OAUTH_CLIENT_IDS: ${{ vars.JEFF_OAUTH_CLIENT_IDS }}
       GBRAIN_URL: ${{ vars.GBRAIN_URL }}
       GBRAIN_INGRESS_CLIENT_ID: ${{ vars.GBRAIN_INGRESS_CLIENT_ID }}
       GBRAIN_WORKER_CLIENT_ID: ${{ vars.GBRAIN_WORKER_CLIENT_ID }}
@@ -161,6 +164,7 @@ jobs:
           CRM_AGENT_SALES_TOKEN: ${{ secrets.CRM_AGENT_SALES_TOKEN }}
           CRM_AGENT_PERSON_TOKEN: ${{ secrets.CRM_AGENT_PERSON_TOKEN }}
           MCP_ACCESS_REGISTRY_DATABASE_URL: ${{ secrets.MCP_ACCESS_REGISTRY_DATABASE_URL }}
+          GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET: ${{ secrets.GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET }}
         run: |
           local_archive="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           ingress_env="$RUNNER_TEMP/cirqle-agents-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-ingress.env"
@@ -231,6 +235,17 @@ jobs:
             INVOICE_WISE_CORRIDORS; do
             grep -q "^$key=" "$provider_env"
           done
+          # Jeff's API on Invoice Agent. Both processes must agree, and the
+          # setting has to be written here: this workflow rewrites both env
+          # files from scratch, so a hand edit on the box would be erased by
+          # the next deploy.
+          jeff_api_enabled="${JEFF_API_ENABLED:-false}"
+          printf '%s' "$jeff_api_enabled" | grep -Eq '^(true|false)$'
+          if [ "$jeff_api_enabled" = true ]; then
+            test -n "$GBRAIN_JEFF_PROCESSOR_CLIENT_ID"
+            test -n "$GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET"
+            test -n "$JEFF_OAUTH_CLIENT_IDS"
+          fi
           {
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
             printf 'TELEGRAM_ALLOWED_USER_IDS=%s\n' "$TELEGRAM_ALLOWED_USER_IDS"
@@ -245,6 +260,12 @@ jobs:
             printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
             printf 'TEMPORAL_INVOICE_TASK_QUEUE=%s\n' "$TEMPORAL_INVOICE_TASK_QUEUE"
+            printf 'JEFF_API_ENABLED=%s\n' "$jeff_api_enabled"
+            if [ "$jeff_api_enabled" = true ]; then
+              printf 'GBRAIN_JEFF_PROCESSOR_CLIENT_ID=%s\n' "$GBRAIN_JEFF_PROCESSOR_CLIENT_ID"
+              printf 'GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET=%s\n' "$GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET"
+              printf 'JEFF_OAUTH_CLIENT_IDS=%s\n' "$JEFF_OAUTH_CLIENT_IDS"
+            fi
           } > "$ingress_env"
           {
             printf 'TELEGRAM_BOT_TOKEN=%s\n' "$TELEGRAM_BOT_TOKEN"
@@ -260,6 +281,12 @@ jobs:
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
             printf 'TEMPORAL_INVOICE_TASK_QUEUE=%s\n' "$TEMPORAL_INVOICE_TASK_QUEUE"
             printf 'INVOICE_WORKER_HEALTH_FILE=/run/cirqle-invoice-worker/healthy\n'
+            printf 'JEFF_API_ENABLED=%s\n' "$jeff_api_enabled"
+            if [ "$jeff_api_enabled" = true ]; then
+              printf 'GBRAIN_JEFF_PROCESSOR_CLIENT_ID=%s\n' "$GBRAIN_JEFF_PROCESSOR_CLIENT_ID"
+              printf 'GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET=%s\n' "$GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET"
+              printf 'JEFF_OAUTH_CLIENT_IDS=%s\n' "$JEFF_OAUTH_CLIENT_IDS"
+            fi
           } > "$worker_env"
           {
             printf 'CRM_AGENT_MODEL_BASE_URL=%s\n' "$GBRAIN_MODEL_BASE_URL"

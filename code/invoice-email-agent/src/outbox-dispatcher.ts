@@ -4,7 +4,7 @@ import { z } from "zod";
 
 import type { InvoiceEmailConfiguration } from "./config.js";
 import type { GmailAdapter } from "./gmail-adapter.js";
-import { stableIdentifier } from "./identifiers.js";
+import { stableIdentifier, financeReplyBindingId } from "./identifiers.js";
 import type {
   ClaimedOutbox,
   GBrainInvoiceClient,
@@ -18,11 +18,22 @@ const emailPayloadSchema = z.object({
   recipient: z.email(),
   subject: z.string(),
   plainText: z.string(),
+  clarificationReference: z.string().optional(),
 }).strict();
 const telegramPayloadSchema = z.object({
   channel: z.literal("telegram"),
   chatId: z.number().int(),
   text: z.string(),
+  clarificationReference: z.string().optional(),
+  reviewReference: z.string().nullable().optional(),
+}).strict();
+const telegramDocumentPayloadSchema = z.object({
+  channel: z.literal("telegram_document"),
+  chatId: z.number().int(),
+  privateObjectId: z.string().min(1),
+  mediaType: z.enum(["application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain"]),
+  fileName: z.string().regex(/^invoice\.(pdf|jpg|png|webp|txt)$/),
+  caption: z.string().max(1024),
 }).strict();
 const newEmailPayloadSchema = z.object({
   channel: z.literal("email_new"),
@@ -93,6 +104,47 @@ export class InvoiceOutboxDispatcher {
   }
 
   private async sendNotification(delivery: Delivery): Promise<void> {
+    // Old automatic clarification/reminder jobs must never bypass the new gate.
+    if (delivery.category === "requester_notification"
+      && !["receipt", "draft_placed", "payment_sent", "approved_clarification"].includes(delivery.purpose)) return;
+    if (delivery.purpose === "approved_clarification") {
+      if (!delivery.paymentRequestId || typeof delivery.payload.clarificationReference !== "string") return;
+      const request = await this.dependencies.gbrain.getPaymentRequest(delivery.paymentRequestId);
+      const revision = await this.dependencies.gbrain.getPaymentRequestRevision(delivery.paymentRequestId);
+      if (request.state !== "awaiting_requester" || request.terminalOutcome !== null
+        || revision.data.clarificationReference !== delivery.payload.clarificationReference
+        || revision.data.approvedClarificationReference !== delivery.payload.clarificationReference
+        || typeof revision.data.clarificationApproverReference !== "string") return;
+    }
+    const document = telegramDocumentPayloadSchema.safeParse(delivery.payload);
+    if (document.success) {
+      if (delivery.category !== "finance_notification" || delivery.purpose !== "invoice_document"
+        || !delivery.paymentRequestId
+        || document.data.chatId !== this.dependencies.configuration.telegram.financeChatId
+        || delivery.destinationReference !== stableIdentifier("telegram", String(document.data.chatId))) {
+        throw new DefiniteDeliveryFailure();
+      }
+      let bytes: Buffer;
+      try {
+        // Resolve private content only after checking the configured finance destination.
+        await this.dependencies.gbrain.getPaymentRequest(delivery.paymentRequestId);
+        const metadata = await this.dependencies.gbrain.findPrivateObject(document.data.privateObjectId);
+        if (!metadata || metadata.mediaType !== document.data.mediaType) throw new Error("Invalid invoice source.");
+        bytes = await this.dependencies.gbrain.loadPrivateObject(
+          document.data.privateObjectId, this.dependencies.configuration.limits.maxAttachmentBytes,
+        );
+      } catch {
+        // No Telegram write has happened yet, so a bounded retry is safe.
+        throw new DefiniteDeliveryFailure();
+      }
+      const sent = await this.dependencies.telegram.sendDocument(document.data.chatId, {
+        bytes, mediaType: document.data.mediaType,
+        fileName: document.data.fileName, caption: document.data.caption,
+      });
+      // The document identifies an invoice, not a particular question revision.
+      await this.recordFinanceBinding(delivery.paymentRequestId, document.data.chatId, sent.providerMessageId, null);
+      return;
+    }
     const email = emailPayloadSchema.safeParse(delivery.payload);
     if (email.success) {
       if (!delivery.paymentRequestId) throw new DefiniteDeliveryFailure();
@@ -112,6 +164,16 @@ export class InvoiceOutboxDispatcher {
         sentMessage.internetMessageId,
         { kind: "service", reference: this.dependencies.configuration.gbrain.clientId },
       );
+      if (delivery.purpose === "approved_clarification") await this.dependencies.gbrain.enqueueNotification({
+        paymentRequestId: delivery.paymentRequestId,
+        idempotencyKey: stableIdentifier("notify", delivery.deliveryId, "sent"),
+        category: "finance_notification", purpose: "clarification_sent",
+        destinationReference: stableIdentifier("telegram", String(this.dependencies.configuration.telegram.financeChatId)),
+        payload: { channel: "telegram", chatId: this.dependencies.configuration.telegram.financeChatId,
+          text: `Invoice ${delivery.paymentRequestId}: the approved clarification was sent in the original email thread.`,
+          reviewReference: email.data.clarificationReference ?? null,
+        },
+      });
       return;
     }
     const newEmail = newEmailPayloadSchema.safeParse(delivery.payload);
@@ -166,10 +228,29 @@ export class InvoiceOutboxDispatcher {
     const allowedChat = telegram.data.chatId === this.dependencies.configuration.telegram.employeeChatId
       || telegram.data.chatId === this.dependencies.configuration.telegram.financeChatId;
     if (!allowedChat) throw new DefiniteDeliveryFailure();
-    await this.dependencies.telegram.sendMessage(
-      telegram.data.chatId,
-      telegram.data.text,
-    );
+    // A review may contain several questions. Keep every chunk reply-addressable
+    // and below Telegram's limit, including text made entirely of surrogate pairs.
+    const characters = Array.from(telegram.data.text);
+    for (let offset = 0; offset < characters.length; offset += 1800) {
+      const sent = await this.dependencies.telegram.sendMessage(
+        telegram.data.chatId, characters.slice(offset, offset + 1800).join(""),
+      );
+      if (delivery.paymentRequestId && telegram.data.chatId === this.dependencies.configuration.telegram.financeChatId) {
+        await this.recordFinanceBinding(delivery.paymentRequestId, telegram.data.chatId,
+          sent.providerMessageId, telegram.data.reviewReference ?? null);
+      }
+    }
+  }
+
+  private async recordFinanceBinding(
+    paymentRequestId: string, chatId: number, messageId: string, reviewReference: string | null,
+  ): Promise<void> {
+    const id = financeReplyBindingId(chatId, messageId);
+    await this.dependencies.gbrain.savePrivateObject({ privateObjectId: id,
+      idempotencyKey: stableIdentifier("private_write", id),
+      readerClientId: this.dependencies.configuration.gbrain.clientId,
+      mediaType: "application/json", bytes: Buffer.from(JSON.stringify({ paymentRequestId, reviewReference })),
+    });
   }
 
   private async recordOutboundMessage(
@@ -199,6 +280,10 @@ export class InvoiceOutboxDispatcher {
           ...stringList(currentRevision.data.outboundInternetMessageReferences),
           internetMessageId,
         ],
+        ...(delivery.purpose === "approved_clarification" ? {
+          sentClarificationReference: delivery.payload.clarificationReference,
+          sentClarificationInternetMessageReference: internetMessageId,
+        } : {}),
       },
       ...(request.submissionId ? { submissionId: request.submissionId } : {}),
       ...(request.reviewReference ? { reviewReference: request.reviewReference } : {}),

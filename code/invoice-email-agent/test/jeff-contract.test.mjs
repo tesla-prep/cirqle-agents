@@ -1,0 +1,96 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { workflowSafeView } from "../dist/temporal/payment-projection.js";
+import { clarificationText, missingText, createPaymentNotifications } from "../dist/temporal/payment-notifications.js";
+import { createPaymentRequesterActivities } from "../dist/temporal/payment-requester-activities.js";
+
+test("approved free-form bank questions keep the email thread and excluded from Temporal results", async () => {
+  const view = { schemaVersion: "1", submissionId: "submission", paymentRequestId: "request", revision: 3, state: "awaiting_clarification", nextAction: "requester_clarification", missingItems: ["invoiceDetails"], questions: [{ field: "invoiceDetails", question: "Which bank account should receive payment for invoice INV-123?" }], providerOptions: [], messages: [], duplicate: false };
+  let delivery;
+  const notifications = createPaymentNotifications({ gbrain: {
+    async getPaymentRequest() { return { sourceChannel: "email", sourceConversationReference: "original-thread", senderContact: { email: "supplier@example.com" } }; },
+    async getPaymentRequestRevision() { return { data: { sourceSubject: "Invoice INV-123", sourceInternetMessageReference: "<original@example.com>" } }; },
+    async enqueueNotification(input) { delivery = input; },
+  } });
+  await notifications.enqueueRequester({ paymentRequestId: "request" }, "approved_clarification", "notification", clarificationText(view), "approved-review");
+  assert.equal(delivery.payload.threadId, "original-thread");
+  assert.equal(delivery.payload.inReplyToInternetMessageId, "<original@example.com>");
+  assert.match(JSON.stringify(delivery.payload), /Which bank account/);
+  assert.deepEqual(workflowSafeView(view).questions, []);
+  assert.ok(!JSON.stringify(workflowSafeView(view)).includes("INV-123"));
+  assert.match(missingText(["invoiceDetails"]), /details requested in our last message/);
+});
+
+test("Jeff binds a new submission to its service caller before submitting it to Invoice Agent", async () => {
+  let resolved;
+  let submitted;
+  const activities = createPaymentRequesterActivities({
+    configuration: {
+      invoiceAgentProcessorClientId: "processor",
+      invoiceAgent: { clientId: "jeff-caller" },
+      gbrain: { clientId: "owner" },
+      callback: { publicUrl: "https://callback.invalid/status", signingKeyReference: "callback-key" },
+    },
+    gbrain: {
+      async registerStatusCallback() {},
+      async resolveSubmission(input) { resolved = input; return { created: true, duplicate: false, submission: { submissionId: "submission", state: "received", revision: 1 } }; },
+    },
+    invoiceAgent: { async submit(id, body) { submitted = { id, body }; return { nextAction: "wait" }; } },
+  }, { async enqueueRequester() {}, async enqueueFinanceDocument() {} }, {
+    async markReadyForSubmission() { return { revision: 2 }; },
+    async project(_input, view) { return view; },
+  });
+  await activities.initializePaymentRequest({ paymentRequestId: "request", privateObjectId: "private-source", mediaType: "application/pdf", missingItems: [], duplicateFingerprint: "hash" });
+  assert.equal(resolved.processorClientId, "processor");
+  assert.equal(resolved.revision.callerClientId, "jeff-caller");
+  assert.equal(submitted.id, "submission");
+  assert.equal(submitted.body.source.privateObjectId, "private-source");
+  assert.equal(submitted.body.provider, undefined);
+});
+
+test("legacy missing-field findings do not block handoff; only an unavailable source needs human help", async () => {
+  for (const sourceUnavailable of [false, true]) {
+    const receipts = []; const projections = []; const documents = []; const submissions = [];
+    const activities = createPaymentRequesterActivities({
+      configuration: { invoiceAgentProcessorClientId: "processor", invoiceAgent: { clientId: "caller" }, gbrain: { clientId: "owner" }, callback: { publicUrl: "https://callback.invalid/status", signingKeyReference: "key" } },
+      gbrain: { async registerStatusCallback() {}, async resolveSubmission() { return { created: true, duplicate: false, submission: { submissionId: "submission", revision: 1, state: "received" } }; } },
+      invoiceAgent: { async submit(id, body) { submissions.push({ id, body }); return { nextAction: "wait", questions: [] }; } },
+    }, { async enqueueRequester(...args) { receipts.push(args); }, async enqueueFinanceDocument(input) { documents.push(input); } }, {
+      async markReadyForSubmission() { return { revision: 2 }; },
+      async project(_input, view) { projections.push(view); return view; },
+    });
+    await activities.initializePaymentRequest({ paymentRequestId: "request", privateObjectId: "source", mediaType: "application/pdf",
+      missingItems: ["supplierName", "amount", ...(sourceUnavailable ? ["invoiceAttachment"] : [])] });
+    assert.equal(documents[0].privateObjectId, "source");
+    assert.equal(receipts.length, 1);
+    assert.doesNotMatch(receipts[0][3], /provide|missing|supplier name|amount|Please reply/i);
+    if (sourceUnavailable) {
+      assert.equal(submissions.length, 0);
+      assert.deepEqual(projections[0].missingItems, ["invoiceAttachment"]);
+      assert.equal(projections[0].questions.length, 1);
+      assert.match(projections[0].questions[0].question, /file could not be retrieved/);
+    } else {
+      assert.equal(submissions.length, 1);
+      assert.equal(submissions[0].body.source.privateObjectId, "source");
+      assert.equal(projections[0].nextAction, "wait");
+      assert.deepEqual(projections[0].questions, []);
+    }
+  }
+});
+
+test("an invoice attachment received later is shared with finance and becomes its readable source", async () => {
+  const documents = []; let projected;
+  const activities = createPaymentRequesterActivities({
+    gbrain: { async getPaymentRequestRevision() { return { data: { downstreamSubmitted: false } }; } },
+    invoiceAgent: { async submit(_id, body) { assert.equal(body.source.privateObjectId, "replacement-pdf"); return { nextAction: "wait" }; } },
+  }, { async enqueueFinanceDocument(input) { documents.push(input); } }, {
+    async markReadyForSubmission() { return { revision: 2 }; },
+    async project(_input, view, options) { projected = options; return view; },
+  });
+  await activities.answerRequester({ paymentRequestId: "request", missingItems: ["invoiceAttachment"] }, "submission", 1, {
+    idempotencyKey: "reply", messageId: "message", mediaType: "application/pdf", privateObjectId: "replacement-pdf", channel: "email", actorReference: "sender",
+  });
+  assert.deepEqual(documents, [{ paymentRequestId: "request", privateObjectId: "replacement-pdf", mediaType: "application/pdf" }]);
+  assert.deepEqual(projected.invoiceSource, { privateObjectId: "replacement-pdf", mediaType: "application/pdf" });
+});

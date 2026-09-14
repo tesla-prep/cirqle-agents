@@ -9,8 +9,6 @@ import type {
   PaymentDependencies,
 } from "./payment-activity-dependencies.js";
 import {
-  MISSING_ITEM_LABELS,
-  missingText,
   type PaymentNotifications,
 } from "./payment-notifications.js";
 import {
@@ -27,7 +25,7 @@ function requesterActor(reply: RequesterReplySignal): PaymentActor {
         channel: "email",
       }
     : {
-        kind: "telegram_employee",
+        kind: reply.internalCorrection ? "finance_approver" : "telegram_employee",
         reference: reply.actorReference,
         channel: "telegram",
       };
@@ -73,11 +71,12 @@ export function createPaymentRequesterActivities(
 
   return {
     async initializePaymentRequest(input: PaymentWorkflowInput): Promise<JeffSubmissionView> {
+      await notifications.enqueueFinanceDocument(input);
       await notifications.enqueueRequester(
         input,
         "receipt",
         stableIdentifier("notify", input.paymentRequestId, "receipt"),
-        `Hi,\n\nWe received your invoice and will process it within five business days.${missingText(input.missingItems)}\n\nCIRQLE Finance`,
+        `Hi,\n\nWe received your invoice and will process it within five business days.\n\nCIRQLE Finance`,
       );
       await dependencies.gbrain.registerStatusCallback({
         processorClientId: dependencies.configuration.invoiceAgentProcessorClientId,
@@ -93,7 +92,11 @@ export function createPaymentRequesterActivities(
         processorClientId: dependencies.configuration.invoiceAgentProcessorClientId,
         duplicateFingerprint: input.duplicateFingerprint,
         idempotencyKey: stableIdentifier("submission_resolve", input.paymentRequestId),
-        revision: { schemaVersion: "1", sourcePrivateObjectReference: input.privateObjectId },
+        revision: {
+          schemaVersion: "1",
+          callerClientId: dependencies.configuration.invoiceAgent.clientId,
+          sourcePrivateObjectReference: input.privateObjectId,
+        },
       });
       const submissionId = resolved.submission.submissionId;
       if (resolved.duplicate) {
@@ -110,7 +113,8 @@ export function createPaymentRequesterActivities(
           { reason: "initialization_resumed", downstreamSubmitted: true },
         );
       }
-      if (input.missingItems.length > 0) {
+      // This is a missing source file, not a judgment about invoice fields.
+      if (input.missingItems.includes("invoiceAttachment")) {
         const view: JeffSubmissionView = {
           schemaVersion: "1",
           submissionId,
@@ -118,19 +122,18 @@ export function createPaymentRequesterActivities(
           revision: resolved.submission.revision,
           state: "received",
           nextAction: "requester_clarification",
-          missingItems: input.missingItems,
-          questions: input.missingItems.map(field => ({
-            field,
-            question: `Please provide the ${MISSING_ITEM_LABELS[field] ?? field}.`,
-          })),
+          missingItems: ["invoiceAttachment"],
+          questions: [{
+            field: "invoiceAttachment",
+            question: "The invoice file could not be retrieved. Please attach it as a PDF or supported image.",
+          }],
           providerOptions: [],
           messages: [],
           duplicate: false,
         };
         return await projection.project(input, view, {
-          reason: "pre_submission_missing",
+          reason: "invoice_source_unavailable",
           downstreamSubmitted: false,
-          suppressClarification: true,
           actor: {
             kind: "service",
             reference: dependencies.configuration.gbrain.clientId,
@@ -199,11 +202,11 @@ export function createPaymentRequesterActivities(
             reason: "linked_invoice_attachment_still_missing",
             actor,
             requesterReplyReference: reply.messageId,
-            requesterChannel: reply.channel,
-            ...(reply.conversationReference
+            ...(!reply.internalCorrection ? { requesterChannel: reply.channel } : {}),
+            ...(!reply.internalCorrection && reply.conversationReference
               ? { requesterConversationReference: reply.conversationReference }
               : {}),
-            ...(reply.internetMessageReference
+            ...(!reply.internalCorrection && reply.internetMessageReference
               ? { requesterInternetMessageReference: reply.internetMessageReference }
               : {}),
             downstreamSubmitted: false,
@@ -211,6 +214,11 @@ export function createPaymentRequesterActivities(
         }
         const ready = await projection.markReadyForSubmission(input, reply.messageId, actor);
         if (reply.mediaType !== "text/plain") {
+          await notifications.enqueueFinanceDocument({
+            paymentRequestId: input.paymentRequestId,
+            privateObjectId: reply.privateObjectId,
+            mediaType: reply.mediaType,
+          });
           view = await submitInvoice({
             workflow: input,
             submissionId,
@@ -274,14 +282,17 @@ export function createPaymentRequesterActivities(
         });
       }
       return await projection.project(input, view, {
-        reason: "requester_reply",
+        reason: reply.internalCorrection ? "finance_correction" : "requester_reply",
         actor,
+        ...(currentRevision.data.downstreamSubmitted === false && reply.mediaType !== "text/plain"
+          ? { invoiceSource: { privateObjectId: reply.privateObjectId, mediaType: reply.mediaType } }
+          : {}),
         requesterReplyReference: reply.messageId,
-        requesterChannel: reply.channel,
-        ...(reply.conversationReference
+        ...(!reply.internalCorrection ? { requesterChannel: reply.channel } : {}),
+        ...(!reply.internalCorrection && reply.conversationReference
           ? { requesterConversationReference: reply.conversationReference }
           : {}),
-        ...(reply.internetMessageReference
+        ...(!reply.internalCorrection && reply.internetMessageReference
           ? { requesterInternetMessageReference: reply.internetMessageReference }
           : {}),
         downstreamSubmitted: true,

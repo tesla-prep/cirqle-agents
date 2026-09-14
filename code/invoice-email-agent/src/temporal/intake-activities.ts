@@ -123,7 +123,9 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
       privateObjectId,
       ...(supplementalPrivateObjectId ? { supplementalPrivateObjectId } : {}),
       mediaType,
-      missingItems: input.request.missingItems,
+      // Only a source retrieval failure can delay initial handoff. Older
+      // classifier findings must not restore a financial completeness check.
+      missingItems: input.revision.data.linkedRetrievalRejected === true ? ["invoiceAttachment"] : [],
       duplicateFingerprint,
       businessTimeZone: dependencies.configuration.business.timeZone,
       businessHolidays: [...dependencies.configuration.business.holidays],
@@ -145,7 +147,7 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
 
   return {
     async discoverGmailMessages(
-      notification: GmailNotificationWorkflowInput,
+      notification?: GmailNotificationWorkflowInput,
     ): Promise<readonly string[]> {
       void notification;
       return await dependencies.gmail.listRecentMessageIds();
@@ -349,7 +351,7 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
         : undefined;
       const requests: PaymentWorkflowInput[] = [];
       for (const [index, candidate] of classification.invoices.entries()) {
-        const missingItems: string[] = [...candidate.missingItems];
+        const missingItems: string[] = [];
         let contentSha256: string;
         let mediaType: PaymentWorkflowInput["mediaType"];
         let privateObjectId: string;

@@ -1,0 +1,120 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { createPaymentActivities } from "../dist/temporal/payment-activities.js";
+import { createPaymentProjection } from "../dist/temporal/payment-projection.js";
+import { createPaymentNotifications } from "../dist/temporal/payment-notifications.js";
+import { InvoiceOutboxDispatcher } from "../dist/outbox-dispatcher.js";
+
+const input = { paymentRequestId: "request", privateObjectId: "source", mediaType: "application/pdf", missingItems: [], sourceChannel: "email" };
+const questionView = { schemaVersion: "1", submissionId: "submission", paymentRequestId: "request", revision: 4, state: "awaiting_clarification", nextAction: "requester_clarification", missingItems: ["invoiceDetails"], questions: [{ field: "invoiceDetails", question: "Please provide the SWIFT code." }], providerOptions: [], messages: [], duplicate: false };
+function fixture() {
+  let request = { requestId: "request", sourceChannel: "email", sourceConversationReference: "supplier-thread", senderContact: { email: "supplier@example.com" }, state: "awaiting_invoice_agent", revision: 3, missingItems: [], submissionId: "submission", reviewReference: null, terminalOutcome: null };
+  let data = { sourceSubject: "Invoice INV-1", sourceInternetMessageReference: "<supplier@message>", sourcePrivateObjectReference: "source", mediaType: "application/pdf", downstreamSubmitted: true };
+  const objects = new Map(); const notifications = new Map(); const sent = []; const settlements = []; const answers = [];
+  let nextView = { ...questionView, revision: 5, state: "analyzing", nextAction: "wait", questions: [], missingItems: [] };
+  const configuration = { gbrain: { clientId: "owner" }, invoiceAgentProcessorClientId: "processor", features: { outbound: true, callbacks: false }, telegram: { financeChatId: -100, employeeChatId: -200 } };
+  const gbrain = {
+    async getPaymentRequest() { return structuredClone(request); },
+    async getPaymentRequestRevision() { return { revision: request.revision, state: request.state, data: structuredClone(data) }; },
+    async appendPaymentRequest(update) {
+      assert.equal(update.expectedRevision, request.revision);
+      data = structuredClone(update.revision);
+      request = { ...request, state: update.state, revision: request.revision + 1, missingItems: update.missingItems,
+        ...(update.reviewReference ? { reviewReference: update.reviewReference } : {}) };
+      return structuredClone(request);
+    },
+    async savePrivateObject(value) { const prior = objects.get(value.privateObjectId); if (prior) assert.deepEqual(prior, value.bytes); objects.set(value.privateObjectId, value.bytes); },
+    async loadPrivateObject(id) { assert.ok(objects.has(id), `missing object ${id}`); return objects.get(id); },
+    async enqueueNotification(value) {
+      const prior = notifications.get(value.idempotencyKey);
+      if (prior) assert.deepEqual(prior, value);
+      notifications.set(value.idempotencyKey, value); return value.idempotencyKey;
+    },
+    async claimOutbox() { return { reservationToken: "reservation", deliveries: [...notifications.values()].map(value => ({ ...value, deliveryId: value.idempotencyKey })) }; },
+    async settleOutbox(value) { settlements.push(value); },
+  };
+  const dependencies = { configuration, gbrain, invoiceAgent: {
+    async answer(id, body) { answers.push({ id, body }); return nextView; },
+    async status() { return nextView; },
+  } };
+  const payment = createPaymentActivities(dependencies);
+  const projection = createPaymentProjection(dependencies, createPaymentNotifications(dependencies));
+  const dispatcher = new InvoiceOutboxDispatcher({ ...dependencies,
+    gmail: { async sendReply(body) { sent.push(body); return { providerMessageId: "sent" }; }, async loadMessage() { return { threadId: "supplier-thread", internetMessageId: "<sent@message>" }; } },
+    telegram: { async sendMessage() { return { providerMessageId: "42" }; } },
+  });
+  return { payment, projection, dispatcher, objects, notifications, answers, sent, settlements, gbrain,
+    get request() { return request; }, get data() { return data; },
+    setNextView(view) { nextView = view; },
+    decision(kind = "clarify_sender") { return { idempotencyKey: "human-1", approverReference: "human", paymentRequestRevision: request.revision, reviewReference: request.reviewReference, decision: kind }; },
+  };
+}
+
+test("all missing-field questions go to finance before supplier contact", async () => {
+  const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
+  assert.equal(f.request.state, "awaiting_finance_review");
+  assert.equal(f.notifications.size, 1);
+  assert.equal([...f.notifications.values()][0].category, "finance_notification");
+  assert.match([...f.notifications.values()][0].payload.text, /SWIFT/);
+  await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 0);
+});
+
+test("human approval queues one supplier reply; retry and duplicate approval do not queue another", async () => {
+  const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
+  const decision = f.decision();
+  await f.payment.handleFinanceDecision(input, questionView, decision);
+  await f.payment.handleFinanceDecision(input, questionView, decision);
+  await f.payment.handleFinanceDecision(input, questionView, { ...f.decision(), idempotencyKey: "human-2" });
+  assert.equal([...f.notifications.values()].filter(item => item.purpose === "approved_clarification").length, 1);
+  await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 1);
+  assert.equal(f.sent[0].threadId, "supplier-thread");
+  assert.equal(f.sent[0].inReplyToInternetMessageId, "<supplier@message>");
+  assert.match(f.sent[0].plainText, /SWIFT/);
+  assert.equal(f.data.sentClarificationReference, decision.reviewReference);
+});
+
+test("new bank questions invalidate a queued approval and return to finance", async () => {
+  const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
+  const oldDecision = f.decision(); await f.payment.handleFinanceDecision(input, questionView, oldDecision);
+  const newView = { ...questionView, revision: 6, questions: [{ field: "invoiceDetails", question: "Please provide the bank address as well." }] };
+  await f.projection.project(input, newView, { reason: "status_refresh" });
+  assert.equal(f.request.state, "awaiting_finance_review");
+  assert.notEqual(f.request.reviewReference, oldDecision.reviewReference);
+  await f.payment.handleFinanceDecision(input, newView, oldDecision);
+  await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 0);
+});
+
+test("same status refresh preserves an approved question set", async () => {
+  const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
+  await f.payment.handleFinanceDecision(input, questionView, f.decision());
+  await f.projection.project(input, questionView, { reason: "status_refresh" });
+  assert.equal(f.request.state, "awaiting_requester");
+  await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 1);
+});
+
+test("finance corrections are rechecked by Invoice Agent without changing supplier thread metadata", async () => {
+  const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
+  f.objects.set("correction", Buffer.from("SWIFT is in the footer on page 2; please recheck."));
+  await f.payment.handleFinanceDecision(input, questionView, { ...f.decision("correct"), correctionPrivateObjectId: "correction" });
+  assert.match(f.answers[0].body.text, /footer on page 2/);
+  assert.equal(f.data.lastRequesterChannel, undefined);
+  assert.equal(f.data.sourceInternetMessageReference, "<supplier@message>");
+  assert.equal([...f.notifications.values()].filter(item => item.category === "requester_notification").length, 0);
+});
+
+test("reminders stay internal and legacy automatic clarification outbox jobs are suppressed", async () => {
+  const f = fixture(); await f.payment.enqueueReminder(input, "first", ["invoiceDetails"], 1);
+  assert.equal([...f.notifications.values()][0].category, "finance_notification");
+  f.notifications.set("legacy", { idempotencyKey: "legacy", category: "requester_notification", purpose: "clarification_required", paymentRequestId: "request", payload: { channel: "email", threadId: "supplier-thread", inReplyToInternetMessageId: "<supplier@message>", recipient: "supplier@example.com", subject: "Invoice", plainText: "Please provide SWIFT." } });
+  await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 0);
+});
+
+test("a replacement invoice source is recorded without losing the original source or email thread", async () => {
+  const f = fixture();
+  await f.projection.project(input, questionView, { reason: "requester_reply", requesterReplyReference: "reply-2",
+    invoiceSource: { privateObjectId: "updated-source", mediaType: "image/png" } });
+  assert.equal(f.data.currentInvoicePrivateObjectReference, "updated-source");
+  assert.equal(f.data.currentInvoiceMediaType, "image/png");
+  assert.equal(f.data.sourcePrivateObjectReference, "source");
+  assert.equal(f.data.sourceInternetMessageReference, "<supplier@message>");
+});

@@ -1,0 +1,163 @@
+import { z } from "zod";
+
+import type { InvoiceAgentRuntime } from "../invoice-agent.js";
+import { InvoiceHttpError } from "../invoice/http-client.js";
+import type { InvoiceWorkerClient } from "../invoice/worker-client.js";
+import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob } from "./contracts.js";
+import type { JeffGBrainClient } from "./gbrain-client.js";
+import { actorId, stableKey } from "./identifiers.js";
+import { jeffConversationSchema, type JeffConversation } from "./state.js";
+
+const resultSchema = z.object({
+  state: jeffSubmissionStateSchema,
+  kind: z.enum(["clarification_required", "finance_review_required", "draft_created", "draft_missing", "payment_sent", "cancelled", "operator_required"]),
+  data: jeffConversationSchema,
+  observedAt: z.string().datetime(),
+  terminalOutcome: z.enum(["payment_sent", "cancelled", "operator_required"]).optional(),
+}).strict();
+type CommandResult = z.infer<typeof resultSchema>;
+type Target = Pick<JeffGBrainClient, "processorClientId" | "getSubmission" | "getSubmissionRevision" | "loadPrivateObject" | "savePrivateObject" | "recordTrackedDraft" | "publishStatus">;
+
+export function createJeffActivities(dependencies: {
+  target: Target;
+  invoiceApi: Pick<InvoiceWorkerClient, "createTextSource" | "createAttachmentSource">;
+  runtime: Pick<InvoiceAgentRuntime, "run">;
+}) {
+  const { target, invoiceApi, runtime } = dependencies;
+
+  async function evaluate(job: JeffCommandJob, command: JeffCommand, previous: JeffConversation): Promise<CommandResult> {
+    const data = { ...previous, pendingCommandId: null, question: "" };
+    const observedAt = new Date().toISOString();
+    const result = (state: CommandResult["state"], kind: CommandResult["kind"]): CommandResult => ({ state, kind, data, observedAt });
+    if (command.action === "cancel") return { ...result("cancelled", "cancelled"), terminalOutcome: "cancelled" };
+    if (command.action === "provider-status") {
+      const observation = command.input;
+      if (!data.draft || data.draft.provider !== observation.provider || data.draft.draftReference !== observation.draftReference) {
+        throw new Error("Provider observation does not match the recorded draft.");
+      }
+      data.draft = { ...data.draft, status: observation.status };
+      data.lastObservedAt = new Date(observation.observedAt).toISOString();
+      const state = observation.status === "payment_sent" ? "payment_sent" : observation.status === "missing" ? "operator_required" : "awaiting_payment_status";
+      return {
+        ...result(state, observation.status === "payment_sent" ? "payment_sent" : observation.status === "missing" ? "draft_missing" : "draft_created"),
+        observedAt: new Date(observation.observedAt).toISOString(),
+        ...(state === "payment_sent" || state === "operator_required" ? { terminalOutcome: state } : {}),
+      };
+    }
+    const sourceIdentity = { channel: "mcp" as const, actorId: actorId(job.submissionId), requestId: job.submissionId };
+    if (command.action === "submit") {
+      const source = command.input.source;
+      const bytes = source.kind === "private_object"
+        ? await target.loadPrivateObject({ privateObjectId: source.privateObjectId, maxBytes: 10 * 1024 * 1024 })
+        : undefined;
+      const opened = source.kind === "text"
+        ? await invoiceApi.createTextSource(sourceIdentity, source.text)
+        : source.mediaType === "text/plain"
+          ? await invoiceApi.createTextSource(sourceIdentity, z.string().min(1).max(100_000).parse(bytes!.toString("utf8")))
+          : await invoiceApi.createAttachmentSource(sourceIdentity, { mediaType: source.mediaType, bytes: bytes! }, source.supplementalText);
+      if (opened.status === "busy") throw new Error("Invoice source is busy.");
+      data.invoiceReference = { runId: opened.runId, snapshotId: opened.snapshotId, inputRevisionId: opened.inputRevisionId };
+      if (source.kind === "private_object" && source.mediaType === "text/plain" && source.supplementalText) {
+        data.conversation = [{ role: "user", text: source.supplementalText }];
+      }
+      // Email content never selects our bank. Finance must choose it explicitly.
+      return result("awaiting_finance_review", "finance_review_required");
+    }
+    if (command.action === "answer" && !data.approvedProvider && data.invoiceReference) {
+      // A human can correct the source before choosing our bank. Retain the
+      // correction for the subsequent analysis without granting bank authority.
+      data.conversation = [...data.conversation, { role: "user" as const, text: command.input.text }].slice(-10);
+      return result("awaiting_finance_review", "finance_review_required");
+    }
+    if (command.action === "choose-provider") data.approvedProvider = command.input.provider;
+    if (!data.approvedProvider || !data.invoiceReference) throw new Error("Invoice source and finance authorization are required.");
+    const currentMessage = command.action === "answer"
+      ? command.input.text
+      : `Finance authorized a draft in ${data.approvedProvider}. Analyze the saved invoice and create one unfunded, unsent draft, or ask for missing invoice details.`;
+    const turn = await runtime.run({
+      sourceIdentity,
+      invoiceReference: data.invoiceReference,
+      approvedProvider: data.approvedProvider,
+      currentMessage,
+      conversation: data.conversation,
+    });
+    data.conversation = [...data.conversation, { role: "user" as const, text: currentMessage }, { role: "assistant" as const, text: turn.message }].slice(-10);
+    const draft = turn.draftResult;
+    if (draft?.status === "draft_created") {
+      if (draft.provider !== data.approvedProvider) throw new Error("Draft provider did not match finance authorization.");
+      data.draft = { provider: draft.provider, draftReference: draft.draftId, status: "drafted" };
+      data.lastObservedAt = observedAt;
+      return result("awaiting_payment_status", "draft_created");
+    }
+    if (turn.outcome !== "active" || (draft && !["needs_information", "source_required"].includes(draft.status))) {
+      return { ...result("operator_required", "operator_required"), terminalOutcome: "operator_required" };
+    }
+    data.question = turn.message;
+    return result("awaiting_clarification", "clarification_required");
+  }
+
+  async function context(job: JeffCommandJob) {
+    const submission = await target.getSubmission(job.submissionId);
+    if (submission.processorClientId !== target.processorClientId) throw new Error("Submission processor mismatch.");
+    const revision = await target.getSubmissionRevision(job.submissionId);
+    const data = jeffConversationSchema.parse(revision.data);
+    if (data.pendingCommandId !== job.commandId || submission.terminalOutcome) return undefined;
+    if (data.commandFingerprint !== job.fingerprint || data.commandPrivateObjectId !== job.privateObjectId) {
+      throw new Error("Command identity mismatch.");
+    }
+    return { revision, data };
+  }
+
+  async function deliver(job: JeffCommandJob, expectedRevision: number, result: CommandResult): Promise<void> {
+    if (result.data.draft) {
+      await target.recordTrackedDraft({
+        submissionId: job.submissionId, expectedRevision,
+        idempotencyKey: stableKey("jeff_draft", job.commandId),
+        provider: result.data.draft.provider, draftReference: result.data.draft.draftReference,
+        state: result.data.draft.status, observedAt: result.observedAt,
+      });
+    }
+    await target.publishStatus({
+      submissionId: job.submissionId, expectedRevision,
+      idempotencyKey: stableKey("jeff_status", job.commandId),
+      kind: result.kind, state: result.state, data: result.data,
+      ...(result.terminalOutcome ? { terminalOutcome: result.terminalOutcome } : {}),
+    });
+  }
+
+  return {
+    async processJeffCommand(job: JeffCommandJob): Promise<void> {
+      try {
+        const current = await context(job);
+        if (!current) return;
+        const resultId = stableKey("jeff_result", job.submissionId, job.commandId);
+        let saved: Buffer | undefined;
+        try { saved = await target.loadPrivateObject({ privateObjectId: resultId, maxBytes: 512 * 1024 }); }
+        catch (error) { if (!(error instanceof InvoiceHttpError && error.code === "not_found")) throw error; }
+        let result: CommandResult;
+        if (saved) result = resultSchema.parse(JSON.parse(saved.toString("utf8")));
+        else {
+          const command = jeffCommandSchema.parse(JSON.parse((await target.loadPrivateObject({ privateObjectId: job.privateObjectId, maxBytes: 512 * 1024 })).toString("utf8")));
+          result = resultSchema.parse(await evaluate(job, command, current.data));
+          // Persist the exact timestamp and result before an outbox or tracked-draft write.
+          await target.savePrivateObject(resultId, Buffer.from(JSON.stringify(result)));
+        }
+        await deliver(job, current.revision.revision, result);
+      } catch {
+        // Model/provider exceptions may contain private invoice values.
+        throw new Error("Jeff invoice command failed; retry or operator recovery required.");
+      }
+    },
+    async failJeffCommand(job: JeffCommandJob): Promise<void> {
+      const current = await context(job);
+      if (!current) return;
+      await target.publishStatus({
+        submissionId: job.submissionId, expectedRevision: current.revision.revision,
+        idempotencyKey: stableKey("jeff_failure", job.commandId),
+        kind: "operator_required", state: "operator_required",
+        data: { ...current.data, pendingCommandId: null, question: "" },
+        terminalOutcome: "operator_required",
+      });
+    },
+  };
+}

@@ -8,3 +8,7 @@ export function stableIdentifier(prefix: string, ...parts: string[]): string {
 export function sha256(value: string | Buffer): string {
   return createHash("sha256").update(value).digest("hex");
 }
+
+export function financeReplyBindingId(chatId: number, messageId: string): string {
+  return stableIdentifier("finance_message", String(chatId), messageId);
+}

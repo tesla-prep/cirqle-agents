@@ -1,0 +1,177 @@
+import { z } from "zod";
+import type { FinanceDecisionSignal, PaymentRequestRevision, PaymentRequestView } from "../domain.js";
+import type { FinanceChatAgent } from "../finance-chat-agent.js";
+import { financeChatOutputSchema, financeReplyBindingSchema, type FinanceChatMessage } from "../finance-chat-contracts.js";
+import { stableIdentifier, financeReplyBindingId } from "../identifiers.js";
+import type { TelegramProvider } from "../ports.js";
+import type { PaymentDependencies } from "./payment-activity-dependencies.js";
+
+const storedTurnSchema = z.object({
+  userText: z.string(), output: financeChatOutputSchema,
+  reviewReference: z.string().nullable().optional(),
+  decision: z.object({
+    idempotencyKey: z.string(), approverReference: z.string(),
+    paymentRequestRevision: z.number(), reviewReference: z.string(),
+    decision: z.enum(["process", "reject", "correct", "clarify_sender"]),
+    provider: z.enum(["revolut", "mercury", "wise"]).optional(),
+    correctionPrivateObjectId: z.string().optional(),
+  }).optional(),
+});
+type InvoiceContext = { request: PaymentRequestView; revision: PaymentRequestRevision };
+
+export function financeActionTargets(
+  text: string,
+  invoices: readonly InvoiceContext[],
+  boundRequestId?: string,
+): string[] {
+  if (boundRequestId) return [boundRequestId];
+  const normalized = text.toLocaleLowerCase();
+  const explicit = invoices.filter(({ request, revision }) => {
+    if (normalized.includes(request.requestId.toLocaleLowerCase())) return true;
+    const facts = revision.data.facts as Record<string, unknown> | undefined;
+    const number = facts?.invoiceNumber;
+    // Match complete invoice identifiers, not '1' inside a bank account or 1001.
+    if (typeof number !== "string" || !number.trim()) return false;
+    const escaped = number.toLocaleLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(?:^|[^\\p{L}\\p{N}]|инвойс|invoice)${escaped}(?=$|[^\\p{L}\\p{N}])`, "u").test(normalized);
+  });
+  return explicit.length ? explicit.map(item => item.request.requestId)
+    : invoices.length === 1 ? [invoices[0]!.request.requestId] : [];
+}
+
+export function createFinanceChatActivities(
+  dependencies: PaymentDependencies & { finance: FinanceChatAgent; telegram: TelegramProvider },
+) {
+  const { gbrain, configuration } = dependencies;
+  const save = async (id: string, value: unknown) => await gbrain.savePrivateObject({
+    privateObjectId: id, idempotencyKey: stableIdentifier("private_write", id),
+    readerClientId: configuration.gbrain.clientId, mediaType: "application/json",
+    bytes: Buffer.from(JSON.stringify(value)),
+  });
+  const readTurn = async (id: string) => storedTurnSchema.parse(JSON.parse((await gbrain.loadPrivateObject(id)).toString("utf8")));
+  return {
+    async prepareFinanceTurn(message: FinanceChatMessage, history: readonly string[]) {
+      if (message.chatId !== configuration.telegram.financeChatId
+        || !configuration.telegram.financeApproverUserIds.has(message.userId)) throw new Error("Finance access denied.");
+      try {
+        const resultReference = stableIdentifier("finance_turn", message.updateId);
+        if (!await gbrain.findPrivateObject(resultReference)) {
+          const userText = (await gbrain.loadPrivateObject(message.privateObjectId, 20_000)).toString("utf8");
+          const prior = await Promise.all(history.slice(-12).map(readTurn));
+          let binding: z.infer<typeof financeReplyBindingSchema> | undefined;
+          if (message.replyToMessageId) {
+            const id = financeReplyBindingId(message.chatId, String(message.replyToMessageId));
+            if (await gbrain.findPrivateObject(id)) binding = financeReplyBindingSchema.parse(JSON.parse((await gbrain.loadPrivateObject(id)).toString("utf8")));
+          }
+          const requests = [...await gbrain.listPaymentRequests({ openOnly: true, limit: 100 })];
+          if (binding && !requests.some(item => item.requestId === binding.paymentRequestId)) requests.push(await gbrain.getPaymentRequest(binding.paymentRequestId));
+          const invoices = await Promise.all(requests.map(async request => ({ request,
+            revision: await gbrain.getPaymentRequestRevision(request.requestId) })));
+          const eligible = financeActionTargets(userText, invoices, binding?.paymentRequestId);
+          const loaded = new Map<string, InvoiceContext>();
+          const output = await dependencies.finance.converse({
+            context: { currentHumanMessage: userText,
+              conversation: prior.map(turn => ({ user: turn.userText, assistant: turn.output.text })),
+              replyBinding: binding ?? null,
+              actionableInvoiceIds: eligible,
+              invoices: invoices.map(({ request, revision }) => ({ requestId: request.requestId,
+                state: request.state, sender: request.senderContact.email,
+                facts: revision.data.facts, subject: revision.data.sourceSubject })),
+            },
+            readInvoice: async (id, inspectSource) => {
+              const item = invoices.find(item => item.request.requestId === id);
+              if (!item) return { error: "Invoice is outside the supplied finance context." };
+              loaded.set(id, item);
+              const reference = item.revision.data.clarificationReference;
+              const source = item.revision.data.currentInvoicePrivateObjectReference
+                ?? item.revision.data.sourcePrivateObjectReference;
+              const mediaType = item.revision.data.currentInvoiceMediaType ?? item.revision.data.mediaType;
+              return { ...item.request, facts: item.revision.data.facts,
+                clarificationDelivery: typeof reference !== "string" ? "none"
+                  : item.revision.data.sentClarificationReference === reference ? "sent"
+                  : item.revision.data.approvedClarificationReference === reference ? "queued"
+                  : "awaiting_human_approval",
+                proposedQuestions: typeof reference === "string"
+                  ? (await gbrain.loadPrivateObject(reference)).toString("utf8") : null,
+                inspection: inspectSource && typeof source === "string" && typeof mediaType === "string"
+                  ? await dependencies.finance.inspectSource(mediaType,
+                    await gbrain.loadPrivateObject(source, configuration.limits.maxAttachmentBytes)) : null,
+              };
+            },
+          });
+          let decision: FinanceDecisionSignal | undefined;
+          if (output.action !== "none") {
+            const item = output.paymentRequestId ? loaded.get(output.paymentRequestId) : undefined;
+            const reference = item?.request.reviewReference;
+            if (!item || eligible.length !== 1 || !eligible.includes(item.request.requestId)
+              || !reference || (binding?.reviewReference && binding.reviewReference !== reference)
+              || item.request.terminalOutcome !== null) {
+              output.action = "none";
+              output.text = "Specify which invoice this instruction is about: reply to the Jeff message for that invoice, or name its number. No action was taken.";
+            } else {
+              decision = { idempotencyKey: stableIdentifier("finance_command", message.updateId),
+                approverReference: stableIdentifier("finance_approver", String(message.userId)),
+                paymentRequestRevision: item.request.revision, reviewReference: reference,
+                decision: output.action,
+                ...(output.provider ? { provider: output.provider } : {}),
+              };
+              if (output.action === "correct" && output.correction) {
+                const id = stableIdentifier("finance_correction", message.updateId);
+                await gbrain.savePrivateObject({ privateObjectId: id,
+                  idempotencyKey: stableIdentifier("private_write", id),
+                  readerClientId: configuration.invoiceAgentProcessorClientId,
+                  mediaType: "text/plain", bytes: Buffer.from(output.correction) });
+                decision.correctionPrivateObjectId = id;
+              }
+              if ((output.action === "correct" && !decision.correctionPrivateObjectId)
+                || (output.action === "process" && !decision.provider)) {
+                decision = undefined; output.action = "none";
+                output.text = "Specify the correction or the bank for this invoice. No action was taken yet.";
+              }
+            }
+          }
+          if (output.paymentRequestId && !loaded.has(output.paymentRequestId)) output.paymentRequestId = null;
+          await save(resultReference, { userText, output,
+            reviewReference: output.paymentRequestId ? loaded.get(output.paymentRequestId)?.request.reviewReference ?? null : null,
+            ...(decision ? { decision } : {}),
+          });
+        }
+        const turn = await readTurn(resultReference);
+        return { resultReference,
+          ...(turn.decision && turn.output.paymentRequestId
+            ? { paymentRequestId: turn.output.paymentRequestId, decision: turn.decision } : {}),
+        };
+      } catch {
+        // SDK/tool exceptions can contain invoice content; keep Temporal failures private.
+        throw new Error("Jeff finance conversation failed; retry or operator recovery required.");
+      }
+    },
+
+    async reportFinanceFailure(message: FinanceChatMessage): Promise<void> {
+      if (!configuration.features.outbound) return;
+      console.warn("jeff_finance_turn_unconfirmed", { updateId: message.updateId });
+      const id = stableIdentifier("finance_failure", message.updateId);
+      if (await gbrain.findPrivateObject(id)) return;
+      await save(id, { updateId: message.updateId });
+      await dependencies.telegram.sendMessage(message.chatId,
+        "Could not confirm that your message was processed. Check the current invoice status before repeating the instruction.", message.messageId);
+    },
+
+    async deliverFinanceTurn(message: FinanceChatMessage, resultReference: string): Promise<void> {
+      if (!configuration.features.outbound) return;
+      // Do not repeat a Telegram send after an unknown result or worker crash.
+      const intent = stableIdentifier("finance_reply_intent", message.updateId);
+      if (await gbrain.findPrivateObject(intent)) return;
+      const turn = await readTurn(resultReference);
+      await save(intent, { resultReference });
+      // The human reads exactly what the model said, so chat and stored history agree.
+      const sent = await dependencies.telegram.sendMessage(message.chatId, turn.output.text, message.messageId);
+      if (turn.output.paymentRequestId) await save(financeReplyBindingId(message.chatId, sent.providerMessageId), {
+        paymentRequestId: turn.output.paymentRequestId,
+        reviewReference: turn.reviewReference ?? null,
+      });
+      await save(stableIdentifier("finance_reply_receipt", message.updateId), { providerMessageId: sent.providerMessageId });
+    },
+  };
+}
+export type FinanceChatActivities = ReturnType<typeof createFinanceChatActivities>;

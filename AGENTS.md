@@ -100,7 +100,7 @@ contracts, not business behavior.
 | Workspace | What it owns | Runtime processes | Important boundaries |
 | --- | --- | --- | --- |
 | `code/invoice-agent` | Conversational invoice intake from Telegram and MCP; analysis of text/PDF/images; creation of one Revolut, Mercury, or Wise draft | `main.ts` ingress and `worker-main.ts` Temporal worker | Creates drafts only; it cannot approve, fund, schedule, or send payments |
-| `code/invoice-email-agent` | Jeff email adapter around Invoice Agent: Gmail intake, clarification threads, finance review, callbacks, reminders, and outbox delivery | `main.ts` ingress, `worker-main.ts` worker, `scheduler-main.ts` scheduler | Not deployed; current Invoice Agent no longer exposes the legacy Jeff API required by it |
+| `code/invoice-email-agent` | Jeff email adapter around Invoice Agent: Gmail intake, clarification threads, finance review, callbacks, reminders, and outbox delivery | `main.ts` ingress, `worker-main.ts` worker, `scheduler-main.ts` scheduler | Deploys only when `JEFF_DEPLOY_ENABLED=true`, always with live effects off; the optional Invoice Agent Jeff API defaults off and requires dedicated OAuth and mailbox provisioning |
 | `code/crm-agent` | CRM outcomes from approved agents plus conversational HubSpot requests over Telegram and MCP | `main.ts` ingress and `worker-main.ts` worker | `crm.update` is narrow; `crm.converse` can expose HubSpot writes and is for approved people only |
 | `code/stripe-payment-links-agent` | Conversational Stripe access through Telegram and `ask_stripe` MCP, including Payment Link creation when allowed | `main.ts` ingress and `worker-main.ts` worker | The restricted Stripe key and employee registry grants are the authorization boundary |
 | `code/customer-facing-agent` | Respond.io Reception, Sales, and Customer Support routing and replies | one `main.ts` process containing HTTP ingress and Temporal worker | Human takeover, identity binding, grounded content, and rollout flags are fail-closed safety boundaries |
@@ -125,6 +125,8 @@ Each agent directory owns its own:
   releases with systemd and rollback.
 - `deploy/stripe-payment-links-agent/` deploys Stripe ingress and worker.
 - `deploy/customer-facing-agent/` deploys the combined customer-facing service.
+- `deploy/invoice-email-agent/` deploys Jeff's ingress, worker and scheduler
+  into their own release root with systemd and rollback.
 - Other `deploy/<agent>/` directories contain systemd units for their processes.
 
 The production workflows are not passive CI:
@@ -137,8 +139,12 @@ The production workflows are not passive CI:
   additionally gated by `STRIPE_PAYMENT_LINKS_DEPLOY_ENABLED=true`.
 - `.github/workflows/deploy-customer-facing-agent.yml` is path-filtered and
   additionally gated by `CUSTOMER_FACING_DEPLOY_ENABLED=true`.
-- Invoice Email has systemd units but intentionally has no automatic production
-  deployment workflow.
+- `.github/workflows/deploy-invoice-email-agent.yml` is path-filtered and
+  additionally gated by `JEFF_DEPLOY_ENABLED=true`. It deploys Jeff into its own
+  release root `/opt/cirqle-agents/invoice-email`, separate from Invoice and CRM,
+  and always writes its four `JEFF_*_ENABLED` flags as `false`: merging to `main`
+  can ship Jeff's code but never turns on the mailbox, webhook or outbound mail.
+  Turning those on stays an operator action on the box.
 
 Never push, merge, dispatch a workflow, run a deploy script, restart a service,
 or change a production rollout variable unless the user explicitly asks for
@@ -269,12 +275,12 @@ npm test --workspace @cirqle/customer-facing-agent
 
 Important details:
 
-- `check:invoice-agent`, `check:stripe-payment-links-agent`, and
+- `check:invoice-agent`, `check:invoice-email-agent`, `check:stripe-payment-links-agent`, and
   `check:customer-facing-agent` already include their tests.
 - `check:crm-agent` does not run CRM tests; run the explicit CRM test command for
   behavior changes.
-- Invoice Email currently has no test script. Keep changes isolated and run its
-  check, build, and config check as applicable.
+- Invoice Email includes isolated adapter contract tests. Run its check and
+  config check as applicable; the check also builds and runs those tests.
 - Tests must not require live PostgreSQL, Telegram, Temporal, GBrain, Gmail,
   Respond.io, HubSpot, Stripe MCP, Stripe API, or banking providers.
 - Run `npm run check:knip` when files, exports, dependencies, entry points, or

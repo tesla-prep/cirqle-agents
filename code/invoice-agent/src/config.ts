@@ -1,5 +1,6 @@
 import type { TemporalConnectionConfiguration } from "@cirqle/orchestration";
 import { z } from "zod";
+import { readJeffConfiguration, type JeffConfiguration } from "./jeff/config.js";
 
 const positiveInteger = z.coerce.number().int().positive();
 const MAX_INVOICE_MEDIA_BYTES = 10 * 1024 * 1024;
@@ -101,6 +102,7 @@ export interface InvoiceApiConfiguration {
 }
 
 export interface InvoiceIngressConfiguration {
+  jeff?: JeffConfiguration;
   telegramBotToken: string;
   allowedTelegramUserIds: ReadonlySet<number>;
   temporal: TemporalConfiguration;
@@ -120,6 +122,7 @@ export interface InvoiceIngressConfiguration {
 }
 
 export interface InvoiceWorkerConfiguration {
+  jeff?: JeffConfiguration;
   telegramBotToken: string;
   temporal: TemporalConfiguration;
   invoiceApi: InvoiceApiConfiguration;
@@ -188,7 +191,9 @@ export function readInvoiceIngressConfiguration(
 ): InvoiceIngressConfiguration {
   try {
     const parsed = ingressEnvironmentSchema.parse(environment);
+    const jeff = readJeffConfiguration(environment, parsed.GBRAIN_URL, parsed.GBRAIN_TIMEOUT_MS);
     return {
+      ...(jeff ? { jeff } : {}),
       telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
       allowedTelegramUserIds: parseTelegramAllowlist(
         parsed.TELEGRAM_ALLOWED_USER_IDS,
@@ -235,7 +240,9 @@ export function readInvoiceWorkerConfiguration(
 ): InvoiceWorkerConfiguration {
   try {
     const parsed = workerEnvironmentSchema.parse(environment);
+    const jeff = readJeffConfiguration(environment, parsed.GBRAIN_URL, parsed.GBRAIN_TIMEOUT_MS);
     return {
+      ...(jeff ? { jeff } : {}),
       telegramBotToken: parsed.TELEGRAM_BOT_TOKEN,
       temporal: temporalConfiguration(parsed),
       invoiceApi: {

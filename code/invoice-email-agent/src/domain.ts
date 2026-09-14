@@ -64,6 +64,7 @@ export interface RequesterReplySignal {
   mediaType: PaymentWorkflowInput["mediaType"];
   supplementalPrivateObjectId?: string;
   actorReference: string;
+  internalCorrection?: boolean;
   conversationReference?: string;
   internetMessageReference?: string;
 }
@@ -73,7 +74,8 @@ export interface FinanceDecisionSignal {
   approverReference: string;
   paymentRequestRevision: number;
   reviewReference: string;
-  decision: "process" | "reject";
+  decision: "process" | "reject" | "clarify_sender" | "correct";
+  correctionPrivateObjectId?: string;
   provider?: "revolut" | "mercury" | "wise";
 }
 

@@ -1,7 +1,8 @@
-import { OAuth2Client } from "google-auth-library";
+import type { OAuth2Client } from "google-auth-library";
 import { z } from "zod";
 
 import type { GmailConfiguration } from "./config.js";
+import { createGmailAuthentication } from "./gmail-authentication.js";
 import type {
   EmailMessage,
   EmailNewMessage,
@@ -129,11 +130,7 @@ export class GmailAdapter implements EmailProvider {
   private readonly oauth: OAuth2Client;
 
   constructor(private readonly configuration: GmailConfiguration) {
-    this.oauth = new OAuth2Client(
-      configuration.clientId,
-      configuration.clientSecret,
-    );
-    this.oauth.setCredentials({ refresh_token: configuration.refreshToken });
+    this.oauth = createGmailAuthentication(configuration);
   }
 
   async preflight(): Promise<void> {
@@ -153,13 +150,14 @@ export class GmailAdapter implements EmailProvider {
 
   async ensureWatch(): Promise<{ historyId: string; expiration: string }> {
     try {
+      if (this.configuration.intake.mode !== "push") throw new GmailAdapterError();
       const response = await this.authorizedFetch(
         `/gmail/v1/users/${encodeURIComponent(this.configuration.userId)}/watch`,
         {
           method: "POST",
           headers: { "content-type": "application/json" },
           body: JSON.stringify({
-            topicName: this.configuration.pubsubTopic,
+            topicName: this.configuration.intake.topic,
             labelIds: ["INBOX"],
             labelFilterBehavior: "include",
           }),

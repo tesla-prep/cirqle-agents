@@ -27,12 +27,17 @@ const environmentSchema = z.object({
 
   GMAIL_MAILBOX_ADDRESS: z.email(),
   GMAIL_USER_ID: z.string().trim().min(1).default("me"),
-  GMAIL_CLIENT_ID: z.string().trim().min(1).max(500),
+  GMAIL_AUTH_MODE: z.enum(["oauth", "workspace"]).default("oauth"),
+  GMAIL_CLIENT_ID: z.string().trim().min(1).max(500).optional(),
+  GMAIL_SERVICE_ACCOUNT_JSON_PATH: z.string().trim().startsWith("/").optional(),
+  GMAIL_SERVICE_ACCOUNT_EMAIL: googleServiceAccountEmail.optional(),
+  GMAIL_SEND_SCOPE: z.enum(["gmail.send", "gmail.compose"]).default("gmail.send"),
   GMAIL_CLIENT_SECRET_ENV: environmentName.default("GMAIL_CLIENT_SECRET"),
   GMAIL_REFRESH_TOKEN_ENV: environmentName.default("GMAIL_REFRESH_TOKEN"),
-  GMAIL_PUBSUB_TOPIC: gmailTopic,
-  GMAIL_PUBSUB_AUDIENCE: serviceUrl,
-  GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL: googleServiceAccountEmail,
+  GMAIL_INTAKE_MODE: z.enum(["poll", "push"]).default("push"),
+  GMAIL_PUBSUB_TOPIC: gmailTopic.optional(),
+  GMAIL_PUBSUB_AUDIENCE: serviceUrl.optional(),
+  GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL: googleServiceAccountEmail.optional(),
 
   JEFF_TELEGRAM_BOT_TOKEN_ENV: environmentName.default("JEFF_TELEGRAM_BOT_TOKEN"),
   JEFF_TELEGRAM_WEBHOOK_SECRET_ENV: environmentName.default("JEFF_TELEGRAM_WEBHOOK_SECRET"),
@@ -99,15 +104,28 @@ export interface OAuthServiceConfiguration {
   timeoutMs: number;
 }
 
-export interface GmailConfiguration {
-  mailboxAddress: string;
-  userId: string;
+type GmailAuthentication = {
+  mode: "oauth";
   clientId: string;
   clientSecret: string;
   refreshToken: string;
-  pubsubTopic: string;
-  pubsubAudience: string;
-  pubsubServiceAccountEmail: string;
+} | {
+  mode: "workspace";
+  serviceAccountJsonPath: string;
+  serviceAccountEmail: string;
+  sendScope: "gmail.send" | "gmail.compose";
+};
+
+export interface GmailConfiguration {
+  mailboxAddress: string;
+  userId: string;
+  authentication: GmailAuthentication;
+  intake: { mode: "poll" } | {
+    mode: "push";
+    topic: string;
+    audience: string;
+    serviceAccountEmail: string;
+  };
   timeoutMs: number;
   maxMessageBytes: number;
   maxAttachmentBytes: number;
@@ -207,8 +225,43 @@ export function readInvoiceEmailConfiguration(
 ): InvoiceEmailConfiguration {
   try {
     const parsed = environmentSchema.parse(environment);
-    const gmailClientSecret = readSecret(environment, parsed.GMAIL_CLIENT_SECRET_ENV);
-    const gmailRefreshToken = readSecret(environment, parsed.GMAIL_REFRESH_TOKEN_ENV);
+    let gmailIntake: GmailConfiguration["intake"] = { mode: "poll" };
+    if (parsed.GMAIL_INTAKE_MODE === "push") {
+      if (!parsed.GMAIL_PUBSUB_TOPIC || !parsed.GMAIL_PUBSUB_AUDIENCE
+        || !parsed.GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL) {
+        throw new InvoiceEmailConfigurationError();
+      }
+      gmailIntake = {
+        mode: "push",
+        topic: parsed.GMAIL_PUBSUB_TOPIC,
+        audience: parsed.GMAIL_PUBSUB_AUDIENCE,
+        serviceAccountEmail: parsed.GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL.toLowerCase(),
+      };
+    }
+    let gmailAuthentication: GmailAuthentication;
+    if (parsed.GMAIL_AUTH_MODE === "workspace") {
+      if (!parsed.GMAIL_SERVICE_ACCOUNT_JSON_PATH || !parsed.GMAIL_SERVICE_ACCOUNT_EMAIL) {
+        throw new InvoiceEmailConfigurationError();
+      }
+      gmailAuthentication = {
+        mode: "workspace",
+        serviceAccountJsonPath: parsed.GMAIL_SERVICE_ACCOUNT_JSON_PATH,
+        serviceAccountEmail: parsed.GMAIL_SERVICE_ACCOUNT_EMAIL.toLowerCase(),
+        sendScope: parsed.GMAIL_SEND_SCOPE,
+      };
+    } else {
+      if (!parsed.GMAIL_CLIENT_ID) throw new InvoiceEmailConfigurationError();
+      gmailAuthentication = {
+        mode: "oauth",
+        clientId: parsed.GMAIL_CLIENT_ID,
+        clientSecret: readSecret(environment, parsed.GMAIL_CLIENT_SECRET_ENV),
+        refreshToken: readSecret(environment, parsed.GMAIL_REFRESH_TOKEN_ENV),
+      };
+    }
+    if (parsed.GMAIL_USER_ID !== "me"
+      && parsed.GMAIL_USER_ID.toLowerCase() !== parsed.GMAIL_MAILBOX_ADDRESS.toLowerCase()) {
+      throw new InvoiceEmailConfigurationError();
+    }
     const telegramToken = telegramBotToken.parse(readSecret(environment, parsed.JEFF_TELEGRAM_BOT_TOKEN_ENV));
     const telegramWebhookSecret = readSecret(environment, parsed.JEFF_TELEGRAM_WEBHOOK_SECRET_ENV);
     if (telegramWebhookSecret.length < 32 || telegramWebhookSecret.length > 256) {
@@ -220,8 +273,9 @@ export function readInvoiceEmailConfiguration(
     const callbackSigningKey = readSecret(environment, parsed.JEFF_CALLBACK_SIGNING_KEY_ENV);
     if (callbackSigningKey.length < 32) throw new InvoiceEmailConfigurationError();
     assertDistinctSecrets([
-      gmailClientSecret,
-      gmailRefreshToken,
+      ...(gmailAuthentication.mode === "oauth"
+        ? [gmailAuthentication.clientSecret, gmailAuthentication.refreshToken]
+        : []),
       telegramToken,
       telegramWebhookSecret,
       gbrainSecret,
@@ -242,7 +296,7 @@ export function readInvoiceEmailConfiguration(
     assertTimeZone(parsed.JEFF_BUSINESS_TIME_ZONE);
     if (parsed.NODE_ENV === "production") {
       for (const url of [
-        parsed.GMAIL_PUBSUB_AUDIENCE,
+        ...(gmailIntake.mode === "push" ? [gmailIntake.audience] : []),
         parsed.GBRAIN_URL,
         parsed.INVOICE_AGENT_URL,
         parsed.JEFF_MODEL_BASE_URL,
@@ -259,12 +313,8 @@ export function readInvoiceEmailConfiguration(
       gmail: {
         mailboxAddress: parsed.GMAIL_MAILBOX_ADDRESS.toLowerCase(),
         userId: parsed.GMAIL_USER_ID,
-        clientId: parsed.GMAIL_CLIENT_ID,
-        clientSecret: gmailClientSecret,
-        refreshToken: gmailRefreshToken,
-        pubsubTopic: parsed.GMAIL_PUBSUB_TOPIC,
-        pubsubAudience: parsed.GMAIL_PUBSUB_AUDIENCE,
-        pubsubServiceAccountEmail: parsed.GMAIL_PUBSUB_SERVICE_ACCOUNT_EMAIL.toLowerCase(),
+        authentication: gmailAuthentication,
+        intake: gmailIntake,
         timeoutMs,
         maxMessageBytes: parsed.JEFF_GMAIL_MAX_MESSAGE_BYTES,
         maxAttachmentBytes: parsed.JEFF_MAX_ATTACHMENT_BYTES,

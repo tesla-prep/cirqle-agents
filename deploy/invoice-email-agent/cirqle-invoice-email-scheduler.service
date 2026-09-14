@@ -9,7 +9,7 @@ StartLimitBurst=5
 Type=simple
 User=andrey
 Group=andrey
-WorkingDirectory=/opt/cirqle-agents/current
+WorkingDirectory=/opt/cirqle-agents/invoice-email/current
 EnvironmentFile=/opt/cirqle-agents/shared/invoice-email-agent.env
 Environment=NODE_ENV=production
 RuntimeDirectory=cirqle-invoice-email-scheduler

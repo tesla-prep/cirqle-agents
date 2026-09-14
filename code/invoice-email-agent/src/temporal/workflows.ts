@@ -1,3 +1,4 @@
+export { financeChatWorkflow } from "./finance-chat-workflow.js";
 import {
   WorkflowExecutionAlreadyStartedError,
   WorkflowIdReusePolicy,
@@ -50,7 +51,7 @@ const payment = proxyActivities<PaymentActivities>({
 });
 
 export async function gmailNotificationWorkflow(
-  input: GmailNotificationWorkflowInput,
+  input?: GmailNotificationWorkflowInput,
 ): Promise<{ processedMessages: number }> {
   const messageIds = await intake.discoverGmailMessages(input);
   let processedMessages = 0;
@@ -150,6 +151,14 @@ export async function invoiceEmailWorkflow(
       return { state: view.state, submissionId: view.submissionId };
     }
 
+    let decision = financeDecisions.shift();
+    while (decision && processedCommands.has(decision.idempotencyKey)) decision = financeDecisions.shift();
+    if (decision) {
+      view = await payment.handleFinanceDecision(input, view, decision);
+      processedCommands.add(decision.idempotencyKey);
+      continue;
+    }
+
     if (view.nextAction === "requester_clarification") {
       let reply = requesterReplies.shift();
       while (reply && processedCommands.has(reply.idempotencyKey)) {
@@ -196,7 +205,7 @@ export async function invoiceEmailWorkflow(
         );
       }
       const woke = await condition(
-        () => requesterReplies.length > 0 || statusEvents.length > 0,
+        () => financeDecisions.length > 0 || requesterReplies.length > 0 || statusEvents.length > 0,
         waitMs,
       );
       if (woke) continue;
@@ -214,21 +223,6 @@ export async function invoiceEmailWorkflow(
     }
 
     if (view.nextAction === "finance_review") {
-      let decision = financeDecisions.shift();
-      while (decision && processedCommands.has(decision.idempotencyKey)) {
-        decision = financeDecisions.shift();
-      }
-      if (decision) {
-        processedCommands.add(decision.idempotencyKey);
-        if (decision.decision === "process" && !decision.provider) continue;
-        view = await payment.applyFinanceDecision(
-          input,
-          view.submissionId,
-          view.revision,
-          decision,
-        );
-        continue;
-      }
       const woke = await condition(
         () => financeDecisions.length > 0 || statusEvents.length > 0,
         input.reportingPollMs,
@@ -240,7 +234,7 @@ export async function invoiceEmailWorkflow(
     const pollMs = view.nextAction === "track_payment"
       ? input.reportingPollMs
       : input.statusPollMs;
-    const woke = await condition(() => statusEvents.length > 0, pollMs);
+    const woke = await condition(() => financeDecisions.length > 0 || statusEvents.length > 0, pollMs);
     if (!woke) view = await payment.refreshPaymentStatus(input, view.submissionId);
   }
 }
