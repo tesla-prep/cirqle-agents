@@ -71,7 +71,8 @@ export function createPaymentRequesterActivities(
 
   return {
     async initializePaymentRequest(input: PaymentWorkflowInput): Promise<JeffSubmissionView> {
-      await notifications.enqueueFinanceDocument(input);
+      // The document is posted by the projection, together with the first thing
+      // finance actually has to decide, instead of arriving on its own.
       await notifications.enqueueRequester(
         input,
         "receipt",
