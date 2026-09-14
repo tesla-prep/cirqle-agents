@@ -46,6 +46,7 @@ jobs:
       TEMPORAL_INVOICE_EMAIL_TASK_QUEUE: ${{ vars.TEMPORAL_INVOICE_EMAIL_TASK_QUEUE }}
       JEFF_GMAIL_MAILBOX_ADDRESS: ${{ vars.JEFF_GMAIL_MAILBOX_ADDRESS }}
       JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL: ${{ vars.JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL }}
+      JEFF_GMAIL_SERVICE_ACCOUNT_JSON_PATH: ${{ vars.JEFF_GMAIL_SERVICE_ACCOUNT_JSON_PATH }}
       JEFF_GMAIL_SEND_SCOPE: ${{ vars.JEFF_GMAIL_SEND_SCOPE }}
       JEFF_TELEGRAM_FINANCE_CHAT_ID: ${{ vars.JEFF_TELEGRAM_FINANCE_CHAT_ID }}
       JEFF_TELEGRAM_EMPLOYEE_CHAT_ID: ${{ vars.JEFF_TELEGRAM_EMPLOYEE_CHAT_ID }}
@@ -183,6 +184,7 @@ jobs:
             JEFF_TELEGRAM_EMPLOYEE_USER_IDS
             JEFF_GMAIL_MAILBOX_ADDRESS
             JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL
+            JEFF_GMAIL_SERVICE_ACCOUNT_JSON_PATH
             JEFF_CALLBACK_PUBLIC_URL
             JEFF_CALLBACK_SIGNING_KEY
             JEFF_CALLBACK_SIGNING_KEY_REFERENCE
@@ -209,6 +211,10 @@ jobs:
             printf 'GMAIL_MAILBOX_ADDRESS=%s\n' "$JEFF_GMAIL_MAILBOX_ADDRESS"
             printf 'GMAIL_USER_ID=me\n'
             printf 'GMAIL_SERVICE_ACCOUNT_EMAIL=%s\n' "$JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL"
+            # config-check needs a value here. At runtime the systemd drop-in
+            # overrides it with the per-unit %d credential copy, so the service
+            # user never reads the root-owned original.
+            printf 'GMAIL_SERVICE_ACCOUNT_JSON_PATH=%s\n' "$JEFF_GMAIL_SERVICE_ACCOUNT_JSON_PATH"
             printf 'GMAIL_SEND_SCOPE=%s\n' "$send_scope"
             printf 'GMAIL_INTAKE_MODE=poll\n'
             printf 'JEFF_TELEGRAM_BOT_TOKEN_ENV=JEFF_TELEGRAM_BOT_TOKEN\n'
