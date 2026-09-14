@@ -1,0 +1,279 @@
+name: Deploy Invoice Email Agent
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - code/invoice-email-agent/**
+      - code/orchestration/**
+      - code/telegram/**
+      - deploy/invoice-email-agent/**
+      - package.json
+      - package-lock.json
+      - .github/workflows/deploy-invoice-email-agent.yml
+  schedule:
+    # GBrain access tokens expire after 30 days. A weekly deployment refreshes
+    # the model credential even when main has not changed.
+    - cron: "53 3 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-invoice-email-agent-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy production services (effects disabled by default)
+    if: github.ref == 'refs/heads/main' && vars.JEFF_DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, Linux, X64, nebius-prod]
+    timeout-minutes: 15
+    environment: production
+    env:
+      SSH_HOST: ${{ vars.SSH_HOST }}
+      SSH_USER: ${{ vars.SSH_USER }}
+      SSH_PORT: ${{ vars.SSH_PORT }}
+      GBRAIN_OAUTH_TOKEN_URL: ${{ vars.GBRAIN_OAUTH_TOKEN_URL }}
+      GBRAIN_MODEL_BASE_URL: ${{ vars.GBRAIN_MODEL_BASE_URL }}
+      GBRAIN_MODEL_NAME: ${{ vars.GBRAIN_MODEL_NAME }}
+      GBRAIN_MODEL_CLIENT_ID: ${{ vars.GBRAIN_MODEL_CLIENT_ID }}
+      GBRAIN_URL: ${{ vars.GBRAIN_URL }}
+      TEMPORAL_ADDRESS: ${{ vars.TEMPORAL_ADDRESS }}
+      TEMPORAL_NAMESPACE: ${{ vars.TEMPORAL_NAMESPACE }}
+      TEMPORAL_INVOICE_EMAIL_TASK_QUEUE: ${{ vars.TEMPORAL_INVOICE_EMAIL_TASK_QUEUE }}
+      JEFF_GMAIL_MAILBOX_ADDRESS: ${{ vars.JEFF_GMAIL_MAILBOX_ADDRESS }}
+      JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL: ${{ vars.JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL }}
+      JEFF_GMAIL_SEND_SCOPE: ${{ vars.JEFF_GMAIL_SEND_SCOPE }}
+      JEFF_TELEGRAM_FINANCE_CHAT_ID: ${{ vars.JEFF_TELEGRAM_FINANCE_CHAT_ID }}
+      JEFF_TELEGRAM_EMPLOYEE_CHAT_ID: ${{ vars.JEFF_TELEGRAM_EMPLOYEE_CHAT_ID }}
+      JEFF_TELEGRAM_FINANCE_APPROVER_USER_IDS: ${{ vars.JEFF_TELEGRAM_FINANCE_APPROVER_USER_IDS }}
+      JEFF_TELEGRAM_EMPLOYEE_USER_IDS: ${{ vars.JEFF_TELEGRAM_EMPLOYEE_USER_IDS }}
+      JEFF_CALLBACK_PUBLIC_URL: ${{ vars.JEFF_CALLBACK_PUBLIC_URL }}
+      JEFF_CALLBACK_SIGNING_KEY_REFERENCE: ${{ vars.JEFF_CALLBACK_SIGNING_KEY_REFERENCE }}
+      JEFF_BUSINESS_TIME_ZONE: ${{ vars.JEFF_BUSINESS_TIME_ZONE }}
+      INVOICE_AGENT_URL: ${{ vars.INVOICE_AGENT_URL }}
+      INVOICE_AGENT_CLIENT_ID: ${{ vars.INVOICE_AGENT_CLIENT_ID }}
+      INVOICE_AGENT_PROCESSOR_CLIENT_ID: ${{ vars.INVOICE_AGENT_PROCESSOR_CLIENT_ID }}
+      GBRAIN_INVOICE_EMAIL_CLIENT_ID: ${{ vars.GBRAIN_INVOICE_EMAIL_CLIENT_ID }}
+      INVOICE_EMAIL_PORT: ${{ vars.INVOICE_EMAIL_PORT }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Verify and build
+        run: |
+          npm ci --ignore-scripts
+          npm run check:invoice-email-agent
+
+      - name: Package release
+        run: |
+          tar -czf "$RUNNER_TEMP/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz" \
+            package.json \
+            package-lock.json \
+            code/orchestration/package.json \
+            code/orchestration/dist \
+            code/telegram/package.json \
+            code/telegram/dist \
+            code/invoice-email-agent/package.json \
+            code/invoice-email-agent/dist \
+            deploy/invoice-email-agent/cirqle-invoice-email-agent.service \
+            deploy/invoice-email-agent/cirqle-invoice-email-worker.service \
+            deploy/invoice-email-agent/cirqle-invoice-email-scheduler.service
+
+      - name: Configure SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ vars.SSH_KNOWN_HOSTS }}
+        run: |
+          test -n "$SSH_HOST"
+          test -n "$SSH_USER"
+          test -n "$SSH_PORT"
+          test -n "$SSH_PRIVATE_KEY"
+          test -n "$SSH_KNOWN_HOSTS"
+          printf '%s' "$SSH_PORT" | grep -Eq '^[0-9]{1,5}$'
+
+          install -d -m 700 "$RUNNER_TEMP/ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/ssh/deploy_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/ssh/known_hosts"
+          chmod 600 "$RUNNER_TEMP/ssh/deploy_key" "$RUNNER_TEMP/ssh/known_hosts"
+
+          known_host="$SSH_HOST"
+          if [ "$SSH_PORT" != 22 ]; then
+            known_host="[$SSH_HOST]:$SSH_PORT"
+          fi
+          ssh-keygen -F "$known_host" -f "$RUNNER_TEMP/ssh/known_hosts" >/dev/null
+
+      - name: Mint GBrain model access token
+        env:
+          GBRAIN_MODEL_CLIENT_SECRET: ${{ secrets.GBRAIN_MODEL_CLIENT_SECRET }}
+        run: |
+          test -n "$GBRAIN_OAUTH_TOKEN_URL"
+          test -n "$GBRAIN_MODEL_BASE_URL"
+          test -n "$GBRAIN_MODEL_CLIENT_ID"
+          test -n "$GBRAIN_MODEL_CLIENT_SECRET"
+          printf '%s' "$GBRAIN_OAUTH_TOKEN_URL" | grep -Eq '^https://[^[:space:]]+$'
+          printf '%s' "$GBRAIN_MODEL_BASE_URL" | grep -Eq '^https://[^[:space:]]+$'
+          printf '%s' "$GBRAIN_MODEL_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
+
+          token_response="$(curl --fail-with-body --silent --show-error \
+            --request POST \
+            --data-urlencode 'grant_type=client_credentials' \
+            --data-urlencode "client_id=$GBRAIN_MODEL_CLIENT_ID" \
+            --data-urlencode "client_secret=$GBRAIN_MODEL_CLIENT_SECRET" \
+            --data-urlencode 'scope=model_invocation' \
+            "$GBRAIN_OAUTH_TOKEN_URL")"
+          model_token="$(printf '%s' "$token_response" | jq -er \
+            '.access_token | select(type == "string" and length > 0)')"
+          expires_in="$(printf '%s' "$token_response" | jq -er \
+            '.expires_in | select(type == "number")')"
+          test "$expires_in" -ge 1209600
+          echo "::add-mask::$model_token"
+          printf 'JEFF_MODEL_AUTH_TOKEN=%s\n' "$model_token" >> "$GITHUB_ENV"
+
+      - name: Deploy release
+        env:
+          TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
+          JEFF_TELEGRAM_BOT_TOKEN: ${{ secrets.JEFF_TELEGRAM_BOT_TOKEN }}
+          JEFF_TELEGRAM_WEBHOOK_SECRET: ${{ secrets.JEFF_TELEGRAM_WEBHOOK_SECRET }}
+          JEFF_CALLBACK_SIGNING_KEY: ${{ secrets.JEFF_CALLBACK_SIGNING_KEY }}
+          GBRAIN_INVOICE_EMAIL_CLIENT_SECRET: ${{ secrets.GBRAIN_INVOICE_EMAIL_CLIENT_SECRET }}
+          INVOICE_AGENT_CLIENT_SECRET: ${{ secrets.INVOICE_AGENT_CLIENT_SECRET }}
+        run: |
+          local_archive="$RUNNER_TEMP/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          runtime_env="$RUNNER_TEMP/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-runtime.env"
+          remote_archive="/tmp/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          remote_runtime_env="/tmp/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-runtime.env"
+          release_id="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$GITHUB_SHA"
+          task_queue="${TEMPORAL_INVOICE_EMAIL_TASK_QUEUE:-invoice-email-v1}"
+          port="${INVOICE_EMAIL_PORT:-8799}"
+          send_scope="${JEFF_GMAIL_SEND_SCOPE:-gmail.compose}"
+          time_zone="${JEFF_BUSINESS_TIME_ZONE:-Europe/London}"
+          ssh_options=(
+            -i "$RUNNER_TEMP/ssh/deploy_key"
+            -o BatchMode=yes
+            -o ConnectTimeout=10
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts"
+          )
+
+          umask 077
+          required_values=(
+            GBRAIN_URL
+            GBRAIN_INVOICE_EMAIL_CLIENT_ID
+            GBRAIN_INVOICE_EMAIL_CLIENT_SECRET
+            GBRAIN_MODEL_BASE_URL
+            GBRAIN_MODEL_NAME
+            JEFF_MODEL_AUTH_TOKEN
+            JEFF_TELEGRAM_BOT_TOKEN
+            JEFF_TELEGRAM_WEBHOOK_SECRET
+            JEFF_TELEGRAM_FINANCE_CHAT_ID
+            JEFF_TELEGRAM_EMPLOYEE_CHAT_ID
+            JEFF_TELEGRAM_FINANCE_APPROVER_USER_IDS
+            JEFF_TELEGRAM_EMPLOYEE_USER_IDS
+            JEFF_GMAIL_MAILBOX_ADDRESS
+            JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL
+            JEFF_CALLBACK_PUBLIC_URL
+            JEFF_CALLBACK_SIGNING_KEY
+            JEFF_CALLBACK_SIGNING_KEY_REFERENCE
+            INVOICE_AGENT_URL
+            INVOICE_AGENT_CLIENT_ID
+            INVOICE_AGENT_CLIENT_SECRET
+            INVOICE_AGENT_PROCESSOR_CLIENT_ID
+            TEMPORAL_ADDRESS
+            TEMPORAL_NAMESPACE
+            TEMPORAL_API_KEY
+          )
+          for name in "${required_values[@]}"; do
+            test -n "${!name}"
+          done
+          printf '%s' "$port" | grep -Eq '^[0-9]{1,5}$'
+
+          # Live side effects stay off. Flipping them is an operator action on
+          # the box, never a consequence of merging to main.
+          {
+            printf 'NODE_ENV=production\n'
+            printf 'INVOICE_EMAIL_HOST=127.0.0.1\n'
+            printf 'INVOICE_EMAIL_PORT=%s\n' "$port"
+            printf 'GMAIL_AUTH_MODE=workspace\n'
+            printf 'GMAIL_MAILBOX_ADDRESS=%s\n' "$JEFF_GMAIL_MAILBOX_ADDRESS"
+            printf 'GMAIL_USER_ID=me\n'
+            printf 'GMAIL_SERVICE_ACCOUNT_EMAIL=%s\n' "$JEFF_GMAIL_SERVICE_ACCOUNT_EMAIL"
+            printf 'GMAIL_SEND_SCOPE=%s\n' "$send_scope"
+            printf 'GMAIL_INTAKE_MODE=poll\n'
+            printf 'JEFF_TELEGRAM_BOT_TOKEN_ENV=JEFF_TELEGRAM_BOT_TOKEN\n'
+            printf 'JEFF_TELEGRAM_BOT_TOKEN=%s\n' "$JEFF_TELEGRAM_BOT_TOKEN"
+            printf 'JEFF_TELEGRAM_WEBHOOK_SECRET_ENV=JEFF_TELEGRAM_WEBHOOK_SECRET\n'
+            printf 'JEFF_TELEGRAM_WEBHOOK_SECRET=%s\n' "$JEFF_TELEGRAM_WEBHOOK_SECRET"
+            printf 'JEFF_TELEGRAM_FINANCE_CHAT_ID=%s\n' "$JEFF_TELEGRAM_FINANCE_CHAT_ID"
+            printf 'JEFF_TELEGRAM_EMPLOYEE_CHAT_ID=%s\n' "$JEFF_TELEGRAM_EMPLOYEE_CHAT_ID"
+            printf 'JEFF_TELEGRAM_FINANCE_APPROVER_USER_IDS=%s\n' "$JEFF_TELEGRAM_FINANCE_APPROVER_USER_IDS"
+            printf 'JEFF_TELEGRAM_EMPLOYEE_USER_IDS=%s\n' "$JEFF_TELEGRAM_EMPLOYEE_USER_IDS"
+            printf 'GBRAIN_URL=%s\n' "$GBRAIN_URL"
+            printf 'GBRAIN_INVOICE_EMAIL_CLIENT_ID=%s\n' "$GBRAIN_INVOICE_EMAIL_CLIENT_ID"
+            printf 'GBRAIN_INVOICE_EMAIL_CLIENT_SECRET_ENV=GBRAIN_INVOICE_EMAIL_CLIENT_SECRET\n'
+            printf 'GBRAIN_INVOICE_EMAIL_CLIENT_SECRET=%s\n' "$GBRAIN_INVOICE_EMAIL_CLIENT_SECRET"
+            printf 'INVOICE_AGENT_URL=%s\n' "$INVOICE_AGENT_URL"
+            printf 'INVOICE_AGENT_CLIENT_ID=%s\n' "$INVOICE_AGENT_CLIENT_ID"
+            printf 'INVOICE_AGENT_CLIENT_SECRET_ENV=INVOICE_AGENT_CLIENT_SECRET\n'
+            printf 'INVOICE_AGENT_CLIENT_SECRET=%s\n' "$INVOICE_AGENT_CLIENT_SECRET"
+            printf 'INVOICE_AGENT_PROCESSOR_CLIENT_ID=%s\n' "$INVOICE_AGENT_PROCESSOR_CLIENT_ID"
+            printf 'JEFF_MODEL_BASE_URL=%s\n' "$GBRAIN_MODEL_BASE_URL"
+            printf 'JEFF_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
+            printf 'JEFF_MODEL_AUTH_TOKEN_ENV=JEFF_MODEL_AUTH_TOKEN\n'
+            printf 'JEFF_MODEL_AUTH_TOKEN=%s\n' "$JEFF_MODEL_AUTH_TOKEN"
+            printf 'JEFF_CALLBACK_PUBLIC_URL=%s\n' "$JEFF_CALLBACK_PUBLIC_URL"
+            printf 'JEFF_CALLBACK_SIGNING_KEY_ENV=JEFF_CALLBACK_SIGNING_KEY\n'
+            printf 'JEFF_CALLBACK_SIGNING_KEY=%s\n' "$JEFF_CALLBACK_SIGNING_KEY"
+            printf 'JEFF_CALLBACK_SIGNING_KEY_REFERENCE=%s\n' "$JEFF_CALLBACK_SIGNING_KEY_REFERENCE"
+            printf 'TEMPORAL_ADDRESS=%s\n' "$TEMPORAL_ADDRESS"
+            printf 'TEMPORAL_NAMESPACE=%s\n' "$TEMPORAL_NAMESPACE"
+            printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
+            printf 'TEMPORAL_INVOICE_EMAIL_TASK_QUEUE=%s\n' "$task_queue"
+            printf 'JEFF_BUSINESS_TIME_ZONE=%s\n' "$time_zone"
+            printf 'JEFF_WORKER_HEALTH_FILE=/run/cirqle-invoice-email-worker/healthy\n'
+            printf 'JEFF_SCHEDULER_HEALTH_FILE=/run/cirqle-invoice-email-scheduler/healthy\n'
+            printf 'JEFF_INGRESS_ENABLED=false\n'
+            printf 'JEFF_CALLBACKS_ENABLED=false\n'
+            printf 'JEFF_OUTBOUND_ENABLED=false\n'
+            printf 'JEFF_LINKED_INVOICE_FETCH_ENABLED=false\n'
+          } > "$runtime_env"
+          chmod 600 "$runtime_env"
+
+          scp "${ssh_options[@]}" -P "$SSH_PORT" \
+            "$local_archive" "$SSH_USER@$SSH_HOST:$remote_archive"
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "umask 077; dd of='$remote_runtime_env' status=none; stat -c %a '$remote_runtime_env' | grep -qx 600" \
+            < "$runtime_env"
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "bash -s -- '$remote_archive' '$remote_runtime_env' '$release_id'" \
+            < deploy/invoice-email-agent/deploy.sh
+
+      - name: Clean staging files
+        if: always()
+        run: |
+          remote_archive="/tmp/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
+          remote_runtime_env="/tmp/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-runtime.env"
+          ssh_options=(
+            -i "$RUNNER_TEMP/ssh/deploy_key"
+            -o BatchMode=yes
+            -o ConnectTimeout=10
+            -o IdentitiesOnly=yes
+            -o StrictHostKeyChecking=yes
+            -o "UserKnownHostsFile=$RUNNER_TEMP/ssh/known_hosts"
+          )
+          ssh "${ssh_options[@]}" -p "$SSH_PORT" "$SSH_USER@$SSH_HOST" \
+            "rm -f '$remote_archive' '$remote_runtime_env'" || true
+          rm -f \
+            "$RUNNER_TEMP/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-runtime.env" \
+            "$RUNNER_TEMP/ssh/deploy_key"
