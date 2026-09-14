@@ -95,11 +95,14 @@ const outboxSchema = z.object({
     attempts: z.number().int().nonnegative(),
   }).strict()).max(50),
 }).strict();
+// A schedule occurrence carries paymentRequestId: null when it belongs to no
+// single request, such as the daily digest. optional() rejects null, and the
+// Zod failure surfaces as an opaque "unavailable" from the HTTP client.
 const scheduleSchema = z.object({
   replayed: z.boolean(),
   occurrence: z.object({
     occurrenceId: z.string(),
-    paymentRequestId: z.string().optional(),
+    paymentRequestId: z.string().nullish(),
     kind: z.string(),
     dueAt: z.string(),
     businessCalendarKey: z.string(),
@@ -111,7 +114,7 @@ const claimedSchedulesSchema = z.object({
   reservationToken: z.string().min(32),
   occurrences: z.array(z.object({
     occurrenceId: z.string(),
-    paymentRequestId: z.string().optional(),
+    paymentRequestId: z.string().nullish(),
     kind: z.string(),
     dueAt: z.string(),
     businessCalendarKey: z.string(),
