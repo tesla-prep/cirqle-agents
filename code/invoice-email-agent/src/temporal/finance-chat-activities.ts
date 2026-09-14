@@ -23,6 +23,10 @@ export function financeActionTargets(
   text: string,
   invoices: readonly InvoiceContext[],
   boundRequestId?: string,
+  // The invoice this chat was last talking about. A bare "yes" belongs to the
+  // question just asked, so refusing it because several invoices are open
+  // makes the assistant look broken rather than careful.
+  recentRequestId?: string,
 ): string[] {
   if (boundRequestId) return [boundRequestId];
   const normalized = text.toLocaleLowerCase();
@@ -35,8 +39,12 @@ export function financeActionTargets(
     const escaped = number.toLocaleLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     return new RegExp(`(?:^|[^\\p{L}\\p{N}]|инвойс|invoice)${escaped}(?=$|[^\\p{L}\\p{N}])`, "u").test(normalized);
   });
-  return explicit.length ? explicit.map(item => item.request.requestId)
-    : invoices.length === 1 ? [invoices[0]!.request.requestId] : [];
+  if (explicit.length) return explicit.map(item => item.request.requestId);
+  if (invoices.length === 1) return [invoices[0]!.request.requestId];
+  if (recentRequestId && invoices.some(item => item.request.requestId === recentRequestId)) {
+    return [recentRequestId];
+  }
+  return [];
 }
 
 export function createFinanceChatActivities(
@@ -70,7 +78,12 @@ export function createFinanceChatActivities(
           if (binding && !requests.some(item => item.requestId === binding.paymentRequestId)) requests.push(await gbrain.getPaymentRequest(binding.paymentRequestId));
           const invoices = await Promise.all(requests.map(async request => ({ request,
             revision: await gbrain.getPaymentRequestRevision(request.requestId) })));
-          const eligible = financeActionTargets(userText, invoices, binding?.paymentRequestId);
+          const recentRequestId = [...prior].reverse()
+            .map(turn => turn.output.paymentRequestId)
+            .find((id): id is string => typeof id === "string" && id.length > 0);
+          const eligible = financeActionTargets(
+            userText, invoices, binding?.paymentRequestId, recentRequestId,
+          );
           const loaded = new Map<string, InvoiceContext>();
           const output = await dependencies.finance.converse({
             context: { currentHumanMessage: userText,

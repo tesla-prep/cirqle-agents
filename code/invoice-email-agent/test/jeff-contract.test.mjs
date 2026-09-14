@@ -138,3 +138,16 @@ test("a payment request revision does not repeat the path id in its body", () =>
   assert.ok(body.includes("JSON.stringify(body)"), "the revision body must exclude requestId");
   assert.ok(!body.includes("JSON.stringify(input)"), "the whole input must not be sent as the body");
 });
+
+test("Markdown emphasis never reaches a plain-text supplier email", () => {
+  const view = { questions: [{ question: "Pay **USD 2,558 total** or *1,030*?" }], missingItems: [] };
+  const text = clarificationText(view);
+  assert.ok(!text.includes("**"), `asterisks leaked: ${text}`);
+  assert.ok(text.includes("USD 2,558 total"), text);
+  assert.ok(text.includes("1,030"), text);
+});
+
+test("a supplier email carries no internal reference line", () => {
+  const source = readFileSync(new URL("../src/temporal/payment-notifications.ts", import.meta.url), "utf8");
+  assert.ok(!/Reference: \$\{/.test(source), "the internal request id must not be prefixed to sender email");
+});

@@ -56,6 +56,16 @@ test("reply binding resolves an invoice but a reply to an old review cannot appr
   assert.equal((await other.activities.prepareFinanceTurn(message, [])).decision.decision, "clarify_sender");
 });
 
+test("a bare answer resolves to the invoice the chat was just discussing", () => {
+  // Refusing "да" because several invoices are open reads as a malfunction:
+  // the human is plainly answering the question Jeff just asked.
+  const invoices = [invoice("one", "1"), invoice("two", "2")];
+  assert.deepEqual(financeActionTargets("да", invoices), []);
+  assert.deepEqual(financeActionTargets("да", invoices, undefined, "two"), ["two"]);
+  // A remembered invoice that is no longer open must not be resurrected.
+  assert.deepEqual(financeActionTargets("да", invoices, undefined, "gone"), []);
+});
+
 test("invoice numbers match natural text without accidentally selecting another invoice", () => {
   assert.deepEqual(financeActionTargets("По инвойс1 уточни у отправителя", [invoice("one", "1"), invoice("two", "2")]), ["one"]);
   assert.deepEqual(financeActionTargets("invoice 1001", [invoice("one", "1"), invoice("two", "2")]), []);

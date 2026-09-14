@@ -59,9 +59,6 @@ export function createPaymentFinanceActivities(
         await notifications.enqueueRequester(input, "approved_clarification",
           stableIdentifier("notify", input.paymentRequestId, "approved", decision.reviewReference), text,
           decision.reviewReference);
-        await notifications.enqueueFinance(input, "clarification_approved",
-          stableIdentifier("notify", decision.idempotencyKey, "approved"),
-          `Invoice ${input.paymentRequestId}: the approved questions are queued for sending in the original email thread. New questions need a separate approval.`);
         return view;
       }
       if (decision.decision === "correct") {
