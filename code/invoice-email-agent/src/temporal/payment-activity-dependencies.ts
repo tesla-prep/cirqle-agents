@@ -1,4 +1,5 @@
 import type { InvoiceEmailConfiguration } from "../config.js";
+import type { FinanceChatAgent } from "../finance-chat-agent.js";
 import type {
   GBrainInvoiceClient,
   InvoiceAgentClient,
@@ -8,6 +9,7 @@ export interface PaymentDependencies {
   configuration: InvoiceEmailConfiguration;
   gbrain: GBrainInvoiceClient;
   invoiceAgent: InvoiceAgentClient;
+  finance: FinanceChatAgent;
 }
 
 export type PaymentActor = {

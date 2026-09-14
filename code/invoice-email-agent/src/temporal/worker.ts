@@ -51,7 +51,7 @@ export async function startInvoiceEmailWorker(
       activities: {
         ...createFinanceChatActivities({ configuration, gbrain, invoiceAgent, finance, telegram }),
         ...createIntakeActivities({ configuration, gmail, gbrain, classifier }),
-        ...createPaymentActivities({ configuration, gbrain, invoiceAgent }),
+        ...createPaymentActivities({ configuration, gbrain, invoiceAgent, finance }),
       },
       maxConcurrentActivityTaskExecutions: configuration.limits.maxConcurrentActivities,
     });

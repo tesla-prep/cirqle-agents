@@ -55,6 +55,7 @@ jobs:
       JEFF_CALLBACK_PUBLIC_URL: ${{ vars.JEFF_CALLBACK_PUBLIC_URL }}
       JEFF_CALLBACK_SIGNING_KEY_REFERENCE: ${{ vars.JEFF_CALLBACK_SIGNING_KEY_REFERENCE }}
       JEFF_BUSINESS_TIME_ZONE: ${{ vars.JEFF_BUSINESS_TIME_ZONE }}
+      JEFF_FINANCE_CHAT_LANGUAGE: ${{ vars.JEFF_FINANCE_CHAT_LANGUAGE }}
       INVOICE_AGENT_URL: ${{ vars.INVOICE_AGENT_URL }}
       INVOICE_AGENT_CLIENT_ID: ${{ vars.INVOICE_AGENT_CLIENT_ID }}
       INVOICE_AGENT_PROCESSOR_CLIENT_ID: ${{ vars.INVOICE_AGENT_PROCESSOR_CLIENT_ID }}
@@ -247,6 +248,7 @@ jobs:
             printf 'TEMPORAL_API_KEY=%s\n' "$TEMPORAL_API_KEY"
             printf 'TEMPORAL_INVOICE_EMAIL_TASK_QUEUE=%s\n' "$task_queue"
             printf 'JEFF_BUSINESS_TIME_ZONE=%s\n' "$time_zone"
+            printf 'JEFF_FINANCE_CHAT_LANGUAGE=%s\n' "${JEFF_FINANCE_CHAT_LANGUAGE:-English}"
             printf 'JEFF_WORKER_HEALTH_FILE=/run/cirqle-invoice-email-worker/healthy\n'
             printf 'JEFF_SCHEDULER_HEALTH_FILE=/run/cirqle-invoice-email-scheduler/healthy\n'
             printf 'JEFF_INGRESS_ENABLED=false\n'
