@@ -249,7 +249,8 @@ export class InvoiceOutboxDispatcher {
     await this.dependencies.gbrain.savePrivateObject({ privateObjectId: id,
       idempotencyKey: stableIdentifier("private_write", id),
       readerClientId: this.dependencies.configuration.gbrain.clientId,
-      mediaType: "application/json", bytes: Buffer.from(JSON.stringify({ paymentRequestId, reviewReference })),
+      // text/plain: GBrain private objects do not accept application/json.
+      mediaType: "text/plain", bytes: Buffer.from(JSON.stringify({ paymentRequestId, reviewReference })),
     });
   }
 
