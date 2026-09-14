@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 
 import { workflowSafeView } from "../dist/temporal/payment-projection.js";
@@ -114,4 +115,15 @@ test("a schedule occurrence with no payment request is accepted", () => {
   assert.equal(z.object({ paymentRequestId: z.string().optional() }).safeParse(occurrence).success, false);
   assert.equal(z.object({ paymentRequestId: z.string().nullish() }).safeParse(occurrence).success, true);
   assert.equal(z.object({ paymentRequestId: z.string().nullish() }).safeParse({}).success, true);
+});
+
+test("private objects only declare media types GBrain accepts", () => {
+  // GBrain's InvoicePrivateObjectMediaTypeSchema is a closed enum; anything
+  // else is rejected with 422 and surfaces as a generic activity failure.
+  const accepted = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain"]);
+  const source = readFileSync(new URL("../src/temporal/finance-chat-activities.ts", import.meta.url), "utf8")
+    + readFileSync(new URL("../src/outbox-dispatcher.ts", import.meta.url), "utf8");
+  for (const [, declared] of source.matchAll(/mediaType:\s*"([^"]+)"/g)) {
+    assert.ok(accepted.has(declared), `private object media type not accepted by GBrain: ${declared}`);
+  }
 });

@@ -45,7 +45,10 @@ export function createFinanceChatActivities(
   const { gbrain, configuration } = dependencies;
   const save = async (id: string, value: unknown) => await gbrain.savePrivateObject({
     privateObjectId: id, idempotencyKey: stableIdentifier("private_write", id),
-    readerClientId: configuration.gbrain.clientId, mediaType: "application/json",
+    // GBrain private objects accept only pdf, jpeg, png, webp and text/plain.
+    // This is JSON.stringify output read back with JSON.parse, so text/plain
+    // is the honest declaration; "application/json" is rejected with 422.
+    readerClientId: configuration.gbrain.clientId, mediaType: "text/plain",
     bytes: Buffer.from(JSON.stringify(value)),
   });
   const readTurn = async (id: string) => storedTurnSchema.parse(JSON.parse((await gbrain.loadPrivateObject(id)).toString("utf8")));
