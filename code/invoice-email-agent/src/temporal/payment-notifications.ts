@@ -8,13 +8,14 @@ import type {
 import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
 
-export const MISSING_ITEM_LABELS: Readonly<Record<string, string>> = {
+const MISSING_ITEM_LABELS: Readonly<Record<string, string>> = {
   supplierName: "supplier name",
   paymentRecipientName: "payment recipient name",
   amount: "invoice amount",
   currency: "invoice currency",
   paymentReference: "payment reference",
   invoiceAttachment: "invoice file as a PDF or supported image attachment",
+  invoiceDetails: "details requested in our last message",
 };
 
 function replySubject(subject: string): string {
@@ -29,6 +30,10 @@ export function missingText(items: readonly string[]): string {
   return items.length === 0
     ? ""
     : `\n\nWe still need: ${items.map(item => MISSING_ITEM_LABELS[item] ?? item).join(", ")}. Please reply in this conversation with all available details.`;
+}
+
+export function staleDecisionText(paymentRequestId: string): string {
+  return `Invoice ${paymentRequestId} has changed since that instruction. It was not applied; check the current questions and repeat the instruction.`;
 }
 
 export function clarificationText(view: JeffSubmissionView): string {
@@ -98,11 +103,33 @@ function requesterDelivery(
 
 export function createPaymentNotifications(dependencies: PaymentDependencies) {
   return {
+    async enqueueFinanceDocument(
+      input: Pick<PaymentWorkflowInput, "paymentRequestId" | "privateObjectId" | "mediaType">,
+    ): Promise<void> {
+      const extensions: Record<PaymentWorkflowInput["mediaType"], string> = {
+        "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png",
+        "image/webp": "webp", "text/plain": "txt",
+      };
+      await dependencies.gbrain.enqueueNotification({
+        paymentRequestId: input.paymentRequestId,
+        idempotencyKey: stableIdentifier("finance_document", input.paymentRequestId, input.privateObjectId),
+        category: "finance_notification", purpose: "invoice_document",
+        destinationReference: financeDestination(dependencies.configuration),
+        payload: {
+          channel: "telegram_document", chatId: dependencies.configuration.telegram.financeChatId,
+          privateObjectId: input.privateObjectId, mediaType: input.mediaType,
+          fileName: `invoice.${extensions[input.mediaType]}`,
+          caption: `Invoice: ${input.paymentRequestId}\n${input.mediaType === "text/plain" ? "Original payment request text." : "Original invoice file."} Reply to this message to ask about it or give an instruction.`,
+        },
+      });
+    },
+
     async enqueueRequester(
       input: PaymentWorkflowInput,
       purpose: string,
       idempotencyKey: string,
       text: string,
+      clarificationReference?: string,
     ): Promise<void> {
       const [request, revision] = await Promise.all([
         dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
@@ -119,7 +146,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
         category: "requester_notification",
         purpose,
         destinationReference: delivery.destinationReference,
-        payload: delivery.payload,
+        payload: { ...delivery.payload, ...(clarificationReference ? { clarificationReference } : {}) },
       });
     },
 
@@ -129,6 +156,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
       idempotencyKey: string,
       text: string,
     ): Promise<void> {
+      const request = await dependencies.gbrain.getPaymentRequest(input.paymentRequestId);
       await dependencies.gbrain.enqueueNotification({
         paymentRequestId: input.paymentRequestId,
         idempotencyKey,
@@ -139,6 +167,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
           channel: "telegram",
           chatId: dependencies.configuration.telegram.financeChatId,
           text,
+          reviewReference: request.reviewReference,
         },
       });
     },

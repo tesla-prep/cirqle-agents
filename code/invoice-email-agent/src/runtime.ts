@@ -46,7 +46,9 @@ export class InvoiceEmailRuntime {
       this.temporalCommands,
     );
     this.readiness.set("temporal", true);
-    if (this.configuration.features.ingress) await this.gmail.ensureWatch();
+    if (this.configuration.features.ingress && this.configuration.gmail.intake.mode === "push") {
+      await this.gmail.ensureWatch();
+    }
     await this.probe();
     this.readinessTimer = setInterval(() => void this.probe(), READINESS_PROBE_INTERVAL_MS);
     this.readinessTimer.unref();

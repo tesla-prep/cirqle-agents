@@ -14,8 +14,9 @@
     "start:scheduler": "node dist/scheduler-main.js",
     "config:check": "node dist/config-check.js",
     "lint": "eslint src",
+    "test": "npm run build && node --test test/*.test.mjs",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "check": "npm run lint && npm run typecheck"
+    "check": "npm run lint && npm run typecheck && npm test"
   },
   "dependencies": {
     "@cirqle/orchestration": "*",

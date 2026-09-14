@@ -28,7 +28,7 @@ export function workflowSafeView(view: JeffSubmissionView): JeffSubmissionView {
     state: view.state,
     nextAction: view.nextAction,
     missingItems: view.missingItems,
-    questions: view.questions,
+    questions: [],
     providerOptions: view.providerOptions,
     messages: [],
     duplicate: view.duplicate,
@@ -38,7 +38,7 @@ export function workflowSafeView(view: JeffSubmissionView): JeffSubmissionView {
 function requestState(view: JeffSubmissionView): PaymentRequestState {
   if (view.state === "payment_sent") return "completed";
   if (view.state === "cancelled") return "cancelled";
-  if (view.nextAction === "requester_clarification") return "awaiting_requester";
+  if (view.nextAction === "requester_clarification") return "awaiting_finance_review";
   if (view.nextAction === "finance_review") return "awaiting_finance_review";
   if (view.nextAction === "track_payment") return "placed_for_payment";
   if (view.nextAction === "operator") return "operator_required";
@@ -53,7 +53,7 @@ interface ProjectionOptions {
   requesterConversationReference?: string;
   requesterInternetMessageReference?: string;
   downstreamSubmitted?: boolean;
-  suppressClarification?: boolean;
+  invoiceSource?: { privateObjectId: string; mediaType: PaymentWorkflowInput["mediaType"] };
 }
 
 export function createPaymentProjection(
@@ -70,7 +70,22 @@ export function createPaymentProjection(
         dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
         dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId),
       ]);
-      const state = options.reason === "finance_reject" ? "rejected" : requestState(view);
+      const clarification = view.nextAction === "requester_clarification";
+      const clarificationBody = clarification ? clarificationText(view) : "";
+      const clarificationReference = clarification ? stableIdentifier(
+        "clarification", view.submissionId, String(view.revision), clarificationBody,
+        options.requesterReplyReference ?? String(currentRevision.data.clarificationReplyReference ?? "initial"),
+      ) : null;
+      if (clarificationReference) await dependencies.gbrain.savePrivateObject({
+        privateObjectId: clarificationReference,
+        idempotencyKey: stableIdentifier("private_write", clarificationReference),
+        readerClientId: dependencies.configuration.gbrain.clientId,
+        mediaType: "text/plain",
+        bytes: Buffer.from(clarificationBody),
+      });
+      const approved = clarificationReference !== null
+        && currentRevision.data.approvedClarificationReference === clarificationReference;
+      const state = approved ? "awaiting_requester" : options.reason === "finance_reject" ? "rejected" : requestState(view);
       const terminalOutcome = state === "completed"
         ? "completed" as const
         : state === "cancelled"
@@ -99,6 +114,15 @@ export function createPaymentProjection(
         submissionRevision: view.revision,
         nextAction: view.nextAction,
         missingItems: view.missingItems,
+        clarificationReference,
+        ...(options.invoiceSource ? {
+          currentInvoicePrivateObjectReference: options.invoiceSource.privateObjectId,
+          currentInvoiceMediaType: options.invoiceSource.mediaType,
+        } : {}),
+        ...(clarification ? {
+          clarificationReplyReference: options.requesterReplyReference
+            ?? currentRevision.data.clarificationReplyReference ?? "initial",
+        } : {}),
         ...(requesterReplyReferences.length > 0 ? { requesterReplyReferences } : {}),
         ...(options.downstreamSubmitted === undefined
           ? {}
@@ -127,7 +151,7 @@ export function createPaymentProjection(
         )
         && (
           !options.requesterReplyReference
-          || requesterReplyReferences.includes(options.requesterReplyReference)
+          || recentStringList(currentRevision.data.requesterReplyReferences).includes(options.requesterReplyReference)
         );
       const projected = projectionAlreadyCurrent
         ? request
@@ -148,17 +172,22 @@ export function createPaymentProjection(
             revision,
             submissionId: view.submissionId,
             ...(state === "awaiting_finance_review"
-              ? { reviewReference: stableIdentifier("review", input.paymentRequestId) }
+              ? { reviewReference: clarificationReference ?? stableIdentifier("review", input.paymentRequestId, String(view.revision)) }
               : {}),
             ...(terminalOutcome ? { terminalOutcome } : {}),
           });
 
-      if (view.nextAction === "requester_clarification" && !options.suppressClarification) {
-        await notifications.enqueueRequester(
-          input,
-          "clarification_required",
-          stableIdentifier("notify", input.paymentRequestId, "clarification", String(view.revision)),
-          clarificationText(view),
+      if (clarification && !approved) {
+        await notifications.enqueueFinance(
+          input, "clarification_review",
+          stableIdentifier("notify", input.paymentRequestId, String(clarificationReference)),
+          [
+            `Invoice: ${input.paymentRequestId}`,
+            `Sender: ${request.senderContact.email ?? "employee"}`,
+            "Invoice Agent needs the following before it can continue:",
+            clarificationBody,
+            "Check the invoice first: these details may already be there. Reply to this message with a correction or a hint where to find them. Ask to contact the sender if an email is needed. Nothing reaches the sender without your approval.",
+          ].join("\n"),
         );
       }
       if (view.nextAction === "finance_review") {
@@ -171,11 +200,14 @@ export function createPaymentProjection(
             `State: ${view.state}`,
             `Concerns: ${view.missingItems.length > 0 ? view.missingItems.join(", ") : "none reported"}`,
             `Decision needed: Choose one draft provider: ${view.providerOptions.join(", ")}.`,
-            "Use /process <request-id> <revolut|mercury|wise> or /reject <request-id>.",
+            "Reply in plain language: which bank to use, or what to check or correct. For example: create a draft in Wise. You can also ask about the invoice.",
           ].join("\n"),
         );
       }
       if (view.nextAction === "track_payment") {
+        await notifications.enqueueFinance(input, "draft_created",
+          stableIdentifier("notify", input.paymentRequestId, "finance_draft"),
+          `Invoice ${input.paymentRequestId}: bank draft created. The payment has not been sent yet.`);
         await notifications.enqueueRequester(
           input,
           "draft_placed",
@@ -245,7 +277,7 @@ export function createPaymentProjection(
         revision: {
           ...currentRevision.data,
           schemaVersion: "1",
-          readiness: "invoice_prerequisites_collected",
+          readiness: "source_available_for_invoice_agent",
         },
       });
     },

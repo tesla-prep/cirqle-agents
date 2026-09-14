@@ -45,17 +45,19 @@ export class GmailPushVerifier {
 
   async verify(request: IncomingMessage): Promise<GmailPushNotification> {
     try {
+      const intake = this.configuration.intake;
+      if (intake.mode !== "push") throw new GmailPushError();
       const authorization = request.headers.authorization;
       if (!authorization?.startsWith("Bearer ")) throw new GmailPushError();
       const token = authorization.slice("Bearer ".length).trim();
       const ticket = await this.oauth.verifyIdToken({
         idToken: token,
-        audience: this.configuration.pubsubAudience,
+        audience: intake.audience,
       });
       const payload = ticket.getPayload();
       if (
         payload?.email_verified !== true
-        || payload.email?.toLowerCase() !== this.configuration.pubsubServiceAccountEmail
+        || payload.email?.toLowerCase() !== intake.serviceAccountEmail
       ) throw new GmailPushError();
 
       const envelope = envelopeSchema.parse(await this.readJson(request));

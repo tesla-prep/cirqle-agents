@@ -1,3 +1,5 @@
+import { FinanceChatAgent } from "../finance-chat-agent.js";
+import { createFinanceChatActivities } from "./finance-chat-activities.js";
 import { fileURLToPath } from "node:url";
 
 import { connectTemporalWorker } from "@cirqle/orchestration";
@@ -25,6 +27,7 @@ export async function startInvoiceEmailWorker(
   const telegram = new TelegramAdapter(configuration.telegram);
   const gbrain = new GBrainInvoiceClient(configuration.gbrain);
   const invoiceAgent = new InvoiceAgentClient(configuration.invoiceAgent);
+  const finance = new FinanceChatAgent(configuration.model);
   const classifier = new InvoiceEmailClassifier(configuration.model);
   await Promise.all([
     gmail.preflight(),
@@ -46,6 +49,7 @@ export async function startInvoiceEmailWorker(
       taskQueue: configuration.temporal.taskQueue,
       workflowsPath: resolveWorkflowsPath(),
       activities: {
+        ...createFinanceChatActivities({ configuration, gbrain, invoiceAgent, finance, telegram }),
         ...createIntakeActivities({ configuration, gmail, gbrain, classifier }),
         ...createPaymentActivities({ configuration, gbrain, invoiceAgent }),
       },
@@ -59,6 +63,7 @@ export async function startInvoiceEmailWorker(
         gmail.close(),
         telegram.close(),
         classifier.close(),
+        finance.close(),
         connection.close(),
       ]);
     });
@@ -77,6 +82,7 @@ export async function startInvoiceEmailWorker(
       gmail.close(),
       telegram.close(),
       classifier.close(),
+      finance.close(),
       connection.close(),
     ]);
     throw error;

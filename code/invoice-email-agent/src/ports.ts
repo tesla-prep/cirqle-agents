@@ -47,8 +47,16 @@ export interface EmailProvider {
   close(): Promise<void>;
 }
 
+export interface TelegramDocument {
+  bytes: Buffer;
+  mediaType: string;
+  fileName: string;
+  caption: string;
+}
+
 export interface TelegramProvider {
   preflight(): Promise<void>;
-  sendMessage(chatId: number, text: string): Promise<{ providerMessageId: string }>;
+  sendMessage(chatId: number, text: string, replyToMessageId?: number): Promise<{ providerMessageId: string }>;
+  sendDocument(chatId: number, document: TelegramDocument): Promise<{ providerMessageId: string }>;
   close(): Promise<void>;
 }

@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { TelegramConfiguration } from "./config.js";
-import type { TelegramProvider } from "./ports.js";
+import type { TelegramDocument, TelegramProvider } from "./ports.js";
 
 const telegramResponseSchema = z.object({
   ok: z.literal(true),
@@ -26,11 +26,23 @@ export class TelegramAdapter implements TelegramProvider {
     telegramIdentitySchema.parse(await this.request("getMe", {}));
   }
 
-  async sendMessage(chatId: number, text: string): Promise<{ providerMessageId: string }> {
+  async sendMessage(chatId: number, text: string, replyToMessageId?: number): Promise<{ providerMessageId: string }> {
     const response = telegramResponseSchema.parse(await this.request("sendMessage", {
       chat_id: chatId,
       text,
+      ...(replyToMessageId ? { reply_parameters: { message_id: replyToMessageId, allow_sending_without_reply: false } } : {}),
     }));
+    return { providerMessageId: String(response.result.message_id) };
+  }
+
+  async sendDocument(chatId: number, document: TelegramDocument): Promise<{ providerMessageId: string }> {
+    const form = new FormData();
+    form.set("chat_id", String(chatId));
+    form.set("caption", document.caption);
+    form.set("document", new Blob([Uint8Array.from(document.bytes)], {
+      type: document.mediaType,
+    }), document.fileName);
+    const response = telegramResponseSchema.parse(await this.request("sendDocument", form));
     return { providerMessageId: String(response.result.message_id) };
   }
 
@@ -38,14 +50,15 @@ export class TelegramAdapter implements TelegramProvider {
     // Fetch calls are request-scoped.
   }
 
-  private async request(method: string, body: Record<string, unknown>): Promise<unknown> {
+  private async request(method: string, body: Record<string, unknown> | FormData): Promise<unknown> {
     try {
       const response = await fetch(
         `https://api.telegram.org/bot${this.configuration.botToken}/${method}`,
         {
           method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
+          ...(body instanceof FormData
+            ? { body }
+            : { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
           signal: AbortSignal.timeout(this.configuration.timeoutMs),
         },
       );

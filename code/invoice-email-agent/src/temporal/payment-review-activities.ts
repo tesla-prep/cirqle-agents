@@ -7,6 +7,7 @@ import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
 import {
   missingText,
+  staleDecisionText,
   type PaymentNotifications,
 } from "./payment-notifications.js";
 import {
@@ -30,7 +31,7 @@ export function createPaymentReviewActivities(
         input.paymentRequestId,
       );
       if (
-        paymentRequest.state !== "awaiting_finance_review"
+        !["awaiting_finance_review", "awaiting_requester"].includes(paymentRequest.state)
         || paymentRequest.revision !== decision.paymentRequestRevision
         || paymentRequest.reviewReference !== decision.reviewReference
       ) {
@@ -38,7 +39,7 @@ export function createPaymentReviewActivities(
           input,
           "stale_finance_decision",
           stableIdentifier("notify", decision.idempotencyKey, "stale"),
-          `Finance instruction for ${input.paymentRequestId} was not applied because its review revision is no longer active.`,
+          staleDecisionText(input.paymentRequestId),
         );
         return workflowSafeView(await dependencies.invoiceAgent.status(submissionId));
       }
@@ -81,11 +82,11 @@ export function createPaymentReviewActivities(
       missingItems: readonly string[],
       cycle: number,
     ): Promise<void> {
-      await notifications.enqueueRequester(
+      await notifications.enqueueFinance(
         input,
         `${kind}_reminder`,
         stableIdentifier("notify", input.paymentRequestId, kind, String(cycle)),
-        `A quick reminder about your invoice.${missingText(missingItems)}`,
+        `Invoice ${input.paymentRequestId}: waiting for details or a finance decision.${missingText(missingItems)} No reminder is sent to the sender automatically.`,
       );
     },
 

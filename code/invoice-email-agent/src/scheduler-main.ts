@@ -1,5 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 
+import { connectTemporalClient } from "@cirqle/orchestration";
+
 import {
   InvoiceEmailConfigurationError,
   readInvoiceEmailConfiguration,
@@ -11,7 +13,9 @@ import { InvoiceOutboxDispatcher } from "./outbox-dispatcher.js";
 import { getSafeErrorName } from "./safe-error-name.js";
 import { GBrainInvoiceClient } from "./service-clients.js";
 import { TelegramAdapter } from "./telegram-adapter.js";
+import { InvoiceEmailTemporalClient } from "./temporal/client.js";
 
+const GMAIL_POLL_INTERVAL_MS = 60_000;
 const GMAIL_WATCH_RENEWAL_INTERVAL_MS = 6 * 60 * 60 * 1_000;
 const GMAIL_WATCH_RETRY_INTERVAL_MS = 5 * 60 * 1_000;
 
@@ -155,9 +159,13 @@ async function run(): Promise<void> {
     gmail,
     telegram,
   });
+  const temporal = configuration.gmail.intake.mode === "poll"
+    ? await connectTemporalClient(configuration.temporal)
+    : undefined;
+  const commands = temporal ? new InvoiceEmailTemporalClient(temporal.client, configuration) : undefined;
   const healthTimer = startHealthFile(configuration.schedulerHealthFile);
   const controller = new AbortController();
-  let nextGmailWatchRenewalAt = Date.now();
+  let nextGmailCheckAt = Date.now();
   const shutdown = (signal: NodeJS.Signals): void => {
     console.info("invoice_email_scheduler_stopping", { signal });
     controller.abort();
@@ -169,14 +177,19 @@ async function run(): Promise<void> {
     while (!controller.signal.aborted) {
       if (
         configuration.features.ingress
-        && Date.now() >= nextGmailWatchRenewalAt
+        && Date.now() >= nextGmailCheckAt
       ) {
         try {
-          await gmail.ensureWatch();
-          nextGmailWatchRenewalAt = Date.now() + GMAIL_WATCH_RENEWAL_INTERVAL_MS;
+          if (commands) {
+            await commands.startGmailPoll();
+            nextGmailCheckAt = Date.now() + GMAIL_POLL_INTERVAL_MS;
+          } else {
+            await gmail.ensureWatch();
+            nextGmailCheckAt = Date.now() + GMAIL_WATCH_RENEWAL_INTERVAL_MS;
+          }
         } catch (error) {
-          console.error("gmail_watch_renewal_failed", { errorName: getSafeErrorName(error) });
-          nextGmailWatchRenewalAt = Date.now() + GMAIL_WATCH_RETRY_INTERVAL_MS;
+          console.error("gmail_intake_schedule_failed", { errorName: getSafeErrorName(error) });
+          nextGmailCheckAt = Date.now() + (commands ? GMAIL_POLL_INTERVAL_MS : GMAIL_WATCH_RETRY_INTERVAL_MS);
         }
       }
       await dispatcher.dispatchOnce();
@@ -185,7 +198,7 @@ async function run(): Promise<void> {
     }
   } finally {
     if (healthTimer) clearInterval(healthTimer);
-    await Promise.allSettled([gmail.close(), telegram.close()]);
+    await Promise.allSettled([gmail.close(), telegram.close(), temporal?.close() ?? Promise.resolve()]);
   }
 }
 

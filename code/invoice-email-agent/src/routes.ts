@@ -18,7 +18,8 @@ export function createInvoiceEmailRoutes(runtime: InvoiceEmailRuntime): InvoiceE
   return async (request, response) => {
     const path = request.url?.split("?", 1)[0] ?? "";
     if (request.method === "POST" && path === "/v1/gmail/notifications") {
-      if (!runtime.configuration.features.ingress || !runtime.temporalCommands) {
+      if (!runtime.configuration.features.ingress || !runtime.temporalCommands
+        || runtime.configuration.gmail.intake.mode !== "push") {
         json(response, 503, { error: "disabled" });
         return true;
       }
