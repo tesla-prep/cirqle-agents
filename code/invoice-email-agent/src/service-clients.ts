@@ -294,12 +294,15 @@ export class GBrainInvoiceClient {
     reviewReference?: string | null;
     terminalOutcome?: "completed" | "rejected" | "cancelled" | "operator_required" | null;
   }): Promise<PaymentRequestView> {
+    const { requestId, ...body } = input;
     const response = await this.http.jsonRequest(
-      `/v1/invoice/payment-requests/${encodeURIComponent(input.requestId)}/revisions`,
+      `/v1/invoice/payment-requests/${encodeURIComponent(requestId)}/revisions`,
       {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(input),
+        // requestId identifies the target in the path. GBrain's body schema is
+        // strict, so repeating it here is rejected as invalid input.
+        body: JSON.stringify(body),
       },
       appendPaymentRequestSchema,
     );

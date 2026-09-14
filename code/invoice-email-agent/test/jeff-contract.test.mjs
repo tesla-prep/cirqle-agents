@@ -127,3 +127,14 @@ test("private objects only declare media types GBrain accepts", () => {
     assert.ok(accepted.has(declared), `private object media type not accepted by GBrain: ${declared}`);
   }
 });
+
+test("a payment request revision does not repeat the path id in its body", () => {
+  // GBrain's AppendPaymentRequestRevisionBodySchema is .strict(): an extra
+  // requestId key is rejected with 422, which the client reports as the
+  // opaque invalid_input. Verified against production.
+  const source = readFileSync(new URL("../src/service-clients.ts", import.meta.url), "utf8");
+  const call = source.slice(source.indexOf("payment-requests/${encodeURIComponent"));
+  const body = call.slice(0, call.indexOf("appendPaymentRequestSchema"));
+  assert.ok(body.includes("JSON.stringify(body)"), "the revision body must exclude requestId");
+  assert.ok(!body.includes("JSON.stringify(input)"), "the whole input must not be sent as the body");
+});
