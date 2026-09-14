@@ -70,7 +70,6 @@ const environmentSchema = z.object({
   TEMPORAL_RPC_TIMEOUT_MS: positiveInteger.default(10_000),
 
   JEFF_BUSINESS_TIME_ZONE: z.string().trim().min(1),
-  JEFF_FINANCE_CHAT_LANGUAGE: z.string().trim().min(2).max(40).default("English"),
   JEFF_BUSINESS_HOLIDAYS: z.string().trim().default(""),
 
   JEFF_INGRESS_ENABLED: featureFlag,
@@ -139,7 +138,6 @@ export interface TelegramConfiguration {
   financeChatId: number;
   employeeUserIds: ReadonlySet<number>;
   financeApproverUserIds: ReadonlySet<number>;
-  chatLanguage: string;
   timeoutMs: number;
 }
 
@@ -328,7 +326,6 @@ export function readInvoiceEmailConfiguration(
         financeChatId: parsed.JEFF_TELEGRAM_FINANCE_CHAT_ID,
         employeeUserIds: parseTelegramIds(parsed.JEFF_TELEGRAM_EMPLOYEE_USER_IDS),
         financeApproverUserIds: parseTelegramIds(parsed.JEFF_TELEGRAM_FINANCE_APPROVER_USER_IDS),
-        chatLanguage: parsed.JEFF_FINANCE_CHAT_LANGUAGE,
         timeoutMs,
       },
       temporal: {

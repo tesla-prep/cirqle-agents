@@ -94,7 +94,6 @@ export class FinanceChatAgent {
     invoiceLabel: string;
     sender: string;
     questions: readonly string[];
-    language: string;
   }): Promise<string> {
     const agent = new Agent({
       name: "CIRQLE Jeff Clarification",
@@ -111,7 +110,7 @@ Then offer the two ways forward: they can give you the answer or point you at
 where it sits in the invoice, or you can ask the sender. End by asking whether
 to ask the sender.
 
-Write in the language named in the input. Return the message text only.`,
+Return the message text only.`,
     });
     const result = await this.runner.run(agent, JSON.stringify(input), { maxTurns: 1 });
     return String(result.finalOutput ?? "").trim();
