@@ -80,7 +80,6 @@ async function clarificationMessage(
       invoiceLabel: label,
       sender: request.senderContact.email ?? "employee",
       questions: questions.length > 0 ? questions : view.missingItems,
-      language: dependencies.configuration.telegram.chatLanguage,
     });
     if (composed) return composed;
   } catch {
