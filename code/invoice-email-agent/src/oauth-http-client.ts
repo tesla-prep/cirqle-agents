@@ -86,7 +86,7 @@ export class OAuthHttpClient {
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const token = await this.accessToken(attempt === 1);
-        const response = await fetch(new URL(path, this.baseUrl()), {
+        const response = await fetch(this.requestUrl(path), {
           ...init,
           headers: {
             ...Object.fromEntries(new Headers(init.headers).entries()),
@@ -130,7 +130,7 @@ export class OAuthHttpClient {
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const token = await this.accessToken(attempt === 1);
-        const response = await fetch(new URL(path, this.baseUrl()), {
+        const response = await fetch(this.requestUrl(path), {
           ...init,
           headers: {
             ...Object.fromEntries(new Headers(init.headers).entries()),
@@ -156,6 +156,13 @@ export class OAuthHttpClient {
     } catch (error) {
       classifyFailure(error);
     }
+  }
+
+  // A service may be mounted under a path prefix, so resolve request paths
+  // relative to the base. `new URL("/v1/x", ".../invoice/")` would drop the
+  // prefix and send the call to the host root.
+  private requestUrl(path: string): URL {
+    return new URL(path.replace(/^\/+/, ""), this.baseUrl());
   }
 
   private baseUrl(): URL {

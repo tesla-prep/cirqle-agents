@@ -94,3 +94,14 @@ test("an invoice attachment received later is shared with finance and becomes it
   assert.deepEqual(documents, [{ paymentRequestId: "request", privateObjectId: "replacement-pdf", mediaType: "application/pdf" }]);
   assert.deepEqual(projected.invoiceSource, { privateObjectId: "replacement-pdf", mediaType: "application/pdf" });
 });
+
+test("a service mounted under a path prefix keeps that prefix", () => {
+  // INVOICE_AGENT_URL is https://host/invoice on production, and request paths
+  // are written as /v1/... — joining them absolutely would hit the host root.
+  const base = new URL("https://brain.example.com/invoice/");
+  assert.equal(new URL("/v1/jeff/preflight".replace(/^\/+/, ""), base).href,
+    "https://brain.example.com/invoice/v1/jeff/preflight");
+  const root = new URL("https://brain.example.com/");
+  assert.equal(new URL("/v1/invoice/x".replace(/^\/+/, ""), root).href,
+    "https://brain.example.com/v1/invoice/x");
+});
