@@ -53,9 +53,12 @@ function fixture() {
 test("all missing-field questions go to finance before supplier contact", async () => {
   const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
   assert.equal(f.request.state, "awaiting_finance_review");
-  assert.equal(f.notifications.size, 1);
-  assert.equal([...f.notifications.values()][0].category, "finance_notification");
-  assert.match([...f.notifications.values()][0].payload.text, /SWIFT/);
+  // The invoice file and the questions about it reach finance together.
+  const posted = [...f.notifications.values()];
+  assert.equal(posted.length, 2);
+  assert.ok(posted.every(item => item.category === "finance_notification"));
+  assert.equal(posted.filter(item => item.purpose === "invoice_document").length, 1);
+  assert.match(posted.find(item => item.purpose !== "invoice_document").payload.text, /SWIFT/);
   await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 0);
 });
 

@@ -82,7 +82,7 @@ test("body-only invoices are sent as the original text file", async () => {
   await f.dispatcher.dispatchOnce();
   assert.equal(f.sends[0].document.fileName, "invoice.txt");
   assert.deepEqual(f.sends[0].document.bytes, body);
-  assert.match(f.sends[0].document.caption, /Original payment request text/);
+  assert.match(f.sends[0].document.caption, /Invoice invoice-1/);
 });
 
 test("documents cannot be read or sent to the employee chat or when outbound is disabled", async () => {

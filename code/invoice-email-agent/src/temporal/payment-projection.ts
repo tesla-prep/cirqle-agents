@@ -62,7 +62,7 @@ interface ProjectionOptions {
 export function invoiceLabel(paymentRequestId: string, facts: unknown): string {
   const number = (facts as { invoiceNumber?: unknown } | undefined)?.invoiceNumber;
   if (typeof number === "string" && number.trim()) return `Invoice ${number.trim()}`;
-  return `Invoice ${paymentRequestId.slice(-8)}`;
+  return `Invoice ${paymentRequestId.length > 12 ? paymentRequestId.slice(-8) : paymentRequestId}`;
 }
 
 // Jeff explains the blocker himself. If the model is unavailable the questions
@@ -211,6 +211,7 @@ export function createPaymentProjection(
 
       if (clarification && !approved) {
         const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+        await notifications.enqueueFinanceDocument(input, `${label}\nReply to this message to ask about it or give an instruction.`);
         await notifications.enqueueFinance(
           input, "clarification_review",
           stableIdentifier("notify", input.paymentRequestId, String(clarificationReference)),
@@ -221,18 +222,16 @@ export function createPaymentProjection(
         );
       }
       if (view.nextAction === "finance_review") {
-        await notifications.enqueueFinance(
-          input,
-          "finance_review",
-          stableIdentifier("notify", input.paymentRequestId, "finance", String(view.revision)),
-          [
-            `Finance review: ${input.paymentRequestId}`,
-            `State: ${view.state}`,
-            `Concerns: ${view.missingItems.length > 0 ? view.missingItems.join(", ") : "none reported"}`,
-            `Decision needed: Choose one draft provider: ${view.providerOptions.join(", ")}.`,
-            "Reply in plain language: which bank to use, or what to check or correct. For example: create a draft in Wise. You can also ask about the invoice.",
-          ].join("\n"),
-        );
+        // The invoice and the decision it needs travel as one message. State
+        // names and an empty concerns line told people nothing.
+        const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+        const providers = view.providerOptions.join(", ");
+        await notifications.enqueueFinanceDocument(input, [
+          `${label} — ${request.senderContact.email ?? "employee"}`,
+          view.missingItems.length > 0 ? `Concerns: ${view.missingItems.join(", ")}` : "",
+          providers ? `Which bank should the draft use: ${providers}?` : "",
+          "Reply here in plain language. You can also ask about the invoice.",
+        ].filter(Boolean).join("\n"));
       }
       if (view.nextAction === "track_payment") {
         await notifications.enqueueFinance(input, "draft_created",

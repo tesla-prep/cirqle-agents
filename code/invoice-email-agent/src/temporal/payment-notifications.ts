@@ -109,8 +109,11 @@ function requesterDelivery(
 
 export function createPaymentNotifications(dependencies: PaymentDependencies) {
   return {
+    // One idempotency key per document, so the first caller decides the caption
+    // and later calls are silently ignored rather than posting the file twice.
     async enqueueFinanceDocument(
       input: Pick<PaymentWorkflowInput, "paymentRequestId" | "privateObjectId" | "mediaType">,
+      caption?: string,
     ): Promise<void> {
       const extensions: Record<PaymentWorkflowInput["mediaType"], string> = {
         "application/pdf": "pdf", "image/jpeg": "jpg", "image/png": "png",
@@ -125,7 +128,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
           channel: "telegram_document", chatId: dependencies.configuration.telegram.financeChatId,
           privateObjectId: input.privateObjectId, mediaType: input.mediaType,
           fileName: `invoice.${extensions[input.mediaType]}`,
-          caption: `Invoice: ${input.paymentRequestId}\n${input.mediaType === "text/plain" ? "Original payment request text." : "Original invoice file."} Reply to this message to ask about it or give an instruction.`,
+          caption: (caption ?? `Invoice ${input.paymentRequestId.length > 12 ? input.paymentRequestId.slice(-8) : input.paymentRequestId}\nReply to this message to ask about it or give an instruction.`).slice(0, 1000),
         },
       });
     },

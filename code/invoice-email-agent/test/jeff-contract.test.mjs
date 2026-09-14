@@ -64,7 +64,7 @@ test("legacy missing-field findings do not block handoff; only an unavailable so
     });
     await activities.initializePaymentRequest({ paymentRequestId: "request", privateObjectId: "source", mediaType: "application/pdf",
       missingItems: ["supplierName", "amount", ...(sourceUnavailable ? ["invoiceAttachment"] : [])] });
-    assert.equal(documents[0].privateObjectId, "source");
+    assert.equal(documents.length, 0, "the document now travels with the first decision, not on its own");
     assert.equal(receipts.length, 1);
     assert.doesNotMatch(receipts[0][3], /provide|missing|supplier name|amount|Please reply/i);
     if (sourceUnavailable) {
