@@ -21,6 +21,7 @@ import {
 } from "./telegram-bot.js";
 import { cleanupStaleInvoiceMedia } from "./telegram-media.js";
 import { InvoiceTemporalClient } from "./invoice/workflow-client.js";
+import { createJeffApplication } from "./jeff/client.js";
 
 async function listen(
   server: Server,
@@ -58,6 +59,8 @@ async function run(): Promise<void> {
   const inboundMcpServer = createInvoiceInboundMcpHttpServer(
     configuration,
     mcpApplication,
+    undefined,
+    createJeffApplication(configuration, temporalConnection.client),
   );
   const logger = consoleTelegramIngressLogger;
   const bot = createInvoiceTelegramBot({

@@ -9,6 +9,9 @@ import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
 import type { InvoiceIngressConfiguration } from "./config.js";
 import type { InvoiceMcpApplication } from "./invoice-mcp-application.js";
 import { invoiceQuestionSchema } from "./mcp-contracts.js";
+import { handleJeffRequest } from "./jeff/http.js";
+import { JeffOAuthAuthenticator } from "./jeff/auth.js";
+import type { JeffInvoiceApplication } from "./jeff/application.js";
 
 const MCP_PATH = "/mcp";
 const MAX_REQUEST_BODY_BYTES = 512 * 1024;
@@ -145,7 +148,9 @@ export function createInvoiceInboundMcpHttpServer(
   configuration: InvoiceIngressConfiguration,
   application: InvoiceMcpApplication,
   registry?: EmployeeRegistry,
+  jeffApplication?: JeffInvoiceApplication,
 ) {
+  const jeffAuthenticator = configuration.jeff ? new JeffOAuthAuthenticator(configuration.jeff) : undefined;
   const employeeRegistry =
     registry ??
     new EmployeeMcpAccessRegistry({
@@ -159,6 +164,10 @@ export function createInvoiceInboundMcpHttpServer(
   return createServer((request, response) => {
     void (async () => {
       try {
+        if (await handleJeffRequest({ request, response,
+          ...(jeffApplication ? { application: jeffApplication } : {}),
+          ...(jeffAuthenticator ? { authenticator: jeffAuthenticator } : {}),
+        })) return;
         if (request.url?.split("?")[0] !== MCP_PATH) {
           response
             .writeHead(404, { "content-type": "application/json" })

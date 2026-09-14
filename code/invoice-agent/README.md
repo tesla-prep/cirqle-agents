@@ -70,8 +70,58 @@ Revolut создаёт payment draft, Mercury — запрос платежа в
   `queued`, `analyzing` и `creating_draft` не определяют смысл следующей
   пользовательской реплики.
 
-Отдельного MCP-процесса, Jeff API, legacy recognition workflow и старых
-`submit/status/clarify/provider/cancel` MCP tools нет.
+Отдельного MCP-процесса, legacy recognition workflow и старых
+`submit/status/clarify/provider/cancel` MCP tools нет. Опциональный HTTP API
+`/v1/jeff/*` подключает email adapter к тому же разговорному runtime.
+
+## Jeff email adapter
+
+По умолчанию `JEFF_API_ENABLED=false`. При включении ingress обслуживает
+`GET /v1/jeff/preflight`, `GET /v1/jeff/submissions/{id}:status` и POST-команды
+`submit`, `answer`, `choose-provider`, `cancel`, `provider-status` на том же
+порту, что `/mcp`. Employee MCP token не заменяет service OAuth.
+
+```text
+Jeff → authenticated command → private GBrain command + revision
+                                  ↓
+                       Temporal command workflow
+                                  ↓
+                     Invoice Agent worker / runtime
+                                  ↓
+             private result → tracked draft → status outbox → Jeff
+```
+
+`submit` сохраняет исходник и запрашивает finance review. Только отдельная
+`choose-provider` разрешает выбранный банк; runtime проверяет это разрешение
+перед банковским вызовом. Свободный ответ отправителя не меняет банк. Вопросы
+возвращаются как `requester_clarification` и продолжают ту же source revision.
+Команда, результат и timestamp сохраняются до публикации callback; повторы
+используют те же IDs и provider receipts. В историю Temporal попадают только
+opaque command references. Исчерпание повторов переводит запрос оператору.
+
+В ingress и worker задайте отдельную processor identity:
+
+```sh
+export JEFF_API_ENABLED='true'
+export GBRAIN_JEFF_PROCESSOR_CLIENT_ID='gbrain_cl_<64 hex>'
+export GBRAIN_JEFF_PROCESSOR_CLIENT_SECRET='deployment secret'
+export JEFF_OAUTH_CLIENT_IDS='gbrain_cl_<Jeff caller 64 hex>'
+# Optional: only an independently configured read-only status reporter.
+export INVOICE_STATUS_REPORTER_OAUTH_CLIENT_IDS='gbrain_cl_<reporter 64 hex>'
+```
+
+Processor не совпадает с caller или reporter. Его OAuth credentials используются
+только для GBrain target records. Банковские credentials остаются в worker.
+В Jeff `INVOICE_AGENT_PROCESSOR_CLIENT_ID` должен совпадать с этим processor,
+а `INVOICE_AGENT_CLIENT_ID` — с caller allowlist. Jeff сохраняет caller ID в
+initial submission revision; прежние submissions без этого поля не принимаются.
+Worker и ingress должны иметь одинаковый флаг и processor ID.
+
+`provider-status` принимает только отдельную reporter identity, текущую revision,
+совпадающий draft и timestamp новее последнего наблюдения (допуск часов вперёд —
+60 секунд). Автоматического bank status reconciler в этом репозитории нет.
+Черновик не считается оплатой. После черновика отмена через Jeff запрещена.
+Налоги, W-9/W-8 и проверка обязательства этим adapter не реализуются.
 
 Доступные команды:
 
@@ -168,3 +218,7 @@ Model Gateway и принимает ограниченные inline PDF/image in
 Worker закрывают Temporal connections при `SIGINT` и
 `SIGTERM`. Production units и порядок безопасного rollout описаны в
 [systemd runbook](docs/systemd-runbook.md).
+
+Jeff также принимает `answer` до выбора банка: правка сохраняется в разговоре,
+а запрос остаётся на finance review. Банковский runtime запускается только после
+явного `choose-provider`; правка сама по себе не разрешает создание draft.

@@ -12,6 +12,8 @@ import { InvoiceDraftToolService } from "../invoice-draft-tool.js";
 import { PostgresPaymentDraftDatabase } from "../payment-providers/database.js";
 import { DirectInvoicePaymentDraftGateway } from "../payment-providers/gateway.js";
 import { createInvoiceActivities } from "./activities.js";
+import { createJeffActivities } from "../jeff/processing.js";
+import { JeffGBrainClient } from "../jeff/gbrain-client.js";
 
 export interface InvoiceWorkerHandle {
   completion: Promise<void>;
@@ -52,12 +54,19 @@ export async function startInvoiceWorker(
       telegramBot: new Bot(configuration.telegramBotToken),
       modelName: configuration.gbrainModelName,
     });
+    const jeffTarget = configuration.jeff
+      ? new JeffGBrainClient(configuration.jeff.processorApi, configuration.jeff.processorApi.clientId)
+      : undefined;
+    await jeffTarget?.preflight();
     const worker = await Worker.create({
       connection,
       namespace: configuration.temporal.namespace,
       taskQueue: configuration.temporal.invoiceTaskQueue,
       workflowsPath: resolveWorkflowsPath(),
-      activities,
+      activities: {
+        ...activities,
+        ...(jeffTarget ? createJeffActivities({ target: jeffTarget, invoiceApi, runtime }) : {}),
+      },
       maxConcurrentActivityTaskExecutions:
         configuration.limits.maxConcurrentActivities,
     });
