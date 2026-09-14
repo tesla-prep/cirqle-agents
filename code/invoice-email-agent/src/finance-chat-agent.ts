@@ -87,6 +87,36 @@ export class FinanceChatAgent {
     const result = await this.runner.run(agent, JSON.stringify(input.context), { maxTurns: 8 });
     return financeChatOutputSchema.parse(result.finalOutput);
   }
+  // Invoice Agent's questions are written for a supplier. Posting them verbatim
+  // into the finance chat reads as boilerplate addressed to the wrong person,
+  // so Jeff explains the blocker in his own words instead.
+  async composeClarification(input: {
+    invoiceLabel: string;
+    sender: string;
+    questions: readonly string[];
+    language: string;
+  }): Promise<string> {
+    const agent = new Agent({
+      name: "CIRQLE Jeff Clarification",
+      model: this.configuration.modelName,
+      instructions: `You are Jeff, CIRQLE's finance assistant, writing one short
+message to your finance team in Telegram. Invoice Agent cannot finish an invoice
+and needs the information below.
+
+Explain in your own words what is missing and why it blocks the payment draft.
+Do not copy the supplier-facing wording, do not greet, do not thank anyone, and
+do not invent facts beyond what you are given. Two or three sentences.
+
+Then offer the two ways forward: they can give you the answer or point you at
+where it sits in the invoice, or you can ask the sender. End by asking whether
+to ask the sender.
+
+Write in the language named in the input. Return the message text only.`,
+    });
+    const result = await this.runner.run(agent, JSON.stringify(input), { maxTurns: 1 });
+    return String(result.finalOutput ?? "").trim();
+  }
+
   async inspectSource(mediaType: string, bytes: Buffer): Promise<string> {
     const dataUrl = `data:${mediaType};base64,${bytes.toString("base64")}`;
     const content: Array<

@@ -1,6 +1,7 @@
 import type {
   JeffSubmissionView,
   PaymentRequestState,
+  PaymentRequestView,
   PaymentWorkflowInput,
 } from "../domain.js";
 import { stableIdentifier } from "../identifiers.js";
@@ -54,6 +55,38 @@ interface ProjectionOptions {
   requesterInternetMessageReference?: string;
   downstreamSubmitted?: boolean;
   invoiceSource?: { privateObjectId: string; mediaType: PaymentWorkflowInput["mediaType"] };
+}
+
+// A 64-character hex id is unusable in conversation. Prefer the supplier's own
+// invoice number and fall back to a short handle of the request id.
+export function invoiceLabel(paymentRequestId: string, facts: unknown): string {
+  const number = (facts as { invoiceNumber?: unknown } | undefined)?.invoiceNumber;
+  if (typeof number === "string" && number.trim()) return `Invoice ${number.trim()}`;
+  return `Invoice ${paymentRequestId.slice(-8)}`;
+}
+
+// Jeff explains the blocker himself. If the model is unavailable the questions
+// still have to reach people, so fall back to the raw list rather than nothing.
+async function clarificationMessage(
+  dependencies: PaymentDependencies,
+  label: string,
+  request: PaymentRequestView,
+  view: JeffSubmissionView,
+  fallbackBody: string,
+): Promise<string> {
+  const questions = view.questions.map(item => item.question.trim()).filter(Boolean);
+  try {
+    const composed = await dependencies.finance.composeClarification({
+      invoiceLabel: label,
+      sender: request.senderContact.email ?? "employee",
+      questions: questions.length > 0 ? questions : view.missingItems,
+      language: dependencies.configuration.telegram.chatLanguage,
+    });
+    if (composed) return composed;
+  } catch {
+    // A model outage must not silence the request for information.
+  }
+  return fallbackBody;
 }
 
 export function createPaymentProjection(
@@ -178,16 +211,14 @@ export function createPaymentProjection(
           });
 
       if (clarification && !approved) {
+        const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
         await notifications.enqueueFinance(
           input, "clarification_review",
           stableIdentifier("notify", input.paymentRequestId, String(clarificationReference)),
           [
-            `Invoice: ${input.paymentRequestId}`,
-            `Sender: ${request.senderContact.email ?? "employee"}`,
-            "Invoice Agent needs the following before it can continue:",
-            clarificationBody,
-            "Check the invoice first: these details may already be there. Reply to this message with a correction or a hint where to find them. Ask to contact the sender if an email is needed. Nothing reaches the sender without your approval.",
-          ].join("\n"),
+            `${label} — ${request.senderContact.email ?? "employee"}`,
+            await clarificationMessage(dependencies, label, request, view, clarificationBody),
+          ].join("\n\n"),
         );
       }
       if (view.nextAction === "finance_review") {

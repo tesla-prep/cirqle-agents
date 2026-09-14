@@ -3,7 +3,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import { z } from "zod";
 
-import { workflowSafeView } from "../dist/temporal/payment-projection.js";
+import { invoiceLabel, workflowSafeView } from "../dist/temporal/payment-projection.js";
 import { clarificationText, missingText, createPaymentNotifications } from "../dist/temporal/payment-notifications.js";
 import { createPaymentRequesterActivities } from "../dist/temporal/payment-requester-activities.js";
 
@@ -150,4 +150,11 @@ test("Markdown emphasis never reaches a plain-text supplier email", () => {
 test("a supplier email carries no internal reference line", () => {
   const source = readFileSync(new URL("../src/temporal/payment-notifications.ts", import.meta.url), "utf8");
   assert.ok(!/Reference: \$\{/.test(source), "the internal request id must not be prefixed to sender email");
+});
+
+test("an invoice is labelled by its own number, not a 64-character id", () => {
+  const id = "payment_request_4ae686c10fd3ccffa6878e1728be3b76ec8feff01acfdd74";
+  assert.equal(invoiceLabel(id, { invoiceNumber: "test3" }), "Invoice test3");
+  assert.equal(invoiceLabel(id, { invoiceNumber: "  " }), "Invoice 1acfdd74");
+  assert.equal(invoiceLabel(id, undefined), "Invoice 1acfdd74");
 });
