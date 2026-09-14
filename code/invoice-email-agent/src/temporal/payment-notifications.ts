@@ -36,8 +36,14 @@ export function staleDecisionText(paymentRequestId: string): string {
   return `Invoice ${paymentRequestId} has changed since that instruction. It was not applied; check the current questions and repeat the instruction.`;
 }
 
+// Invoice Agent writes questions in Markdown. A plain-text email shows the
+// asterisks literally, so "**USD 2,558 total**" reaches the sender as noise.
+function plainText(value: string): string {
+  return value.replace(/\*\*(.+?)\*\*/g, "$1").replace(/(^|\s)\*(\S.*?)\*(?=\s|$)/g, "$1$2");
+}
+
 export function clarificationText(view: JeffSubmissionView): string {
-  const questions = view.questions.map(item => item.question.trim()).filter(Boolean);
+  const questions = view.questions.map(item => plainText(item.question).trim()).filter(Boolean);
   return questions.length > 0
     ? `Thanks — we are reviewing your invoice. To continue, please answer: ${questions.join(" ")}`
     : `Thanks — we are reviewing your invoice.${missingText(view.missingItems)}`;
@@ -135,11 +141,9 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
         dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
         dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId),
       ]);
-      const delivery = requesterDelivery(
-        request,
-        revision,
-        `Reference: ${input.paymentRequestId}\n\n${text}`,
-      );
+      // The sender gets no internal identifier: replies are matched by email
+      // thread, and the id means nothing to them.
+      const delivery = requesterDelivery(request, revision, text);
       await dependencies.gbrain.enqueueNotification({
         paymentRequestId: input.paymentRequestId,
         idempotencyKey,

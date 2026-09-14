@@ -170,7 +170,7 @@ export class InvoiceOutboxDispatcher {
         category: "finance_notification", purpose: "clarification_sent",
         destinationReference: stableIdentifier("telegram", String(this.dependencies.configuration.telegram.financeChatId)),
         payload: { channel: "telegram", chatId: this.dependencies.configuration.telegram.financeChatId,
-          text: `Invoice ${delivery.paymentRequestId}: the approved clarification was sent in the original email thread.`,
+          text: `Invoice ${delivery.paymentRequestId}: your questions were emailed to the sender.`,
           reviewReference: email.data.clarificationReference ?? null,
         },
       });
