@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { z } from "zod";
 
 import { workflowSafeView } from "../dist/temporal/payment-projection.js";
 import { clarificationText, missingText, createPaymentNotifications } from "../dist/temporal/payment-notifications.js";
@@ -104,4 +105,13 @@ test("a service mounted under a path prefix keeps that prefix", () => {
   const root = new URL("https://brain.example.com/");
   assert.equal(new URL("/v1/invoice/x".replace(/^\/+/, ""), root).href,
     "https://brain.example.com/v1/invoice/x");
+});
+
+test("a schedule occurrence with no payment request is accepted", () => {
+  // GBrain answers 200 with paymentRequestId: null for the daily digest.
+  // z.string().optional() rejects null, and the client reports "unavailable".
+  const occurrence = { paymentRequestId: null };
+  assert.equal(z.object({ paymentRequestId: z.string().optional() }).safeParse(occurrence).success, false);
+  assert.equal(z.object({ paymentRequestId: z.string().nullish() }).safeParse(occurrence).success, true);
+  assert.equal(z.object({ paymentRequestId: z.string().nullish() }).safeParse({}).success, true);
 });
