@@ -154,7 +154,10 @@ test -f "$RELEASE_DIR/code/customer-facing-agent/dist/config-check.js" || fail "
 test -f "$RELEASE_DIR/deploy/customer-facing-agent/cirqle-customer-facing-agent.service" || fail "systemd unit is missing"
 (
   cd "$RELEASE_DIR"
-  npm ci --omit=dev --ignore-scripts
+  npm_install_cache="$(mktemp -d "${TMPDIR:-/tmp}/cirqle-npm-cache.XXXXXX")"
+  trap 'rm -rf "$npm_install_cache"' EXIT
+  trap 'exit 1' HUP INT TERM
+  npm ci --omit=dev --ignore-scripts --cache "$npm_install_cache"
 )
 node --env-file="$ENV_PATH" "$RELEASE_DIR/code/customer-facing-agent/dist/config-check.js"
 
@@ -188,11 +191,10 @@ wait_for_service || fail "service did not become ready"
 release_ready=1
 echo "[customer-facing-deploy] release $RELEASE_ID is active"
 
-active_release="$(readlink "$CURRENT_LINK" 2>/dev/null || true)"
+active_release="$(readlink -e "$CURRENT_LINK")"
+# Health checks passed: keep only releases referenced by the active links.
 find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d \
-  -name '[0-9]*-[0-9]*-[0-9a-f]*' -printf '%T@ %f\n' \
-  | sort -nr \
-  | awk 'NR > 5 { print $2 }' \
+  -name '[0-9]*-[0-9]*-[0-9a-f]*' -printf '%f\n' \
   | while IFS= read -r old_release; do
       old_release_path="$RELEASES_DIR/$old_release"
       if [ "$old_release_path" != "$active_release" ]; then
