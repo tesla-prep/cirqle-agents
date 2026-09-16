@@ -344,7 +344,10 @@ test -f "$RELEASE_DIR/deploy/crm-agent/cirqle-crm-worker.service" || fail "CRM W
 
 (
   cd "$RELEASE_DIR"
-  npm ci --omit=dev --ignore-scripts
+  npm_install_cache="$(mktemp -d "${TMPDIR:-/tmp}/cirqle-npm-cache.XXXXXX")"
+  trap 'rm -rf "$npm_install_cache"' EXIT
+  trap 'exit 1' HUP INT TERM
+  npm ci --omit=dev --ignore-scripts --cache "$npm_install_cache"
 )
 
 node --env-file="$INGRESS_ENV_PATH" \
@@ -483,12 +486,11 @@ fi
 
 echo "[cirqle-agents-deploy] release $RELEASE_ID is active"
 
-active_invoice_release="$(readlink "$CURRENT_LINK" 2>/dev/null || true)"
-active_crm_release="$(readlink "$CRM_CURRENT_LINK" 2>/dev/null || true)"
+active_invoice_release="$(readlink -e "$CURRENT_LINK")"
+active_crm_release="$(readlink -e "$CRM_CURRENT_LINK")"
+# Health checks passed: keep only releases referenced by the active links.
 find "$RELEASES_DIR" -mindepth 1 -maxdepth 1 -type d \
-  -name '[0-9]*-[0-9]*-[0-9a-f]*' -printf '%T@ %f\n' \
-  | sort -nr \
-  | awk 'NR > 5 { print $2 }' \
+  -name '[0-9]*-[0-9]*-[0-9a-f]*' -printf '%f\n' \
   | while IFS= read -r old_release; do
       old_release_path="$RELEASES_DIR/$old_release"
       if [ "$old_release_path" != "$active_invoice_release" ] \
