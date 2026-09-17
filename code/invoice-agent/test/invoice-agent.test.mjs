@@ -195,11 +195,11 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     );
     assert.match(
       runtime.agent.instructions,
-      /If the bank, amount, currency, payment recipient, or recipient type is missing/,
+      /If the bank, amount, currency, payment recipient, or recipient type is missing\s+or ambiguous/,
     );
     assert.match(
       runtime.agent.instructions,
-      /ask one concise clarification question before calling the bank tool/,
+      /ask one concise clarification message covering all such core items/,
     );
     assert.match(
       runtime.agent.instructions,
@@ -207,13 +207,21 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     );
     assert.match(
       runtime.agent.instructions,
-      /re-read the original invoice\s+specifically for those fields/,
+      /When a bank tool returns missingFields or invalidFields, treat the complete\s+returned set as one batch/,
     );
     assert.match(
       runtime.agent.instructions,
-      /If those values are not present, ask the user/,
+      /Re-read the original invoice for every reported\s+field/,
     );
-    assert.match(runtime.agent.instructions, /call the tool again with the values found/);
+    assert.match(
+      runtime.agent.instructions,
+      /ask about every unresolved\s+item in one message/,
+    );
+    assert.match(
+      runtime.agent.instructions,
+      /Never ask about them one at a time or defer an item already\s+reported by the tool to a later turn/,
+    );
+    assert.match(runtime.agent.instructions, /call the tool again\s+with the values found/);
     assert.match(runtime.agent.instructions, /free-form conversation context/);
     assert.match(runtime.agent.instructions, /Never copy internal error\s+messages mechanically/);
     assert.match(runtime.agent.instructions, /only when the bank tool\s+confirms success/);
