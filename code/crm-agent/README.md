@@ -65,6 +65,10 @@ Use `code/crm-agent/.env.example` as the deployment configuration reference. Var
 
 Approved-agent calls never return model prose. A completed call returns the structured Learning Center capability evidence; absence of tool evidence fails the run. Telegram runs can observe and chain official HubSpot tool results before producing bounded natural language, retain the exchange durably for the next turn, and require no commands or internal response markers.
 
+The model can use up to 50 sequential turns within a ten-minute run. Individual MCP requests keep their own two-minute timeout. HubSpot questions that need discovery before the answer — pipelines, then stages, then deals — spend several turns on shape before they spend any on the result, so the budget is sized for that walk rather than for a single lookup.
+
+Separate chats and separate MCP requests have no application-level concurrency cap; Temporal admits them independently and queues work when runtime capacity is occupied. One chat still processes one turn at a time to preserve conversational order, and a repeated `requestId` still replays rather than running twice.
+
 Ingress serves Telegram and inbound MCP, then submits work to Temporal. A separate CRM worker owns model and HubSpot MCP connections. Approved outcomes use bounded activity retries under their stable outcome identity. Interactive turns are not automatically retried because an official HubSpot write may have completed before an activity lost its result.
 
 `review_required` means the capability performed no contact or task mutation. A task is created or updated only when owner, channel, and time are all present.

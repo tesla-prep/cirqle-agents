@@ -1,4 +1,4 @@
-import { BoundedRunAdmission } from "./admission.js";
+import { SingleRunPerKeyAdmission } from "./admission.js";
 import type { CrmAgentConfiguration } from "./config.js";
 import type {
   ConversationOutcome,
@@ -32,16 +32,12 @@ export type TelegramResult =
   | { kind: "busy" };
 
 export class CrmApplication {
-  private readonly admission: BoundedRunAdmission;
+  private readonly admission = new SingleRunPerKeyAdmission();
 
   constructor(
     private readonly configuration: CrmAgentConfiguration,
     private readonly temporal: CrmTemporalClient,
-  ) {
-    this.admission = new BoundedRunAdmission(
-      configuration.limits.maxConcurrentRuns,
-    );
-  }
+  ) {}
 
   isTelegramMessageAuthorized(input: Pick<
     TelegramText,

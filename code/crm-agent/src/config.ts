@@ -106,10 +106,9 @@ const environmentSchema = z
     CRM_AGENT_PORT: z.coerce.number().int().min(1).max(65_535).default(8789),
     CRM_AGENT_BEARER_CLIENTS: z.string().trim().min(1).optional(),
     CRM_AGENT_ACCESS_REGISTRY_DATABASE_URL: z.string().trim().min(1).optional(),
-    CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(20).default(6),
+    CRM_AGENT_MAX_MODEL_TURNS: positiveInteger.max(50).default(50),
     CRM_AGENT_MCP_TIMEOUT_MS: positiveInteger.default(120_000),
-    CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(180_000),
-    CRM_AGENT_MAX_CONCURRENT_RUNS: positiveInteger.max(100).default(2),
+    CRM_AGENT_RUN_TIMEOUT_MS: positiveInteger.default(600_000),
     CRM_AGENT_CLARIFICATION_TTL_MS: positiveInteger.default(30 * 60 * 1_000),
     CRM_AGENT_MAX_TEXT_CHARACTERS: positiveInteger.max(100_000).default(20_000),
     CRM_AGENT_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
@@ -187,7 +186,6 @@ export type CrmAgentConfiguration = {
     maxModelTurns: number;
     mcpTimeoutMs: number;
     runTimeoutMs: number;
-    maxConcurrentRuns: number;
     clarificationTtlMs: number;
     maxTextCharacters: number;
     reconciliationIntervalMs: number;
@@ -347,7 +345,6 @@ export function readCrmAgentConfiguration(
         maxModelTurns: parsed.CRM_AGENT_MAX_MODEL_TURNS,
         mcpTimeoutMs: parsed.CRM_AGENT_MCP_TIMEOUT_MS,
         runTimeoutMs: parsed.CRM_AGENT_RUN_TIMEOUT_MS,
-        maxConcurrentRuns: parsed.CRM_AGENT_MAX_CONCURRENT_RUNS,
         clarificationTtlMs: parsed.CRM_AGENT_CLARIFICATION_TTL_MS,
         maxTextCharacters: parsed.CRM_AGENT_MAX_TEXT_CHARACTERS,
         reconciliationIntervalMs: parsed.CRM_AGENT_RECONCILIATION_INTERVAL_MS,
