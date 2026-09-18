@@ -60,7 +60,7 @@ const { processApprovedOutcome } = proxyActivities<
   },
 });
 
-const { processTelegramTurn } = proxyActivities<
+const { processTelegramTurn: processTelegramTurnLegacy } = proxyActivities<
   Pick<CrmWorkflowActivities, "processTelegramTurn">
 >({
   startToCloseTimeout: "4 minutes",
@@ -68,11 +68,27 @@ const { processTelegramTurn } = proxyActivities<
   retry: { maximumAttempts: 1 },
 });
 
-const { processMcpConversation } = proxyActivities<
+const { processTelegramTurn: processTelegramTurnExtended } = proxyActivities<
+  Pick<CrmWorkflowActivities, "processTelegramTurn">
+>({
+  startToCloseTimeout: "10 minutes",
+  scheduleToCloseTimeout: "11 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+const { processMcpConversation: processMcpConversationLegacy } = proxyActivities<
   Pick<CrmWorkflowActivities, "processMcpConversation">
 >({
   startToCloseTimeout: "4 minutes",
   scheduleToCloseTimeout: "5 minutes",
+  retry: { maximumAttempts: 1 },
+});
+
+const { processMcpConversation: processMcpConversationExtended } = proxyActivities<
+  Pick<CrmWorkflowActivities, "processMcpConversation">
+>({
+  startToCloseTimeout: "10 minutes",
+  scheduleToCloseTimeout: "11 minutes",
   retry: { maximumAttempts: 1 },
 });
 
@@ -152,6 +168,7 @@ const CRM_DURABLE_RECONCILIATION_PATCH = "crm-durable-reconciliation-v1";
 const DEFAULT_CRM_RECONCILIATION_TASK_QUEUE = "crm-reconciliation-v1";
 const CRM_REVIEW_ALL_BATCHES_V4_PATCH = "crm-review-all-batches-v4";
 const CRM_REVIEW_CURRENT_VERSION_V5_PATCH = "crm-review-current-version-v5";
+const CRM_EXTENDED_MODEL_RUN_PATCH = "crm-extended-model-run-v1";
 const MAX_RECENT_DELTA_FAILURES = 100;
 
 type CrmBacklogProcessingEvent =
@@ -220,6 +237,9 @@ export async function crmApprovedOutcomeWorkflow(
 export async function crmMcpConversationWorkflow(
   input: CrmMcpConversationWorkflowInput,
 ): Promise<CrmRunResult> {
+  const processMcpConversation = patched(CRM_EXTENDED_MODEL_RUN_PATCH)
+    ? processMcpConversationExtended
+    : processMcpConversationLegacy;
   return await processMcpConversation({
     ...input,
     outcomeId: `mcp-${input.clientId}-${input.requestId}`,
@@ -1083,6 +1103,9 @@ export async function crmReconciliationWorkflow(
 export async function crmTelegramConversationWorkflow(
   input: CrmTelegramConversationWorkflowInput,
 ): Promise<void> {
+  const processTelegramTurn = patched(CRM_EXTENDED_MODEL_RUN_PATCH)
+    ? processTelegramTurnExtended
+    : processTelegramTurnLegacy;
   let outcomeId: string | undefined;
   let turns: CrmConversationTurn[] = [];
   let acceptedTurns = 0;

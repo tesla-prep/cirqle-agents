@@ -78,8 +78,6 @@ export async function startCrmWorker(
       taskQueue: configuration.temporal.crmTaskQueue,
       workflowsPath: resolveWorkflowsPath(),
       activities,
-      maxConcurrentActivityTaskExecutions:
-        configuration.limits.maxConcurrentRuns,
       defaultHeartbeatThrottleInterval: "250ms",
     });
     const reconciliationWorker = await Worker.create({
