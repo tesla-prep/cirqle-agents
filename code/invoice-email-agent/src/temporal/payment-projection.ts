@@ -4,6 +4,11 @@ import type {
   PaymentRequestView,
   PaymentWorkflowInput,
 } from "../domain.js";
+import {
+  invoiceLabel,
+  invoicePartyLabel,
+  providerLabel,
+} from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
 import type {
   PaymentActor,
@@ -11,8 +16,11 @@ import type {
 } from "./payment-activity-dependencies.js";
 import {
   clarificationText,
+  missingItemList,
   type PaymentNotifications,
 } from "./payment-notifications.js";
+
+export { invoiceLabel } from "../invoice-display.js";
 
 export function recentStringList(value: unknown): string[] {
   return Array.isArray(value)
@@ -55,14 +63,6 @@ interface ProjectionOptions {
   requesterInternetMessageReference?: string;
   downstreamSubmitted?: boolean;
   invoiceSource?: { privateObjectId: string; mediaType: PaymentWorkflowInput["mediaType"] };
-}
-
-// A 64-character hex id is unusable in conversation. Prefer the supplier's own
-// invoice number and fall back to a short handle of the request id.
-export function invoiceLabel(paymentRequestId: string, facts: unknown): string {
-  const number = (facts as { invoiceNumber?: unknown } | undefined)?.invoiceNumber;
-  if (typeof number === "string" && number.trim()) return `Invoice ${number.trim()}`;
-  return `Invoice ${paymentRequestId.length > 12 ? paymentRequestId.slice(-8) : paymentRequestId}`;
 }
 
 // Jeff explains the blocker himself. If the model is unavailable the questions
@@ -211,12 +211,13 @@ export function createPaymentProjection(
 
       if (clarification && !approved) {
         const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+        const party = invoicePartyLabel(currentRevision.data.facts, request.senderContact.email);
         await notifications.enqueueFinanceDocument(input, `${label}\nReply to this message to ask about it or give an instruction.`);
         await notifications.enqueueFinance(
           input, "clarification_review",
           stableIdentifier("notify", input.paymentRequestId, String(clarificationReference)),
           [
-            `${label} — ${request.senderContact.email ?? "employee"}`,
+            `${label} — ${party}`,
             await clarificationMessage(dependencies, label, request, view, clarificationBody),
           ].join("\n\n"),
         );
@@ -225,18 +226,21 @@ export function createPaymentProjection(
         // The invoice and the decision it needs travel as one message. State
         // names and an empty concerns line told people nothing.
         const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
-        const providers = view.providerOptions.join(", ");
+        const party = invoicePartyLabel(currentRevision.data.facts, request.senderContact.email);
+        const providers = view.providerOptions.map(providerLabel).join(", ");
         await notifications.enqueueFinanceDocument(input, [
-          `${label} — ${request.senderContact.email ?? "employee"}`,
-          view.missingItems.length > 0 ? `Concerns: ${view.missingItems.join(", ")}` : "",
+          `${label} — ${party}`,
+          view.missingItems.length > 0 ? `Needs attention: ${missingItemList(view.missingItems)}` : "",
           providers ? `Which bank should the draft use: ${providers}?` : "",
           "Reply here in plain language. You can also ask about the invoice.",
         ].filter(Boolean).join("\n"));
       }
       if (view.nextAction === "track_payment") {
+        const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+        const provider = view.draft?.provider;
         await notifications.enqueueFinance(input, "draft_created",
           stableIdentifier("notify", input.paymentRequestId, "finance_draft"),
-          `Invoice ${input.paymentRequestId}: bank draft created. The payment has not been sent yet.`);
+          `${label}: ${provider ? `a ${providerLabel(provider)} draft` : "a bank draft"} was created. The payment has not been sent yet.`);
         await notifications.enqueueRequester(
           input,
           "draft_placed",
@@ -273,11 +277,12 @@ export function createPaymentProjection(
         );
       }
       if (view.nextAction === "operator") {
+        const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
         await notifications.enqueueFinance(
           input,
           "operator_required",
           stableIdentifier("notify", input.paymentRequestId, "operator", String(view.revision)),
-          `Operator action required for ${input.paymentRequestId}. State: ${view.state}. No payment status was inferred.`,
+          `${label} needs manual review. Jeff could not determine a safe next step, so no payment status was assumed.`,
         );
       }
       return workflowSafeView(view);

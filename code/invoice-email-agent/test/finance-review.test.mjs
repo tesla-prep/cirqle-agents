@@ -9,7 +9,8 @@ const input = { paymentRequestId: "request", privateObjectId: "source", mediaTyp
 const questionView = { schemaVersion: "1", submissionId: "submission", paymentRequestId: "request", revision: 4, state: "awaiting_clarification", nextAction: "requester_clarification", missingItems: ["invoiceDetails"], questions: [{ field: "invoiceDetails", question: "Please provide the SWIFT code." }], providerOptions: [], messages: [], duplicate: false };
 function fixture() {
   let request = { requestId: "request", sourceChannel: "email", sourceConversationReference: "supplier-thread", senderContact: { email: "supplier@example.com" }, state: "awaiting_invoice_agent", revision: 3, missingItems: [], submissionId: "submission", reviewReference: null, terminalOutcome: null };
-  let data = { sourceSubject: "Invoice INV-1", sourceInternetMessageReference: "<supplier@message>", sourcePrivateObjectReference: "source", mediaType: "application/pdf", downstreamSubmitted: true };
+  let data = { sourceSubject: "Invoice INV-1", sourceInternetMessageReference: "<supplier@message>", sourcePrivateObjectReference: "source", mediaType: "application/pdf", downstreamSubmitted: true,
+    facts: { invoiceNumber: "INV-1", supplierName: "Supplier Ltd" } };
   const objects = new Map(); const notifications = new Map(); const sent = []; const settlements = []; const answers = [];
   let nextView = { ...questionView, revision: 5, state: "analyzing", nextAction: "wait", questions: [], missingItems: [] };
   const configuration = { gbrain: { clientId: "owner" }, invoiceAgentProcessorClientId: "processor", features: { outbound: true, callbacks: false }, telegram: { financeChatId: -100, employeeChatId: -200 } };
@@ -74,6 +75,9 @@ test("human approval queues one supplier reply; retry and duplicate approval do 
   assert.equal(f.sent[0].inReplyToInternetMessageId, "<supplier@message>");
   assert.match(f.sent[0].plainText, /SWIFT/);
   assert.equal(f.data.sentClarificationReference, decision.reviewReference);
+  const confirmation = [...f.notifications.values()].find(item => item.purpose === "clarification_sent");
+  assert.equal(confirmation.payload.text,
+    "Invoice INV-1: the approved questions were emailed to supplier@example.com.");
 });
 
 test("new bank questions invalidate a queued approval and return to finance", async () => {
@@ -107,9 +111,43 @@ test("finance corrections are rechecked by Invoice Agent without changing suppli
 
 test("reminders stay internal and legacy automatic clarification outbox jobs are suppressed", async () => {
   const f = fixture(); await f.payment.enqueueReminder(input, "first", ["invoiceDetails"], 1);
-  assert.equal([...f.notifications.values()][0].category, "finance_notification");
+  await f.payment.enqueueReminder(input, "second", ["invoiceDetails"], 1);
+  const reminders = [...f.notifications.values()];
+  assert.ok(reminders.every(item => item.category === "finance_notification"));
+  assert.equal(reminders[0].payload.text,
+    "Invoice INV-1 is waiting for your response.\n\nWe still need: details requested in our last message. Please reply in this conversation with all available details. No reminder was sent to the supplier automatically.");
+  assert.equal(reminders[1].payload.text,
+    "Invoice INV-1 is still waiting for your response.\n\nWe still need: details requested in our last message. Please reply in this conversation with all available details. No reminder was sent to the supplier automatically.");
   f.notifications.set("legacy", { idempotencyKey: "legacy", category: "requester_notification", purpose: "clarification_required", paymentRequestId: "request", payload: { channel: "email", threadId: "supplier-thread", inReplyToInternetMessageId: "<supplier@message>", recipient: "supplier@example.com", subject: "Invoice", plainText: "Please provide SWIFT." } });
   await f.dispatcher.dispatchOnce(); assert.equal(f.sent.length, 0);
+});
+
+test("stalled and operator notifications explain the action without internal identifiers", async () => {
+  const f = fixture();
+  await f.payment.escalateStalled(input, ["invoiceDetails"], 1);
+  await f.payment.reportSequenceGap(input, 2, 4);
+  const texts = [...f.notifications.values()].map(item => item.payload.text);
+  assert.ok(texts.includes(
+    "Invoice INV-1 is still waiting for your response. Needed: details requested in our last message. Reply with the details or ask Jeff to contact the supplier.",
+  ));
+  assert.ok(texts.includes(
+    "Invoice INV-1: payment-status updates arrived out of order (expected update 2, received 4). Automatic processing is paused for manual review.",
+  ));
+  assert.ok(texts.every(text => !text.includes("invoiceDetails")));
+});
+
+test("draft and manual-review notifications use the invoice number", async () => {
+  const f = fixture();
+  await f.projection.project(input, { ...questionView, state: "drafted", nextAction: "track_payment",
+    missingItems: [], questions: [], draft: { provider: "wise", draftReference: "draft", status: "drafted" } },
+  { reason: "status_refresh" });
+  await f.projection.project(input, { ...questionView, revision: 7, state: "provider_status_unknown",
+    nextAction: "operator", missingItems: [], questions: [] }, { reason: "status_refresh" });
+  const byPurpose = new Map([...f.notifications.values()].map(item => [item.purpose, item.payload.text]));
+  assert.equal(byPurpose.get("draft_created"),
+    "Invoice INV-1: a Wise draft was created. The payment has not been sent yet.");
+  assert.equal(byPurpose.get("operator_required"),
+    "Invoice INV-1 needs manual review. Jeff could not determine a safe next step, so no payment status was assumed.");
 });
 
 test("a replacement invoice source is recorded without losing the original source or email thread", async () => {

@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import type { InvoiceEmailConfiguration } from "./config.js";
 import type { GmailAdapter } from "./gmail-adapter.js";
+import { invoiceLabel } from "./invoice-display.js";
 import { stableIdentifier, financeReplyBindingId } from "./identifiers.js";
 import type {
   ClaimedOutbox,
@@ -164,16 +165,22 @@ export class InvoiceOutboxDispatcher {
         sentMessage.internetMessageId,
         { kind: "service", reference: this.dependencies.configuration.gbrain.clientId },
       );
-      if (delivery.purpose === "approved_clarification") await this.dependencies.gbrain.enqueueNotification({
-        paymentRequestId: delivery.paymentRequestId,
-        idempotencyKey: stableIdentifier("notify", delivery.deliveryId, "sent"),
-        category: "finance_notification", purpose: "clarification_sent",
-        destinationReference: stableIdentifier("telegram", String(this.dependencies.configuration.telegram.financeChatId)),
-        payload: { channel: "telegram", chatId: this.dependencies.configuration.telegram.financeChatId,
-          text: `Invoice ${delivery.paymentRequestId}: your questions were emailed to the sender.`,
-          reviewReference: email.data.clarificationReference ?? null,
-        },
-      });
+      if (delivery.purpose === "approved_clarification") {
+        const [request, currentRevision] = await Promise.all([
+          this.dependencies.gbrain.getPaymentRequest(delivery.paymentRequestId),
+          this.dependencies.gbrain.getPaymentRequestRevision(delivery.paymentRequestId),
+        ]);
+        await this.dependencies.gbrain.enqueueNotification({
+          paymentRequestId: delivery.paymentRequestId,
+          idempotencyKey: stableIdentifier("notify", delivery.deliveryId, "sent"),
+          category: "finance_notification", purpose: "clarification_sent",
+          destinationReference: stableIdentifier("telegram", String(this.dependencies.configuration.telegram.financeChatId)),
+          payload: { channel: "telegram", chatId: this.dependencies.configuration.telegram.financeChatId,
+            text: `${invoiceLabel(delivery.paymentRequestId, currentRevision.data.facts)}: the approved questions were emailed to ${request.senderContact.email ?? "the supplier"}.`,
+            reviewReference: email.data.clarificationReference ?? null,
+          },
+        });
+      }
       return;
     }
     const newEmail = newEmailPayloadSchema.safeParse(delivery.payload);

@@ -1,4 +1,5 @@
 import type { FinanceDecisionSignal, JeffSubmissionView, PaymentWorkflowInput } from "../domain.js";
+import { invoiceLabel } from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
 import { staleDecisionText, type PaymentNotifications } from "./payment-notifications.js";
@@ -19,6 +20,7 @@ export function createPaymentFinanceActivities(
     ): Promise<JeffSubmissionView> {
       const request = await dependencies.gbrain.getPaymentRequest(input.paymentRequestId);
       const revision = await dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId);
+      const label = invoiceLabel(input.paymentRequestId, revision.data.facts);
       const replay = decision.decision === "clarify_sender"
         && revision.data.clarificationApprovalCommand === decision.idempotencyKey
         && revision.data.approvedClarificationReference === decision.reviewReference;
@@ -29,7 +31,7 @@ export function createPaymentFinanceActivities(
       if (!active && !replay) {
         await notifications.enqueueFinance(input, "stale_finance_decision",
           stableIdentifier("notify", decision.idempotencyKey, "stale"),
-          staleDecisionText(input.paymentRequestId));
+          staleDecisionText(label));
         return view;
       }
       if (decision.decision === "clarify_sender") {
@@ -37,7 +39,7 @@ export function createPaymentFinanceActivities(
           || revision.data.clarificationReference !== decision.reviewReference) {
           await notifications.enqueueFinance(input, "clarification_unavailable",
             stableIdentifier("notify", decision.idempotencyKey, "unavailable"),
-            `Invoice ${input.paymentRequestId}: there is no current question set for the sender. No email was queued.`);
+            `${label}: there are no current questions to send to the supplier, so Jeff did not send an email.`);
           return view;
         }
         // One immutable question set, one approval, one outbox delivery. A new
@@ -65,7 +67,7 @@ export function createPaymentFinanceActivities(
         if (!["requester_clarification", "finance_review"].includes(view.nextAction) || !decision.correctionPrivateObjectId) {
           await notifications.enqueueFinance(input, "correction_unavailable",
             stableIdentifier("notify", decision.idempotencyKey, "unavailable"),
-            `Invoice ${input.paymentRequestId}: there is no open request for details. The correction was not applied; wait for the current check to finish.`);
+            `${label} is currently being checked and is not waiting for additional details. Your correction was not applied; wait for the next update and try again.`);
           return view;
         }
         return await requester.answerRequester(input, view.submissionId, view.revision, {
@@ -78,7 +80,7 @@ export function createPaymentFinanceActivities(
       if (decision.decision === "process" && (view.nextAction !== "finance_review" || !decision.provider)) {
         await notifications.enqueueFinance(input, "bank_choice_unavailable",
           stableIdentifier("notify", decision.idempotencyKey, "unavailable"),
-          `Invoice ${input.paymentRequestId}: the open questions about invoice details have to be resolved first. The bank choice was not applied.`);
+          `${label} still has unanswered questions. The bank choice was not applied; answer the questions or ask Jeff to contact the supplier first.`);
         return view;
       }
       return await review.applyFinanceDecision(input, view.submissionId, view.revision, decision);

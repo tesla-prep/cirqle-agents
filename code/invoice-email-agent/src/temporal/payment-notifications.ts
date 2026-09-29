@@ -5,6 +5,7 @@ import type {
   PaymentRequestView,
   PaymentWorkflowInput,
 } from "../domain.js";
+import { invoiceLabel } from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
 
@@ -29,11 +30,15 @@ function financeDestination(configuration: InvoiceEmailConfiguration): string {
 export function missingText(items: readonly string[]): string {
   return items.length === 0
     ? ""
-    : `\n\nWe still need: ${items.map(item => MISSING_ITEM_LABELS[item] ?? item).join(", ")}. Please reply in this conversation with all available details.`;
+    : `\n\nWe still need: ${missingItemList(items)}. Please reply in this conversation with all available details.`;
 }
 
-export function staleDecisionText(paymentRequestId: string): string {
-  return `Invoice ${paymentRequestId} has changed since that instruction. It was not applied; check the current questions and repeat the instruction.`;
+export function missingItemList(items: readonly string[]): string {
+  return items.map(item => MISSING_ITEM_LABELS[item] ?? "additional invoice details").join(", ");
+}
+
+export function staleDecisionText(label: string): string {
+  return `${label} has changed since that message. Your instruction was not applied. Review the latest update and try again.`;
 }
 
 // Invoice Agent writes questions in Markdown. A plain-text email shows the
@@ -128,7 +133,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
           channel: "telegram_document", chatId: dependencies.configuration.telegram.financeChatId,
           privateObjectId: input.privateObjectId, mediaType: input.mediaType,
           fileName: `invoice.${extensions[input.mediaType]}`,
-          caption: (caption ?? `Invoice ${input.paymentRequestId.length > 12 ? input.paymentRequestId.slice(-8) : input.paymentRequestId}\nReply to this message to ask about it or give an instruction.`).slice(0, 1000),
+          caption: (caption ?? `${invoiceLabel(input.paymentRequestId, undefined)}\nReply to this message to ask about it or give an instruction.`).slice(0, 1000),
         },
       });
     },

@@ -55,36 +55,6 @@ function isMediaType(value: unknown): value is PaymentWorkflowInput["mediaType"]
   );
 }
 
-function nextWeeklySummaryAt(input: {
-  now: Date;
-  weekday: number;
-  hour: number;
-  timeZone: string;
-}): string {
-  const weekdayNames = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
-  const target = weekdayNames[input.weekday - 1];
-  for (let minutes = 1; minutes <= 8 * 24 * 60; minutes += 1) {
-    const candidate = new Date(input.now.getTime() + minutes * 60_000);
-    const parts = new Intl.DateTimeFormat("en-US", {
-      timeZone: input.timeZone,
-      weekday: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-      hourCycle: "h23",
-    }).formatToParts(candidate);
-    const read = (type: string): string => parts.find(part => part.type === type)?.value ?? "";
-    if (
-      read("weekday") === target
-      && Number(read("hour")) === input.hour
-      && Number(read("minute")) === 0
-    ) {
-      candidate.setUTCSeconds(0, 0);
-      return candidate.toISOString();
-    }
-  }
-  throw new Error("Could not calculate weekly summary occurrence.");
-}
-
 export function createIntakeActivities(dependencies: IntakeDependencies) {
   const saveText = async (messageId: string, purpose: string, text: string): Promise<string> => {
     const privateObjectId = stableIdentifier("private", "gmail", messageId, purpose);
@@ -317,28 +287,6 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
         maxInvoices: dependencies.configuration.limits.maxInvoicesPerMessage,
       });
       if (classification.kind === "non_payment") {
-        const senderDomain = message.sender.split("@")[1] ?? "unknown";
-        await dependencies.gbrain.createSchedule({
-          occurrenceId: stableIdentifier("non_payment", message.messageId),
-          idempotencyKey: stableIdentifier("schedule", "non_payment", message.messageId),
-          kind: "weekly_non_payment_summary",
-          dueAt: nextWeeklySummaryAt({
-            now: new Date(),
-            weekday: dependencies.configuration.schedules.weeklySummaryWeekday,
-            hour: dependencies.configuration.schedules.dailyDigestHour,
-            timeZone: dependencies.configuration.business.timeZone,
-          }),
-          businessCalendarKey: stableIdentifier(
-            "calendar",
-            dependencies.configuration.business.timeZone,
-          ),
-          payload: {
-            sourceMessageReference: message.messageId,
-            sourceConversationReference: message.threadId,
-            senderDomain,
-            receivedAt: message.sentAt,
-          },
-        });
         await markNonPaymentProcessed(message.messageId);
         return { kind: "ignored" };
       }

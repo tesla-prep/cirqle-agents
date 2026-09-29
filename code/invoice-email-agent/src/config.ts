@@ -86,7 +86,6 @@ const environmentSchema = z.object({
   JEFF_STATUS_POLL_MS: positiveInteger.max(60 * 60 * 1_000).default(30_000),
   JEFF_REPORTING_POLL_MS: positiveInteger.max(24 * 60 * 60 * 1_000).default(6 * 60 * 60 * 1_000),
   JEFF_DAILY_DIGEST_HOUR: z.coerce.number().int().min(0).max(23).default(9),
-  JEFF_WEEKLY_SUMMARY_WEEKDAY: z.coerce.number().int().min(1).max(7).default(1),
   JEFF_WORKER_HEALTH_FILE: z.string().trim().min(1).optional(),
   JEFF_SCHEDULER_HEALTH_FILE: z.string().trim().min(1).optional(),
 });
@@ -174,7 +173,7 @@ export interface InvoiceEmailConfiguration {
     statusPollMs: number;
     reportingPollMs: number;
   };
-  schedules: { dailyDigestHour: number; weeklySummaryWeekday: number };
+  schedules: { dailyDigestHour: number };
   workerHealthFile?: string;
   schedulerHealthFile?: string;
 }
@@ -383,7 +382,6 @@ export function readInvoiceEmailConfiguration(
       },
       schedules: {
         dailyDigestHour: parsed.JEFF_DAILY_DIGEST_HOUR,
-        weeklySummaryWeekday: parsed.JEFF_WEEKLY_SUMMARY_WEEKDAY,
       },
       ...(parsed.JEFF_WORKER_HEALTH_FILE ? { workerHealthFile: parsed.JEFF_WORKER_HEALTH_FILE } : {}),
       ...(parsed.JEFF_SCHEDULER_HEALTH_FILE ? { schedulerHealthFile: parsed.JEFF_SCHEDULER_HEALTH_FILE } : {}),
