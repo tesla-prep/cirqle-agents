@@ -10,6 +10,7 @@ import { InvoiceWorkerClient } from "./worker-client.js";
 import { InvoiceAgentRuntime } from "../invoice-agent.js";
 import { InvoiceDraftToolService } from "../invoice-draft-tool.js";
 import { PostgresPaymentDraftDatabase } from "../payment-providers/database.js";
+import { banksWithDraftReceipts } from "../payment-providers/draft-receipts.js";
 import { DirectInvoicePaymentDraftGateway } from "../payment-providers/gateway.js";
 import { createInvoiceActivities } from "./activities.js";
 import { createJeffActivities } from "../jeff/processing.js";
@@ -65,7 +66,11 @@ export async function startInvoiceWorker(
       workflowsPath: resolveWorkflowsPath(),
       activities: {
         ...activities,
-        ...(jeffTarget ? createJeffActivities({ target: jeffTarget, invoiceApi, runtime }) : {}),
+        ...(jeffTarget ? createJeffActivities({
+          target: jeffTarget, invoiceApi, runtime,
+          banksWithDraftReceipts: async inputRevisionId =>
+            await banksWithDraftReceipts(paymentDraftDatabase, inputRevisionId),
+        }) : {}),
       },
       maxConcurrentActivityTaskExecutions:
         configuration.limits.maxConcurrentActivities,

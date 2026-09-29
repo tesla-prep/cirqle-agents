@@ -404,7 +404,7 @@ export class GBrainInvoiceClient {
     occurrenceId: string;
     paymentRequestId?: string;
     idempotencyKey: string;
-    kind: "first_reminder" | "second_reminder" | "stalled_escalation" | "daily_open_request_digest" | "weekly_non_payment_summary";
+    kind: "first_reminder" | "second_reminder" | "stalled_escalation" | "daily_open_request_digest";
     dueAt: string;
     businessCalendarKey: string;
     payload: Record<string, unknown>;

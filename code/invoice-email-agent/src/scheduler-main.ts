@@ -9,6 +9,11 @@ import {
 import { GmailAdapter } from "./gmail-adapter.js";
 import { startHealthFile } from "./health-file.js";
 import { stableIdentifier } from "./identifiers.js";
+import {
+  invoiceLabel,
+  invoicePartyLabel,
+  paymentRequestStateLabel,
+} from "./invoice-display.js";
 import { InvoiceOutboxDispatcher } from "./outbox-dispatcher.js";
 import { getSafeErrorName } from "./safe-error-name.js";
 import { GBrainInvoiceClient } from "./service-clients.js";
@@ -99,30 +104,22 @@ async function dispatchSchedules(options: {
   const claimed = await options.gbrain.claimSchedules();
   if (claimed.occurrences.length === 0) return;
   const daily = claimed.occurrences.filter(item => item.kind === "daily_open_request_digest");
-  const weekly = claimed.occurrences.filter(item => item.kind === "weekly_non_payment_summary");
   try {
     if (daily.length > 0) {
       const requests = await options.gbrain.listPaymentRequests({ openOnly: true, limit: 50 });
       const lines = requests.length === 0
         ? ["No open payment requests."]
-        : requests.map(request => `${request.requestId} — ${request.state}`);
+        : await Promise.all(requests.map(async request => {
+            const revision = await options.gbrain.getPaymentRequestRevision(request.requestId);
+            return [
+              invoiceLabel(request.requestId, revision.data.facts),
+              invoicePartyLabel(revision.data.facts, request.senderContact.email),
+              paymentRequestStateLabel(request.state),
+            ].join(" — ");
+          }));
       await options.telegram.sendMessage(
         options.configuration.telegram.financeChatId,
-        ["Daily open payment requests", ...lines].join("\n"),
-      );
-    }
-    if (weekly.length > 0) {
-      const domains = new Map<string, number>();
-      for (const occurrence of weekly) {
-        const domain = typeof occurrence.payload.senderDomain === "string"
-          ? occurrence.payload.senderDomain
-          : "unknown";
-        domains.set(domain, (domains.get(domain) ?? 0) + 1);
-      }
-      const lines = [...domains.entries()].map(([domain, count]) => `${domain}: ${count}`);
-      await options.telegram.sendMessage(
-        options.configuration.telegram.financeChatId,
-        ["Weekly non-payment email summary", ...lines].join("\n"),
+        ["Open invoices", ...lines].join("\n"),
       );
     }
     for (const occurrence of claimed.occurrences) {

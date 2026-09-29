@@ -3,10 +3,12 @@ import type {
   JeffSubmissionView,
   PaymentWorkflowInput,
 } from "../domain.js";
+import { invoiceLabel } from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
 import {
   missingText,
+  missingItemList,
   staleDecisionText,
   type PaymentNotifications,
 } from "./payment-notifications.js";
@@ -27,9 +29,11 @@ export function createPaymentReviewActivities(
       expectedRevision: number,
       decision: FinanceDecisionSignal,
     ): Promise<JeffSubmissionView> {
-      const paymentRequest = await dependencies.gbrain.getPaymentRequest(
-        input.paymentRequestId,
-      );
+      const [paymentRequest, currentRevision] = await Promise.all([
+        dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
+        dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId),
+      ]);
+      const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
       if (
         !["awaiting_finance_review", "awaiting_requester"].includes(paymentRequest.state)
         || paymentRequest.revision !== decision.paymentRequestRevision
@@ -39,7 +43,7 @@ export function createPaymentReviewActivities(
           input,
           "stale_finance_decision",
           stableIdentifier("notify", decision.idempotencyKey, "stale"),
-          staleDecisionText(input.paymentRequestId),
+          staleDecisionText(label),
         );
         return workflowSafeView(await dependencies.invoiceAgent.status(submissionId));
       }
@@ -82,11 +86,15 @@ export function createPaymentReviewActivities(
       missingItems: readonly string[],
       cycle: number,
     ): Promise<void> {
+      const currentRevision = await dependencies.gbrain.getPaymentRequestRevision(
+        input.paymentRequestId,
+      );
+      const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
       await notifications.enqueueFinance(
         input,
         `${kind}_reminder`,
         stableIdentifier("notify", input.paymentRequestId, kind, String(cycle)),
-        `Invoice ${input.paymentRequestId}: waiting for details or a finance decision.${missingText(missingItems)} No reminder is sent to the sender automatically.`,
+        `${label} ${kind === "first" ? "is waiting" : "is still waiting"} for your response.${missingText(missingItems)} No reminder was sent to the supplier automatically.`,
       );
     },
 
@@ -132,11 +140,15 @@ export function createPaymentReviewActivities(
       missingItems: readonly string[],
       cycle: number,
     ): Promise<void> {
+      const currentRevision = await dependencies.gbrain.getPaymentRequestRevision(
+        input.paymentRequestId,
+      );
+      const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
       await notifications.enqueueFinance(
         input,
         "stalled_request",
         stableIdentifier("notify", input.paymentRequestId, "stalled", String(cycle)),
-        `Payment request ${input.paymentRequestId} remains open awaiting requester data: ${missingItems.join(", ")}.`,
+        `${label} is still waiting for your response. Needed: ${missingItemList(missingItems)}. Reply with the details or ask Jeff to contact the supplier.`,
       );
     },
 
@@ -149,6 +161,7 @@ export function createPaymentReviewActivities(
         dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
         dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId),
       ]);
+      const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
       const gapAlreadyRecorded = request.state === "operator_required"
         && currentRevision.data.reason === "status_sequence_gap"
         && currentRevision.data.expectedStatusSequence === expectedSequence
@@ -191,7 +204,7 @@ export function createPaymentReviewActivities(
           String(expectedSequence),
           String(receivedSequence),
         ),
-        `Status callback sequence gap for ${input.paymentRequestId}: expected ${expectedSequence}, received ${receivedSequence}. Delivery is held for operator review.`,
+        `${label}: payment-status updates arrived out of order (expected update ${expectedSequence}, received ${receivedSequence}). Automatic processing is paused for manual review.`,
       );
     },
   };

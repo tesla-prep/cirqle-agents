@@ -28,6 +28,23 @@ test("classifier routes invoices without emitting completeness findings", async 
   } finally { await classifier.close(); }
 });
 
+test("non-payment email is marked processed without scheduling a finance summary", async () => {
+  const objects = []; const schedules = [];
+  const activities = createIntakeActivities({ configuration,
+    gmail: { async loadMessage() { return { ...message, attachments: [], plainText: "Product update" }; } },
+    classifier: { async classify() { return { kind: "non_payment", safeSummary: "Ordinary email", invoices: [] }; } },
+    gbrain: { async findPrivateObject() {}, async listPaymentRequests() { return []; },
+      async savePrivateObject(input) { objects.push(input); },
+      async createSchedule(input) { schedules.push(input); },
+    },
+  });
+
+  assert.deepEqual(await activities.prepareGmailMessage("message"), { kind: "ignored" });
+  assert.equal(schedules.length, 0);
+  assert.equal(objects.length, 1);
+  assert.equal(objects[0].bytes.toString("utf8"), "non_payment");
+});
+
 test("PDF and body-only invoices with no visible financial facts reach handoff without missing-field gates", async () => {
   for (const source of ["attachment", "body"]) {
     const requests = []; const objects = [];
