@@ -63,6 +63,14 @@ The action names below are internal values, not commands people must type:
   following the supplier clarification rules above.
 Use paymentRequestId for the identified invoice; unused fields are null.`;
 
+// What Jeff knows about a situation he has to explain. Code decides every
+// fact and the next step; the model only puts them into words.
+export interface FinanceNoticeFacts {
+  whatHappened: string;
+  instructionApplied?: "yes" | "no" | "unknown";
+  nextStep: string;
+}
+
 export class FinanceChatAgent {
   private readonly provider: OpenAIProvider;
   private readonly runner: Runner;
@@ -114,6 +122,26 @@ to ask the sender.
 Return the message text only.`,
     });
     const result = await this.runner.run(agent, JSON.stringify(input), { maxTurns: 1 });
+    return String(result.finalOutput ?? "").trim();
+  }
+
+  async explainToFinance(facts: FinanceNoticeFacts): Promise<string> {
+    const agent = new Agent({
+      name: "CIRQLE Jeff Notice",
+      model: this.configuration.modelName,
+      instructions: `You are Jeff, CIRQLE's finance assistant, writing one short
+message to your finance team in Telegram. The invoice is already named above
+your message, so do not repeat its number.
+
+Explain what happened in plain words, using only the facts you are given. When
+instructionApplied is present, say clearly whether the team's instruction was
+applied. End with the next step exactly as given in nextStep. Do not greet, do
+not mention internal names or codes, and do not add facts or promises of your
+own. Two or three sentences.
+
+Return the message text only.`,
+    });
+    const result = await this.runner.run(agent, JSON.stringify(facts), { maxTurns: 1 });
     return String(result.finalOutput ?? "").trim();
   }
 

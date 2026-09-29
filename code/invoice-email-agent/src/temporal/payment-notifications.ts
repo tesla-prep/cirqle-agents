@@ -5,6 +5,7 @@ import type {
   PaymentRequestView,
   PaymentWorkflowInput,
 } from "../domain.js";
+import type { FinanceNoticeFacts } from "../finance-chat-agent.js";
 import { invoiceLabel } from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
@@ -181,6 +182,53 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
           text,
           reviewReference: request.reviewReference,
         },
+      });
+    },
+
+    // The model writes a new text on every call, and GBrain rejects a
+    // notification key reused with different content. The first text is
+    // stored, so a retried activity posts the same message.
+    async enqueueComposedFinance(
+      input: PaymentWorkflowInput,
+      purpose: string,
+      idempotencyKey: string,
+      compose: () => Promise<string>,
+    ): Promise<void> {
+      const textReference = stableIdentifier("finance_text", idempotencyKey);
+      let text: string;
+      if (await dependencies.gbrain.findPrivateObject(textReference)) {
+        text = (await dependencies.gbrain.loadPrivateObject(textReference)).toString("utf8");
+      } else {
+        text = await compose();
+        await dependencies.gbrain.savePrivateObject({
+          privateObjectId: textReference,
+          idempotencyKey: stableIdentifier("private_write", textReference),
+          readerClientId: dependencies.configuration.gbrain.clientId,
+          mediaType: "text/plain",
+          bytes: Buffer.from(text),
+        });
+      }
+      await this.enqueueFinance(input, purpose, idempotencyKey, text);
+    },
+
+    // Jeff explains the situation from facts. A model outage must not hide
+    // it, so the fixed text is the fallback.
+    async enqueueExplainedFinance(
+      input: PaymentWorkflowInput,
+      purpose: string,
+      idempotencyKey: string,
+      header: string,
+      facts: FinanceNoticeFacts,
+      fallbackText: string,
+    ): Promise<void> {
+      await this.enqueueComposedFinance(input, purpose, idempotencyKey, async () => {
+        try {
+          const explained = await dependencies.finance.explainToFinance(facts);
+          if (explained) return `${header}\n\n${explained}`;
+        } catch {
+          // Fall through to the fixed text.
+        }
+        return fallbackText;
       });
     },
   };

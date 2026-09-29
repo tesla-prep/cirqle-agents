@@ -6,6 +6,7 @@ import { z } from "zod";
 import { invoiceLabel, workflowSafeView } from "../dist/temporal/payment-projection.js";
 import { clarificationText, missingText, createPaymentNotifications } from "../dist/temporal/payment-notifications.js";
 import { createPaymentRequesterActivities } from "../dist/temporal/payment-requester-activities.js";
+import { InvoiceAgentClient } from "../dist/service-clients.js";
 
 test("approved free-form bank questions keep the email thread and excluded from Temporal results", async () => {
   const view = { schemaVersion: "1", submissionId: "submission", paymentRequestId: "request", revision: 3, state: "awaiting_clarification", nextAction: "requester_clarification", missingItems: ["invoiceDetails"], questions: [{ field: "invoiceDetails", question: "Which bank account should receive payment for invoice INV-123?" }], providerOptions: [], messages: [], duplicate: false };
@@ -157,4 +158,15 @@ test("an invoice is labelled by its own number, not a 64-character id", () => {
   assert.equal(invoiceLabel(id, { invoiceNumber: "test3" }), "Invoice test3");
   assert.equal(invoiceLabel(id, { invoiceNumber: "  " }), "Invoice 1acfdd74");
   assert.equal(invoiceLabel(id, undefined), "Invoice 1acfdd74");
+});
+
+test("Invoice Agent status is accepted with or without the selected bank and stop reason", async () => {
+  const base = { schemaVersion: "1", submissionId: "submission", paymentRequestId: "request", revision: 3, state: "operator_required", nextAction: "operator", missingItems: [], questions: [], providerOptions: [], messages: [], duplicate: false };
+  const client = Object.create(InvoiceAgentClient.prototype);
+  for (const body of [base, { ...base, selectedProvider: "wise", operatorReason: "unknown_outcome" }, { ...base, selectedProvider: null }]) {
+    client.http = { async jsonRequest(_path, _init, schema) { return schema.parse(body); } };
+    assert.deepEqual(await client.status("submission"), body);
+  }
+  client.http = { async jsonRequest(_path, _init, schema) { return schema.parse({ ...base, selectedProvider: "paypal" }); } };
+  await assert.rejects(client.status("submission"));
 });

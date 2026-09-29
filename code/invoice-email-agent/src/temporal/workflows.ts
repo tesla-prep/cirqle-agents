@@ -8,6 +8,7 @@ import {
   condition,
   defineSignal,
   getExternalWorkflowHandle,
+  patched,
   proxyActivities,
   setHandler,
   startChild,
@@ -38,6 +39,9 @@ const financeDecisionSignal = defineSignal<[FinanceDecisionSignal]>(
 const statusSignal = defineSignal<[InvoiceStatusSignal]>(
   INVOICE_EMAIL_SIGNALS.status,
 );
+
+// Before this patch a skipped callback number stopped the invoice for good.
+const STATUS_GAP_REFRESH_PATCH = "jeff-status-gap-refresh-v1";
 
 const intake = proxyActivities<IntakeActivities>({
   startToCloseTimeout: "3 minutes",
@@ -125,12 +129,17 @@ export async function invoiceEmailWorkflow(
     const next = statusEvents[0];
     if (!next) return "none";
     if (next.sequence > expectedStatusSequence) {
-      const key = `${expectedStatusSequence}:${next.sequence}`;
-      if (!reportedGaps.has(key)) {
-        reportedGaps.add(key);
-        await payment.reportSequenceGap(input, expectedStatusSequence, next.sequence);
+      if (!patched(STATUS_GAP_REFRESH_PATCH)) {
+        const key = `${expectedStatusSequence}:${next.sequence}`;
+        if (!reportedGaps.has(key)) {
+          reportedGaps.add(key);
+          await payment.reportSequenceGap(input, expectedStatusSequence, next.sequence);
+        }
+        return "gap";
       }
-      return "gap";
+      // A callback only wakes this workflow and refreshPaymentStatus reads the
+      // current state, so a lost callback loses nothing.
+      expectedStatusSequence = next.sequence;
     }
     statusEvents.shift();
     expectedStatusSequence += 1;

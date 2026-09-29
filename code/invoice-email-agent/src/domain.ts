@@ -105,4 +105,7 @@ export interface JeffSubmissionView {
     draftReference: string;
     status: "drafted" | "payment_sent" | "missing";
   } | undefined;
+  // Both arrive from Invoice Agent only after it starts sending them.
+  selectedProvider?: "revolut" | "mercury" | "wise" | null | undefined;
+  operatorReason?: string | undefined;
 }
