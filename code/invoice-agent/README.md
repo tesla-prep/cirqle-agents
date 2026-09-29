@@ -101,6 +101,11 @@ Jeff → authenticated command → private GBrain command + revision
 Invoice Agent заново проверяет инвойс по требованиям нового банка. Если у
 другого банка по этой revision остался draft receipt (draft создан или результат
 неизвестен), смена переводит запрос оператору.
+Ответ о статусе содержит `selectedProvider` (текущий банк или `null`), а при
+переводе оператору — `operatorReason`: причину от банковского инструмента
+(`auth`, `unknown_outcome` и т.д.), `draft_missing`, `other_bank_draft`,
+`command_failed`, `not_invoice` или `unexpected_outcome`. Jeff по ним объясняет
+остановку людям; выкатывать это можно только после Jeff, который принимает поля.
 Команда, результат и timestamp сохраняются до публикации callback; повторы
 используют те же IDs и provider receipts. В историю Temporal попадают только
 opaque command references. Исчерпание повторов переводит запрос оператору.

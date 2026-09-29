@@ -65,6 +65,8 @@ function fixture() {
     runtime: {
       async run(input) {
         turns.push(input);
+        if (input.currentMessage.includes("NO CONFIRMATION")) return { message: "The bank did not confirm.", outcome: "active", draftResult: { status: "reconciliation_pending", provider: input.approvedProvider, reason: "pending" } };
+        if (input.currentMessage.includes("SIGN-IN")) return { message: "Bank sign-in failed.", outcome: "operator_required", draftResult: { status: "operator_required", provider: input.approvedProvider, reason: "auth" } };
         return input.currentMessage.includes("GB00")
           ? { message: "Draft created", outcome: "completed", draftResult: { status: "draft_created", provider: input.approvedProvider, draftId: "bank-draft-1" } }
           : { message: "Please provide your bank account / IBAN.", outcome: "active" };
@@ -156,9 +158,12 @@ test("other callers, stale finance decisions, and cancellation after a draft are
 test("finance can switch the bank while details are missing, but not once a draft exists", async () => {
   const f = fixture();
   await f.submit(); await f.process(); await f.choose(); await f.process();
-  assert.equal((await f.app.status("submission-1", "jeff")).nextAction, "requester_clarification");
+  const beforeSwitch = await f.app.status("submission-1", "jeff");
+  assert.equal(beforeSwitch.nextAction, "requester_clarification");
+  assert.equal(beforeSwitch.selectedProvider, "revolut");
   await f.app.command("submission-1", "jeff", command("choose-provider", "finance-2", { expectedRevision: f.state.revision, provider: "wise" }));
   await f.process();
+  assert.equal((await f.app.status("submission-1", "jeff")).selectedProvider, "wise");
   assert.deepEqual(f.receiptLookups, ["input-1", "input-1"]);
   assert.equal(f.turns[1].approvedProvider, "wise");
   assert.match(f.turns[1].currentMessage, /draft in wise\. Finance switched from revolut/);
@@ -177,6 +182,30 @@ test("a bank switch stops for a human when another bank may already hold a draft
   assert.equal(f.turns.length, 1);
   assert.equal(f.state.state, "operator_required");
   assert.equal(f.state.terminalOutcome, "operator_required");
+  const stopped = await f.app.status("submission-1", "jeff");
+  assert.equal(stopped.operatorReason, "other_bank_draft");
+  assert.equal(stopped.selectedProvider, "revolut");
+});
+
+test("each stop for a human tells Jeff why", async () => {
+  const reasonAfterAnswer = async text => {
+    const f = fixture();
+    await f.submit(); await f.process();
+    assert.equal((await f.app.status("submission-1", "jeff")).selectedProvider, null);
+    await f.choose(); await f.process();
+    await f.app.command("submission-1", "jeff", command("answer", "answer-x", { expectedRevision: f.state.revision, text }));
+    await f.process();
+    return (await f.app.status("submission-1", "jeff")).operatorReason;
+  };
+  assert.equal(await reasonAfterAnswer("NO CONFIRMATION"), "unknown_outcome");
+  assert.equal(await reasonAfterAnswer("SIGN-IN"), "auth");
+
+  const f = fixture();
+  await f.submit(); await f.process(); await f.choose(); await f.process(); await f.answer(); await f.process();
+  assert.equal((await f.app.status("submission-1", "jeff")).operatorReason, undefined);
+  await f.app.command("submission-1", "reporter", command("provider-status", "gone", { expectedRevision: f.state.revision, provider: "revolut", draftReference: "bank-draft-1", status: "missing", observedAt: new Date(Date.now() + 1000).toISOString() }));
+  await f.process();
+  assert.equal((await f.app.status("submission-1", "jeff")).operatorReason, "draft_missing");
 });
 
 test("exhausted command failures route to the operator without returning private error text", async () => {
@@ -185,7 +214,9 @@ test("exhausted command failures route to the operator without returning private
   f.target.loadPrivateObject = async () => { throw new Error("Private bank account GB00 TEST"); };
   await assert.rejects(f.process(), error => !error.message.includes("GB00") && /command failed/.test(error.message));
   await f.activities.failJeffCommand(f.jobs[0]);
-  assert.equal((await f.app.status("submission-1", "jeff")).nextAction, "operator");
+  const stopped = await f.app.status("submission-1", "jeff");
+  assert.equal(stopped.nextAction, "operator");
+  assert.equal(stopped.operatorReason, "command_failed");
   assert.equal(f.turns.length, 0);
 });
 
