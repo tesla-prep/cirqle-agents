@@ -245,6 +245,26 @@ test("Mercury can match an existing international-wire recipient without routing
   );
 });
 
+test("Mercury matches an international account number that Mercury returns as iban", () => {
+  const validated = validateInvoice(hongKongSwiftInvoice);
+  const recipient = (iban) => ({
+    id: "recipient-1",
+    name: "Foshan Misimu furniture Co., Ltd.",
+    status: "active",
+    emails: [],
+    raw: { internationalWireRoutingInfo: { iban, swiftCode: "CHASHKHH" } },
+  });
+
+  assert.equal(
+    mercuryRecipientMatches(recipient("63003726751"), validated, "internationalWire", "business"),
+    true,
+  );
+  assert.equal(
+    mercuryRecipientMatches(recipient("63003726752"), validated, "internationalWire", "business"),
+    false,
+  );
+});
+
 test("Mercury reports its real setup requirement for a new international recipient", async () => {
   await assert.rejects(
     () => resolveMercuryRecipient(

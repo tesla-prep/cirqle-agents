@@ -12,6 +12,7 @@ import { fingerprint } from './fingerprint.js';
 import {
   bicMatches,
   canonicalBic,
+  normalizeBusinessName,
   normalizeIdentifier,
   normalizeName,
   type ValidatedInvoice,
@@ -69,12 +70,19 @@ function matchingMethods(
   );
 }
 
+// Saved names differ from invoices in punctuation and legal suffixes ("Co., Ltd"
+// versus "Co., Ltd."); the exact account identifiers still decide the match.
+function sameRecipientName(name: string, invoice: ValidatedInvoice): boolean {
+  return normalizeBusinessName(name) === normalizeBusinessName(invoice.recipientName);
+}
+
 function counterpartyLookupFilters(
   invoice: ValidatedInvoice,
+  byName: boolean,
 ): Parameters<RevolutClient['listCounterparties']>[0] {
-  const filters: Parameters<RevolutClient['listCounterparties']>[0] = {
-    name: invoice.recipientName,
-  };
+  const filters: Parameters<RevolutClient['listCounterparties']>[0] = byName
+    ? { name: invoice.recipientName }
+    : {};
   if (invoice.iban) {
     filters.iban = invoice.iban;
     if (invoice.bic) filters.bic = invoice.bic;
@@ -94,15 +102,18 @@ export async function findExactCounterparties(
   counterparty: RevolutCounterparty;
   methods: RevolutPaymentMethod[];
 }>> {
-  const rows = await client.listCounterparties(counterpartyLookupFilters(invoice));
-  return rows.flatMap(counterparty => {
+  const exactMatches = (rows: RevolutCounterparty[]) => rows.flatMap(counterparty => {
     const name = counterparty.name ?? counterparty.company_name;
-    if (!name || normalizeName(name) !== invoice.normalizedRecipientName
+    if (!name || !sameRecipientName(name, invoice)
       || !counterpartyUsable(counterparty.state)
       || (counterparty.profile_type && counterparty.profile_type.toLowerCase() !== recipientType)) return [];
     const methods = matchingMethods(counterparty, invoice, paymentRail);
     return methods.length > 0 ? [{ counterparty, methods }] : [];
   });
+  const matches = exactMatches(await client.listCounterparties(counterpartyLookupFilters(invoice, true)));
+  if (matches.length > 0) return matches;
+  // Revolut filters `name` by its saved spelling, so look again without it.
+  return exactMatches(await client.listCounterparties(counterpartyLookupFilters(invoice, false)));
 }
 
 export function chooseExactCounterparty(
@@ -308,7 +319,7 @@ async function verifyCounterparty(
   }
   const name = counterparty.name ?? counterparty.company_name;
   if (!counterparty.id || counterparty.id !== id || !name
-    || normalizeName(name) !== invoice.normalizedRecipientName
+    || !sameRecipientName(name, invoice)
     || !counterpartyUsable(counterparty.state)
     || (counterparty.profile_type && counterparty.profile_type.toLowerCase() !== recipientType)) {
     throw new RevolutDraftError('revolut_counterparty_verification_failed', 'Revolut counterparty read-back did not match the requested recipient');

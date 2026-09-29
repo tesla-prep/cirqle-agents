@@ -35,7 +35,8 @@ const AUTOMATIC_DRAFT_FIELDS_DESCRIPTION =
 const BANK_SELECTION_DESCRIPTION =
   "recipientType identifies an individual (personal) or company (business). " +
   "paymentRail selects the bank route; reuse exact options returned by the tool. " +
-  "Return bank-specific requested values in providerFields under their exact names. ";
+  "Return bank-specific requested values in providerFields under their exact names. " +
+  "bankCountry and paymentRecipientAddressCountry take two-letter ISO 3166-1 codes such as US, HK, or LT. ";
 
 interface InvoiceAgentContext {
   createInvoiceDraft: (
