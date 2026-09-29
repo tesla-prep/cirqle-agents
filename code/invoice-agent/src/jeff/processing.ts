@@ -4,7 +4,7 @@ import type { InvoiceAgentRuntime } from "../invoice-agent.js";
 import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 import { InvoiceHttpError } from "../invoice/http-client.js";
 import type { InvoiceWorkerClient } from "../invoice/worker-client.js";
-import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob } from "./contracts.js";
+import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob, type JeffOperatorReason } from "./contracts.js";
 import type { JeffGBrainClient } from "./gbrain-client.js";
 import { actorId, stableKey } from "./identifiers.js";
 import { jeffConversationSchema, type JeffConversation } from "./state.js";
@@ -17,6 +17,12 @@ const resultSchema = z.object({
   terminalOutcome: z.enum(["payment_sent", "cancelled", "operator_required"]).optional(),
 }).strict();
 type CommandResult = z.infer<typeof resultSchema>;
+function operatorReason(draft: Awaited<ReturnType<InvoiceAgentRuntime["run"]>>["draftResult"]): JeffOperatorReason {
+  if (draft?.status === "operator_required") return draft.reason;
+  if (draft?.status === "reconciliation_pending") return "unknown_outcome";
+  if (draft?.status === "not_invoice") return "not_invoice";
+  return "unexpected_outcome";
+}
 type Target = Pick<JeffGBrainClient, "processorClientId" | "getSubmission" | "getSubmissionRevision" | "loadPrivateObject" | "savePrivateObject" | "recordTrackedDraft" | "publishStatus">;
 
 export function createJeffActivities(dependencies: {
@@ -31,6 +37,10 @@ export function createJeffActivities(dependencies: {
     const data = { ...previous, pendingCommandId: null, question: "" };
     const observedAt = new Date().toISOString();
     const result = (state: CommandResult["state"], kind: CommandResult["kind"]): CommandResult => ({ state, kind, data, observedAt });
+    const stopForOperator = (reason: JeffOperatorReason): CommandResult => {
+      data.operatorReason = reason;
+      return { ...result("operator_required", "operator_required"), terminalOutcome: "operator_required" };
+    };
     if (command.action === "cancel") return { ...result("cancelled", "cancelled"), terminalOutcome: "cancelled" };
     if (command.action === "provider-status") {
       const observation = command.input;
@@ -39,6 +49,7 @@ export function createJeffActivities(dependencies: {
       }
       data.draft = { ...data.draft, status: observation.status };
       data.lastObservedAt = new Date(observation.observedAt).toISOString();
+      if (observation.status === "missing") data.operatorReason = "draft_missing";
       const state = observation.status === "payment_sent" ? "payment_sent" : observation.status === "missing" ? "operator_required" : "awaiting_payment_status";
       return {
         ...result(state, observation.status === "payment_sent" ? "payment_sent" : observation.status === "missing" ? "draft_missing" : "draft_created"),
@@ -77,7 +88,7 @@ export function createJeffActivities(dependencies: {
       // bank means a draft there exists or may exist, so a human decides.
       if (data.invoiceReference && (await banksWithDraftReceipts(data.invoiceReference.inputRevisionId))
         .some(provider => provider !== command.input.provider)) {
-        return { ...result("operator_required", "operator_required"), terminalOutcome: "operator_required" };
+        return stopForOperator("other_bank_draft");
       }
       data.approvedProvider = command.input.provider;
     }
@@ -104,7 +115,7 @@ export function createJeffActivities(dependencies: {
       return result("awaiting_payment_status", "draft_created");
     }
     if (turn.outcome !== "active" || (draft && !["needs_information", "source_required"].includes(draft.status))) {
-      return { ...result("operator_required", "operator_required"), terminalOutcome: "operator_required" };
+      return stopForOperator(operatorReason(draft));
     }
     data.question = turn.message;
     return result("awaiting_clarification", "clarification_required");
@@ -169,7 +180,7 @@ export function createJeffActivities(dependencies: {
         submissionId: job.submissionId, expectedRevision: current.revision.revision,
         idempotencyKey: stableKey("jeff_failure", job.commandId),
         kind: "operator_required", state: "operator_required",
-        data: { ...current.data, pendingCommandId: null, question: "" },
+        data: { ...current.data, pendingCommandId: null, question: "", operatorReason: "command_failed" },
         terminalOutcome: "operator_required",
       });
     },

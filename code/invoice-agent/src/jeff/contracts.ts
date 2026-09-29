@@ -81,6 +81,23 @@ const jeffProviderStatusSchema = z
   })
   .strict();
 
+// Why Invoice Agent stopped a submission for a human; Jeff explains it.
+export const jeffOperatorReasonSchema = z.enum([
+  "auth",
+  "idempotency",
+  "in_progress",
+  "invalid_output",
+  "provider",
+  "unknown_outcome",
+  "verification",
+  "draft_missing",
+  "other_bank_draft",
+  "command_failed",
+  "not_invoice",
+  "unexpected_outcome",
+]);
+export type JeffOperatorReason = z.infer<typeof jeffOperatorReasonSchema>;
+
 export const jeffSubmissionStateSchema = z.enum([
   "received",
   "analyzing",
@@ -119,6 +136,8 @@ export interface JeffSubmissionResponse {
     draftReference: string;
     status: "drafted" | "payment_sent" | "missing";
   };
+  selectedProvider: z.infer<typeof paymentDraftProviderSchema> | null;
+  operatorReason?: JeffOperatorReason;
 }
 
 export const jeffCommandSchema = z.discriminatedUnion("action", [

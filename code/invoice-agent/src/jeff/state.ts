@@ -2,7 +2,7 @@ import { z } from "zod";
 
 import { paymentDraftProviderSchema } from "../payment-draft-domain.js";
 import { runIdSchema, snapshotIdSchema, inputRevisionIdSchema } from "../invoice/identifiers.js";
-import type { JeffCommand, JeffSubmissionResponse } from "./contracts.js";
+import { jeffOperatorReasonSchema, type JeffCommand, type JeffSubmissionResponse } from "./contracts.js";
 import type { JeffStoredSubmission } from "./gbrain-client.js";
 
 export const jeffConversationSchema = z.object({
@@ -14,6 +14,7 @@ export const jeffConversationSchema = z.object({
   question: z.string().max(20_000).default(""),
   lastObservedAt: z.string().datetime().optional(),
   draft: z.object({ provider: paymentDraftProviderSchema, draftReference: z.string(), status: z.enum(["drafted", "payment_sent", "missing"]) }).strict().optional(),
+  operatorReason: jeffOperatorReasonSchema.optional(),
 }).passthrough();
 export type JeffConversation = z.infer<typeof jeffConversationSchema>;
 
@@ -58,5 +59,7 @@ export function jeffSubmissionResponse(state: JeffStoredSubmission, data: JeffCo
     providerOptions: nextAction === "finance_review" ? ["revolut", "mercury", "wise"] : [],
     messages: [], duplicate: false,
     ...(data.draft ? { draft: data.draft } : {}),
+    selectedProvider: data.approvedProvider,
+    ...(nextAction === "operator" && data.operatorReason ? { operatorReason: data.operatorReason } : {}),
   };
 }
