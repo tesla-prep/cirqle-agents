@@ -150,7 +150,8 @@ export function recipientMatches(
     ? [
         matches(['iban'], invoice.iban),
         matches(['bic', 'swiftCode'], invoice.bic, bicMatches),
-        matches(['accountNumber'], invoice.accountNumber),
+        // Mercury returns a non-IBAN international account number in `iban`.
+        matches(['accountNumber', 'iban'], invoice.accountNumber),
       ]
     : [
         matches(['accountNumber'], invoice.accountNumber),

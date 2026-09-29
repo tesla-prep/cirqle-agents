@@ -260,6 +260,58 @@ test("BIC participates in recipient matching for every bank", async () => {
   );
 });
 
+test("Revolut finds a saved counterparty whose name differs only in punctuation", async () => {
+  const invoice = validateInvoice({
+    ...baseInvoice,
+    paymentRecipientName: "Foshan Yunyue Stone Co., Ltd.",
+    bicSwift: "CHASHKHH",
+    routingCode: null,
+    bankCountry: "HK",
+  });
+  const lookups = [];
+  const saved = {
+    id: "revolut-recipient",
+    name: "Foshan Yunyue Stone Co., Ltd",
+    profile_type: "business",
+    accounts: [{
+      id: "revolut-method",
+      currency: "USD",
+      account_no: invoice.accountNumber,
+      bic: "CHASHKHH",
+    }],
+  };
+  const matches = await findExactCounterparties({
+    async listCounterparties(filters) {
+      lookups.push(filters);
+      return filters.name ? [] : [saved];
+    },
+  }, invoice, "business");
+
+  assert.deepEqual(matches.map(({ counterparty }) => counterparty.id), ["revolut-recipient"]);
+  assert.deepEqual(lookups, [{ name: "Foshan Yunyue Stone Co., Ltd." }, {}]);
+});
+
+test("Revolut does not reuse a same-name counterparty with another account", async () => {
+  const invoice = validateInvoice(baseInvoice);
+  const matches = await findExactCounterparties({
+    async listCounterparties() {
+      return [{
+        id: "revolut-recipient",
+        name: "Acme Services Ltd.",
+        profile_type: "business",
+        accounts: [{
+          id: "revolut-method",
+          currency: "USD",
+          account_no: "9999999999",
+          routing_number: invoice.routingCode,
+        }],
+      }];
+    },
+  }, invoice, "business");
+
+  assert.deepEqual(matches, []);
+});
+
 test("BIC8 and the equivalent XXX branch BIC share one identity", async () => {
   const invoice = validateInvoice({
     ...baseInvoice,
