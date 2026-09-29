@@ -42,6 +42,28 @@ export function paymentRequestStateLabel(state: PaymentRequestState): string {
   return PAYMENT_REQUEST_STATE_LABELS[state];
 }
 
+// Invoice Agent reports why it stopped as a code. Jeff turns the code into a
+// fact he can explain; an unknown code still reads as a plain stop.
+const OPERATOR_REASON_FACTS: Readonly<Record<string, (bank: string) => string>> = {
+  auth: bank => `Invoice Agent could not sign in to ${bank}.`,
+  idempotency: bank => `${bank} reported a conflict with an earlier draft request for this invoice.`,
+  in_progress: bank => `${bank} is still processing an earlier draft request for this invoice.`,
+  invalid_output: () => "Invoice Agent produced a result it could not use.",
+  provider: bank => `${bank} returned an error Invoice Agent cannot resolve.`,
+  unknown_outcome: bank => `${bank} did not confirm whether the draft was created.`,
+  verification: bank => `${bank} created a draft that Invoice Agent could not verify against the invoice.`,
+  draft_missing: bank => `The draft Jeff was tracking no longer exists in ${bank}.`,
+  other_bank_draft: () => "The bank change was stopped because another bank may already hold a draft for this invoice.",
+  command_failed: () => "Invoice Agent failed repeatedly on the last instruction.",
+  not_invoice: () => "Invoice Agent decided the document is not an invoice.",
+};
+
+export function operatorReasonFact(reason: string | undefined, provider: string | null | undefined): string {
+  const bank = provider ? providerLabel(provider) : "the bank";
+  return OPERATOR_REASON_FACTS[reason ?? ""]?.(bank)
+    ?? "Invoice Agent stopped with a result Jeff cannot interpret.";
+}
+
 export function providerLabel(provider: string): string {
   return provider.length === 0
     ? provider

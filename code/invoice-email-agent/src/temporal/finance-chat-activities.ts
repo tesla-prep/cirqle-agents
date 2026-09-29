@@ -3,6 +3,7 @@ import type { FinanceDecisionSignal, PaymentRequestRevision, PaymentRequestView 
 import type { FinanceChatAgent } from "../finance-chat-agent.js";
 import { financeChatOutputSchema, financeReplyBindingSchema, type FinanceChatMessage } from "../finance-chat-contracts.js";
 import { stableIdentifier, financeReplyBindingId } from "../identifiers.js";
+import { operatorReasonFact, providerLabel } from "../invoice-display.js";
 import type { TelegramProvider } from "../ports.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
 
@@ -102,7 +103,14 @@ export function createFinanceChatActivities(
               const source = item.revision.data.currentInvoicePrivateObjectReference
                 ?? item.revision.data.sourcePrivateObjectReference;
               const mediaType = item.revision.data.currentInvoiceMediaType ?? item.revision.data.mediaType;
+              const selectedProvider = item.revision.data.selectedProvider;
+              const bank = typeof selectedProvider === "string" ? selectedProvider : null;
               return { ...item.request, facts: item.revision.data.facts,
+                selectedBank: bank ? providerLabel(bank) : null,
+                manualReviewReason: item.request.state === "operator_required"
+                  ? operatorReasonFact(typeof item.revision.data.operatorReason === "string"
+                    ? item.revision.data.operatorReason : undefined, bank)
+                  : null,
                 clarificationDelivery: typeof reference !== "string" ? "none"
                   : item.revision.data.sentClarificationReference === reference ? "sent"
                   : item.revision.data.approvedClarificationReference === reference ? "queued"

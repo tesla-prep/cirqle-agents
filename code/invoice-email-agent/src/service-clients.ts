@@ -139,6 +139,8 @@ const jeffSubmissionSchema = z.object({
     draftReference: z.string(),
     status: z.enum(["drafted", "payment_sent", "missing"]),
   }).strict().optional(),
+  selectedProvider: z.enum(["revolut", "mercury", "wise"]).nullable().optional(),
+  operatorReason: z.string().min(1).max(100).optional(),
 }).strict();
 
 export type ClaimedOutbox = z.infer<typeof outboxSchema>;

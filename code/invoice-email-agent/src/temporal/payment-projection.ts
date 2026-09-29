@@ -7,6 +7,7 @@ import type {
 import {
   invoiceLabel,
   invoicePartyLabel,
+  operatorReasonFact,
   providerLabel,
 } from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
@@ -146,6 +147,8 @@ export function createPaymentProjection(
         submissionRevision: view.revision,
         nextAction: view.nextAction,
         missingItems: view.missingItems,
+        ...(view.selectedProvider !== undefined ? { selectedProvider: view.selectedProvider } : {}),
+        ...(view.operatorReason ? { operatorReason: view.operatorReason } : {}),
         clarificationReference,
         ...(options.invoiceSource ? {
           currentInvoicePrivateObjectReference: options.invoiceSource.privateObjectId,
@@ -213,10 +216,10 @@ export function createPaymentProjection(
         const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
         const party = invoicePartyLabel(currentRevision.data.facts, request.senderContact.email);
         await notifications.enqueueFinanceDocument(input, `${label}\nReply to this message to ask about it or give an instruction.`);
-        await notifications.enqueueFinance(
+        await notifications.enqueueComposedFinance(
           input, "clarification_review",
           stableIdentifier("notify", input.paymentRequestId, String(clarificationReference)),
-          [
+          async () => [
             `${label} — ${party}`,
             await clarificationMessage(dependencies, label, request, view, clarificationBody),
           ].join("\n\n"),
@@ -278,10 +281,18 @@ export function createPaymentProjection(
       }
       if (view.nextAction === "operator") {
         const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
-        await notifications.enqueueFinance(
+        const bank = view.selectedProvider ? providerLabel(view.selectedProvider) : undefined;
+        await notifications.enqueueExplainedFinance(
           input,
           "operator_required",
           stableIdentifier("notify", input.paymentRequestId, "operator", String(view.revision)),
+          `${label} — ${invoicePartyLabel(currentRevision.data.facts, request.senderContact.email)}`,
+          {
+            whatHappened: operatorReasonFact(view.operatorReason, view.selectedProvider),
+            nextStep: `Jeff has stopped processing this invoice and no payment was sent. ${bank
+              ? `Check ${bank} for a draft of this invoice before creating one anywhere else.`
+              : "Finish this invoice by hand."}`,
+          },
           `${label} needs manual review. Jeff could not determine a safe next step, so no payment status was assumed.`,
         );
       }

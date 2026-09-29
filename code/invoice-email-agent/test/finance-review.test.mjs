@@ -26,6 +26,7 @@ function fixture() {
     },
     async savePrivateObject(value) { const prior = objects.get(value.privateObjectId); if (prior) assert.deepEqual(prior, value.bytes); objects.set(value.privateObjectId, value.bytes); },
     async loadPrivateObject(id) { assert.ok(objects.has(id), `missing object ${id}`); return objects.get(id); },
+    async findPrivateObject(id) { return objects.has(id) ? { privateObjectId: id } : undefined; },
     async enqueueNotification(value) {
       const prior = notifications.get(value.idempotencyKey);
       if (prior) assert.deepEqual(prior, value);
@@ -34,7 +35,13 @@ function fixture() {
     async claimOutbox() { return { reservationToken: "reservation", deliveries: [...notifications.values()].map(value => ({ ...value, deliveryId: value.idempotencyKey })) }; },
     async settleOutbox(value) { settlements.push(value); },
   };
-  const dependencies = { configuration, gbrain, invoiceAgent: {
+  let explain = async () => { throw new Error("model unavailable"); };
+  let clarify = async () => { throw new Error("model unavailable"); };
+  const finance = {
+    async explainToFinance(facts) { return await explain(facts); },
+    async composeClarification(input) { return await clarify(input); },
+  };
+  const dependencies = { configuration, gbrain, finance, invoiceAgent: {
     async answer(id, body) { answers.push({ id, body }); return nextView; },
     async chooseProvider(id, body) { chosen.push({ id, body }); return nextView; },
     async status() { return nextView; },
@@ -48,6 +55,8 @@ function fixture() {
   return { payment, projection, dispatcher, objects, notifications, answers, chosen, sent, settlements, gbrain,
     get request() { return request; }, get data() { return data; },
     setNextView(view) { nextView = view; },
+    setExplainer(value) { explain = value; },
+    setClarifier(value) { clarify = value; },
     decision(kind = "clarify_sender") { return { idempotencyKey: "human-1", approverReference: "human", paymentRequestRevision: request.revision, reviewReference: request.reviewReference, decision: kind }; },
   };
 }
@@ -160,6 +169,44 @@ test("draft and manual-review notifications use the invoice number", async () =>
     "Invoice INV-1: a Wise draft was created. The payment has not been sent yet.");
   assert.equal(byPurpose.get("operator_required"),
     "Invoice INV-1 needs manual review. Jeff could not determine a safe next step, so no payment status was assumed.");
+});
+
+test("Jeff explains a stopped invoice from facts, and a retry posts the same text", async () => {
+  const f = fixture(); const seen = [];
+  f.setExplainer(async facts => { seen.push(facts); return `Wise never confirmed the draft (${seen.length}).`; });
+  const stopped = { ...questionView, revision: 7, state: "operator_required", nextAction: "operator",
+    missingItems: [], questions: [], selectedProvider: "wise", operatorReason: "unknown_outcome" };
+  await f.projection.project(input, stopped, { reason: "status_refresh" });
+  await f.projection.project(input, stopped, { reason: "status_refresh" });
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].whatHappened, "Wise did not confirm whether the draft was created.");
+  assert.match(seen[0].nextStep, /no payment was sent\. Check Wise for a draft/);
+  const notice = [...f.notifications.values()].find(item => item.purpose === "operator_required");
+  assert.equal(notice.payload.text, "Invoice INV-1 — Supplier Ltd\n\nWise never confirmed the draft (1).");
+  assert.equal(f.data.selectedProvider, "wise");
+  assert.equal(f.data.operatorReason, "unknown_outcome");
+});
+
+test("a refused instruction is explained with what was asked and that it was not applied", async () => {
+  const f = fixture(); const seen = [];
+  f.setExplainer(async facts => { seen.push(facts); return "Explained."; });
+  await f.projection.project(input, questionView, { reason: "status_refresh" });
+  await f.payment.handleFinanceDecision(input, questionView,
+    { ...f.decision("process"), provider: "revolut", paymentRequestRevision: 1 });
+  assert.equal(seen[0].instructionApplied, "no");
+  assert.match(seen[0].whatHappened, /create the draft in Revolut.*older message/);
+  const notice = [...f.notifications.values()].find(item => item.purpose === "stale_finance_decision");
+  assert.equal(notice.payload.text, "Invoice INV-1 — Supplier Ltd\n\nExplained.");
+});
+
+test("the clarification Jeff writes is stored once and reused on a retry", async () => {
+  const f = fixture(); let calls = 0;
+  f.setClarifier(async () => `SWIFT is missing (${++calls}).`);
+  await f.projection.project(input, questionView, { reason: "status_refresh" });
+  await f.projection.project(input, questionView, { reason: "status_refresh" });
+  assert.equal(calls, 1);
+  const notice = [...f.notifications.values()].find(item => item.purpose === "clarification_review");
+  assert.equal(notice.payload.text, "Invoice INV-1 — Supplier Ltd\n\nSWIFT is missing (1).");
 });
 
 test("a replacement invoice source is recorded without losing the original source or email thread", async () => {
