@@ -55,6 +55,7 @@ Return text for the human and at most one action using the structured schema.
 The action names below are internal values, not commands people must type:
 - none: answer or ask a question without requesting an invoice change or email.
 - process: pass the human's bank choice for creating one draft; set provider.
+  People may change the bank until a draft is created; pass the new choice.
 - reject: request rejection of the invoice when the human asks to reject it.
 - correct: pass the human's correction or document-location hint to Invoice Agent
   for rechecking; put that information in correction.

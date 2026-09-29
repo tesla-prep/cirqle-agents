@@ -77,10 +77,13 @@ export function createPaymentFinanceActivities(
           actorReference: decision.approverReference, internalCorrection: true,
         });
       }
-      if (decision.decision === "process" && (view.nextAction !== "finance_review" || !decision.provider)) {
+      // Finance may choose or change the bank whenever the invoice waits on
+      // people; Invoice Agent refuses the change once a draft may exist.
+      if (decision.decision === "process"
+        && (!["finance_review", "requester_clarification"].includes(view.nextAction) || !decision.provider)) {
         await notifications.enqueueFinance(input, "bank_choice_unavailable",
           stableIdentifier("notify", decision.idempotencyKey, "unavailable"),
-          `${label} still has unanswered questions. The bank choice was not applied; answer the questions or ask Jeff to contact the supplier first.`);
+          `${label} is being processed right now. Your bank choice was not applied; wait for the next update and try again.`);
         return view;
       }
       return await review.applyFinanceDecision(input, view.submissionId, view.revision, decision);

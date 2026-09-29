@@ -11,7 +11,7 @@ function fixture() {
   let request = { requestId: "request", sourceChannel: "email", sourceConversationReference: "supplier-thread", senderContact: { email: "supplier@example.com" }, state: "awaiting_invoice_agent", revision: 3, missingItems: [], submissionId: "submission", reviewReference: null, terminalOutcome: null };
   let data = { sourceSubject: "Invoice INV-1", sourceInternetMessageReference: "<supplier@message>", sourcePrivateObjectReference: "source", mediaType: "application/pdf", downstreamSubmitted: true,
     facts: { invoiceNumber: "INV-1", supplierName: "Supplier Ltd" } };
-  const objects = new Map(); const notifications = new Map(); const sent = []; const settlements = []; const answers = [];
+  const objects = new Map(); const notifications = new Map(); const sent = []; const settlements = []; const answers = []; const chosen = [];
   let nextView = { ...questionView, revision: 5, state: "analyzing", nextAction: "wait", questions: [], missingItems: [] };
   const configuration = { gbrain: { clientId: "owner" }, invoiceAgentProcessorClientId: "processor", features: { outbound: true, callbacks: false }, telegram: { financeChatId: -100, employeeChatId: -200 } };
   const gbrain = {
@@ -36,6 +36,7 @@ function fixture() {
   };
   const dependencies = { configuration, gbrain, invoiceAgent: {
     async answer(id, body) { answers.push({ id, body }); return nextView; },
+    async chooseProvider(id, body) { chosen.push({ id, body }); return nextView; },
     async status() { return nextView; },
   } };
   const payment = createPaymentActivities(dependencies);
@@ -44,7 +45,7 @@ function fixture() {
     gmail: { async sendReply(body) { sent.push(body); return { providerMessageId: "sent" }; }, async loadMessage() { return { threadId: "supplier-thread", internetMessageId: "<sent@message>" }; } },
     telegram: { async sendMessage() { return { providerMessageId: "42" }; } },
   });
-  return { payment, projection, dispatcher, objects, notifications, answers, sent, settlements, gbrain,
+  return { payment, projection, dispatcher, objects, notifications, answers, chosen, sent, settlements, gbrain,
     get request() { return request; }, get data() { return data; },
     setNextView(view) { nextView = view; },
     decision(kind = "clarify_sender") { return { idempotencyKey: "human-1", approverReference: "human", paymentRequestRevision: request.revision, reviewReference: request.reviewReference, decision: kind }; },
@@ -107,6 +108,17 @@ test("finance corrections are rechecked by Invoice Agent without changing suppli
   assert.equal(f.data.lastRequesterChannel, undefined);
   assert.equal(f.data.sourceInternetMessageReference, "<supplier@message>");
   assert.equal([...f.notifications.values()].filter(item => item.category === "requester_notification").length, 0);
+});
+
+test("finance can change the bank while Invoice Agent waits for details", async () => {
+  const f = fixture(); await f.projection.project(input, questionView, { reason: "status_refresh" });
+  const busy = { ...f.decision("process"), idempotencyKey: "human-busy", provider: "wise" };
+  await f.payment.handleFinanceDecision(input, { ...questionView, nextAction: "wait" }, busy);
+  assert.equal([...f.notifications.values()].find(item => item.purpose === "bank_choice_unavailable").payload.text,
+    "Invoice INV-1 is being processed right now. Your bank choice was not applied; wait for the next update and try again.");
+  await f.payment.handleFinanceDecision(input, questionView, { ...f.decision("process"), provider: "wise" });
+  assert.deepEqual(f.chosen, [{ id: "submission", body: { schemaVersion: "1", expectedRevision: 4, idempotencyKey: "human-1", provider: "wise" } }]);
+  assert.equal(f.request.state, "awaiting_invoice_agent");
 });
 
 test("reminders stay internal and legacy automatic clarification outbox jobs are suppressed", async () => {

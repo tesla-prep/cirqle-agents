@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { InvoiceAgentRuntime } from "../invoice-agent.js";
+import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 import { InvoiceHttpError } from "../invoice/http-client.js";
 import type { InvoiceWorkerClient } from "../invoice/worker-client.js";
 import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob } from "./contracts.js";
@@ -22,8 +23,9 @@ export function createJeffActivities(dependencies: {
   target: Target;
   invoiceApi: Pick<InvoiceWorkerClient, "createTextSource" | "createAttachmentSource">;
   runtime: Pick<InvoiceAgentRuntime, "run">;
+  banksWithDraftReceipts: (inputRevisionId: string) => Promise<readonly PaymentDraftProvider[]>;
 }) {
-  const { target, invoiceApi, runtime } = dependencies;
+  const { target, invoiceApi, runtime, banksWithDraftReceipts } = dependencies;
 
   async function evaluate(job: JeffCommandJob, command: JeffCommand, previous: JeffConversation): Promise<CommandResult> {
     const data = { ...previous, pendingCommandId: null, question: "" };
@@ -69,11 +71,23 @@ export function createJeffActivities(dependencies: {
       data.conversation = [...data.conversation, { role: "user" as const, text: command.input.text }].slice(-10);
       return result("awaiting_finance_review", "finance_review_required");
     }
-    if (command.action === "choose-provider") data.approvedProvider = command.input.provider;
+    const previousProvider = data.approvedProvider;
+    if (command.action === "choose-provider") {
+      // One invoice never gets drafts in two banks. A receipt left in another
+      // bank means a draft there exists or may exist, so a human decides.
+      if (data.invoiceReference && (await banksWithDraftReceipts(data.invoiceReference.inputRevisionId))
+        .some(provider => provider !== command.input.provider)) {
+        return { ...result("operator_required", "operator_required"), terminalOutcome: "operator_required" };
+      }
+      data.approvedProvider = command.input.provider;
+    }
     if (!data.approvedProvider || !data.invoiceReference) throw new Error("Invoice source and finance authorization are required.");
+    const switched = previousProvider && previousProvider !== data.approvedProvider
+      ? ` Finance switched from ${previousProvider}; questions only ${previousProvider} required no longer apply.`
+      : "";
     const currentMessage = command.action === "answer"
       ? command.input.text
-      : `Finance authorized a draft in ${data.approvedProvider}. Analyze the saved invoice and create one unfunded, unsent draft, or ask for missing invoice details.`;
+      : `Finance authorized a draft in ${data.approvedProvider}.${switched} Analyze the saved invoice and create one unfunded, unsent draft, or ask for missing invoice details.`;
     const turn = await runtime.run({
       sourceIdentity,
       invoiceReference: data.invoiceReference,

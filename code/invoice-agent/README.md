@@ -97,6 +97,10 @@ Jeff → authenticated command → private GBrain command + revision
 `choose-provider` разрешает выбранный банк; runtime проверяет это разрешение
 перед банковским вызовом. Свободный ответ отправителя не меняет банк. Вопросы
 возвращаются как `requester_clarification` и продолжают ту же source revision.
+Пока draft не создан, finance может сменить банк той же `choose-provider`:
+Invoice Agent заново проверяет инвойс по требованиям нового банка. Если у
+другого банка по этой revision остался draft receipt (draft создан или результат
+неизвестен), смена переводит запрос оператору.
 Команда, результат и timestamp сохраняются до публикации callback; повторы
 используют те же IDs и provider receipts. В историю Temporal попадают только
 opaque command references. Исчерпание повторов переводит запрос оператору.

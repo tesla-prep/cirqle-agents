@@ -24,7 +24,8 @@ export function assertJeffCommandAllowed(state: JeffStoredSubmission, data: Jeff
   const allowed: Record<JeffCommand["action"], readonly string[]> = {
     submit: ["received"],
     answer: ["awaiting_clarification", "awaiting_finance_review"],
-    "choose-provider": ["awaiting_finance_review"],
+    // Finance may change the bank until a draft exists.
+    "choose-provider": ["awaiting_finance_review", "awaiting_clarification"],
     cancel: ["received", "awaiting_clarification", "awaiting_finance_review"],
     "provider-status": ["drafted", "awaiting_payment_status"],
   };
@@ -32,7 +33,7 @@ export function assertJeffCommandAllowed(state: JeffStoredSubmission, data: Jeff
   if (command.action === "submit") {
     if (command.input.paymentRequestId !== state.paymentRequestId) throw new JeffConflictError();
   } else if (command.input.expectedRevision !== state.revision) throw new JeffConflictError();
-  if (command.action === "cancel" && data.draft) throw new JeffConflictError();
+  if ((command.action === "cancel" || command.action === "choose-provider") && data.draft) throw new JeffConflictError();
   if (command.action === "provider-status") {
     const observation = command.input;
     if (!data.draft || observation.provider !== data.draft.provider || observation.draftReference !== data.draft.draftReference ||
