@@ -46,6 +46,13 @@ function populatedFields(overrides = {}) {
   );
 }
 
+const newRecipient = {
+  invoiceRecipientName: "Rochelle Miranda",
+  savedRecipientName: null,
+  accountLast4: null,
+  newRecipient: true,
+};
+
 function harness({
   createDraft = async ({ provider, inputRevisionId }) => ({
     schemaVersion: "1",
@@ -55,12 +62,14 @@ function harness({
     draftId: "draft-1",
     idempotentReplay: false,
   }),
+  savedRecipients = async () => [],
 } = {}) {
   const events = [];
   const draftInputs = [];
   const textSources = [];
   const waits = [];
   const sourceLoads = [];
+  const savedResults = [];
   const service = new InvoiceDraftToolService({
     async wait(milliseconds) {
       waits.push(milliseconds);
@@ -82,6 +91,7 @@ function harness({
         events.push(["state", status.state]);
       },
       async saveDraftCreated({ result }) {
+        savedResults.push(result);
         events.push(["receipt", result.draftId]);
         return { status: "draft_created", deliveryId: "delivery-1" };
       },
@@ -93,11 +103,14 @@ function harness({
     paymentDrafts: {
       async createInvoicePaymentDraft(input) {
         draftInputs.push(input);
-        return await createDraft(input);
+        return { draft: await createDraft(input), recipient: newRecipient };
+      },
+      async listSavedRecipients(provider, currency) {
+        return await savedRecipients(provider, currency);
       },
     },
   });
-  return { service, draftInputs, events, sourceLoads, textSources, waits };
+  return { service, draftInputs, events, savedResults, sourceLoads, textSources, waits };
 }
 
 test("the immutable source is loaded directly without an analyzer", async () => {
@@ -428,4 +441,83 @@ test("an idempotency conflict is never retried", async () => {
   assert.equal(draftInputs.length, 1);
   assert.deepEqual(waits, []);
   assert.deepEqual(events, [["state", "creating_draft"], ["operator", "idempotency"]]);
+});
+
+test("saved recipients reach the model without full account numbers", async () => {
+  const { service } = harness({
+    savedRecipients: async () => [{
+      savedRecipientId: "revolut:rochelle:usd",
+      providerRecipientId: "rochelle",
+      providerMethodId: "usd",
+      name: "Rochelle Miranda",
+      recipientType: "personal",
+      currency: "USD",
+      bankCountry: "US",
+      paymentRail: "ach",
+      iban: null,
+      accountNumber: "000123456789",
+      routingCode: "021000021",
+      bicSwift: null,
+    }],
+  });
+
+  const result = await service.listSavedRecipients("revolut", "USD");
+
+  assert.equal(result.status, "listed");
+  assert.equal(result.recipients[0].accountLast4, "6789");
+  assert.doesNotMatch(JSON.stringify(result), /000123456789|021000021/);
+});
+
+test("an unreadable bank list is reported without failing the conversation", async () => {
+  const { service } = harness({
+    savedRecipients: async () => {
+      throw new PaymentDraftToolError("mercury", "mercury_provider_error", "Saved mercury recipients could not be read");
+    },
+  });
+
+  assert.deepEqual(await service.listSavedRecipients("mercury", "USD"), {
+    status: "unavailable",
+    provider: "mercury",
+    reason: "Saved mercury recipients could not be read",
+  });
+});
+
+test("the chosen saved recipient reaches the bank and the draft names its recipient", async () => {
+  const { service, draftInputs, savedResults } = harness();
+
+  const result = await service.create(reference, {
+    provider: "revolut",
+    recipientType: "personal",
+    savedRecipientId: "revolut:rochelle:usd",
+    invoiceFields: populatedFields(),
+  });
+
+  assert.equal(draftInputs[0].savedRecipientId, "revolut:rochelle:usd");
+  assert.equal(result.status, "draft_created");
+  assert.deepEqual(result.recipient, newRecipient);
+  assert.equal("recipient" in savedResults[0], false);
+});
+
+test("a changed account for a saved payee is a question for the user", async () => {
+  const { service } = harness({
+    createDraft: async () => {
+      throw new PaymentDraftToolError(
+        "revolut",
+        "saved_recipient_account_mismatch",
+        "The invoice account ending 7777 differs from the saved revolut recipient.",
+        { invalidFields: ["accountNumber"] },
+      );
+    },
+  });
+
+  const result = await service.create(reference, {
+    provider: "revolut",
+    recipientType: "personal",
+    invoiceFields: populatedFields({ accountNumber: "555566667777", routingCode: "021000021", bankCountry: "US" }),
+  });
+
+  assert.equal(result.status, "needs_information");
+  assert.equal(result.providerErrorCode, "saved_recipient_account_mismatch");
+  assert.deepEqual(result.invalidFields, ["accountNumber"]);
+  assert.match(result.providerMessage, /ending 7777/);
 });

@@ -18,6 +18,7 @@ import {
   type ValidatedInvoice,
 } from '../shared/invoice-payment-data.js';
 import type { RevolutRecipientType } from './contracts.js';
+import type { SavedRecipientSelection } from '../shared/contracts.js';
 import type { ProviderFieldValues } from '../../payment-draft-domain.js';
 
 const CREATING_STALE_MS = 5 * 60 * 1000;
@@ -35,7 +36,7 @@ interface CounterpartyReceiptRow {
   updated_at: Date | string;
 }
 
-function counterpartyUsable(state: string | undefined): boolean {
+export function counterpartyUsable(state: string | undefined): boolean {
   return !state || state.toLowerCase() === 'created' || state.toLowerCase() === 'active';
 }
 
@@ -117,8 +118,19 @@ export async function findExactCounterparties(
 }
 
 export function chooseExactCounterparty(
-  matches: Awaited<ReturnType<typeof findExactCounterparties>>,
+  exactMatches: Awaited<ReturnType<typeof findExactCounterparties>>,
+  savedRecipient?: SavedRecipientSelection,
 ): ResolvedCounterparty | null {
+  const matches = savedRecipient
+    ? exactMatches.flatMap(match => match.counterparty.id !== savedRecipient.providerRecipientId ? [] : [{
+        ...match,
+        methods: match.methods.filter(method =>
+          !savedRecipient.providerMethodId || method.id === savedRecipient.providerMethodId),
+      }]).filter(match => match.methods.length > 0)
+    : exactMatches;
+  if (savedRecipient && matches.length === 0) {
+    throw new RevolutDraftError('saved_recipient_not_found', 'The chosen saved Revolut recipient no longer matches the invoice payment details');
+  }
   if (matches.length > 1) {
     throw new RevolutDraftError('revolut_counterparty_ambiguous', 'More than one exact Revolut counterparty matches the invoice');
   }

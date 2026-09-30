@@ -85,7 +85,7 @@ function exactJsonNumber(value: string): { text: string; number: number } | null
   return { text, number };
 }
 
-function validIban(value: string): boolean {
+export function validIban(value: string): boolean {
   if (!/^[A-Z]{2}\d{2}[A-Z0-9]{11,30}$/.test(value)) return false;
   const rearranged = `${value.slice(4)}${value.slice(0, 4)}`;
   let remainder = 0;

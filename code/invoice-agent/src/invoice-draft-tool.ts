@@ -28,7 +28,16 @@ import type {
   SnapshotId,
 } from "./invoice/identifiers.js";
 import type { DraftOperatorReason } from "./invoice/workflow-contracts.js";
-import type { InvoicePaymentDraftGateway } from "./payment-providers/gateway.js";
+import type {
+  InvoicePaymentDraft,
+  InvoicePaymentDraftGateway,
+} from "./payment-providers/gateway.js";
+import {
+  distinctSavedRecipients,
+  savedRecipientView,
+  type DraftRecipientSummary,
+  type SavedPaymentRecipientView,
+} from "./payment-providers/saved-recipients.js";
 
 const REQUIRED_DRAFT_FIELDS = [
   "paymentRecipientName",
@@ -55,6 +64,8 @@ const invoiceFieldEntriesSchema = z
     }
   });
 
+const savedRecipientIdSchema = z.string().trim().min(1).max(500);
+
 export const providerInvoiceDraftToolInputSchema = z
   .object({
     sourceText: z.string().trim().min(1).max(100_000).nullish(),
@@ -62,6 +73,15 @@ export const providerInvoiceDraftToolInputSchema = z
     recipientType: paymentRecipientTypeSchema.nullish(),
     paymentRail: paymentRailSchema.nullish(),
     providerFields: providerFieldEntriesSchema.nullish(),
+    savedRecipientId: savedRecipientIdSchema.nullish(),
+    confirmNewRecipient: z.boolean().nullish(),
+  })
+  .strict();
+
+export const savedRecipientsToolInputSchema = z
+  .object({
+    provider: paymentDraftProviderSchema,
+    currency: z.string().trim().regex(/^[A-Z]{3}$/),
   })
   .strict();
 
@@ -86,6 +106,8 @@ const createInvoiceDraftToolInputSchema = z
     paymentRail: paymentRailSchema.optional(),
     providerFields: providerFieldValuesSchema.optional(),
     transferReasonCode: z.string().trim().min(1).max(100).optional(),
+    savedRecipientId: savedRecipientIdSchema.optional(),
+    confirmNewRecipient: z.boolean().optional(),
   })
   .strict();
 
@@ -113,6 +135,7 @@ export type CreateInvoiceDraftToolResult =
       draftId: string;
       idempotentReplay: boolean;
       deliveryId: DeliveryId;
+      recipient: DraftRecipientSummary;
     }
   | { status: "not_invoice"; reason: string }
   | { status: "source_required"; reason: string }
@@ -128,6 +151,10 @@ export type CreateInvoiceDraftToolResult =
       reason: DraftOperatorReason;
       deliveryId?: DeliveryId;
     };
+
+export type SavedRecipientsToolResult =
+  | { status: "listed"; provider: PaymentDraftProvider; recipients: SavedPaymentRecipientView[] }
+  | { status: "unavailable"; provider: PaymentDraftProvider; reason: string };
 
 export interface InvoiceDraftReference {
   runId: RunId;
@@ -191,7 +218,9 @@ function isRecoverableProviderError(error: PaymentDraftToolError): boolean {
     error.code === "mercury_recipient_not_found" ||
     error.code.endsWith("_details_required") ||
     error.code === "revolut_transfer_reason_required" ||
-    error.code === "revolut_transfer_reason_invalid"
+    error.code === "revolut_transfer_reason_invalid" ||
+    error.code === "saved_recipient_not_found" ||
+    error.code === "saved_recipient_account_mismatch"
   );
 }
 
@@ -272,6 +301,24 @@ export class InvoiceDraftToolService {
     return await this.dependencies.invoiceApi.loadSource(reference);
   }
 
+  async listSavedRecipients(
+    provider: PaymentDraftProvider,
+    currency: string,
+  ): Promise<SavedRecipientsToolResult> {
+    try {
+      const saved = await this.dependencies.paymentDrafts.listSavedRecipients(provider, currency);
+      return { status: "listed", provider, recipients: distinctSavedRecipients(saved).map(savedRecipientView) };
+    } catch (error) {
+      return {
+        status: "unavailable",
+        provider,
+        reason: error instanceof PaymentDraftToolError
+          ? error.safeMessage
+          : `Saved ${provider} recipients could not be read`,
+      };
+    }
+  }
+
   async create(
     reference: InvoiceDraftReference,
     rawInput: CreateInvoiceDraftToolInput,
@@ -318,17 +365,20 @@ export class InvoiceDraftToolService {
         ...(input.transferReasonCode
           ? { transferReasonCode: input.transferReasonCode }
           : {}),
+        ...(input.savedRecipientId ? { savedRecipientId: input.savedRecipientId } : {}),
+        ...(input.confirmNewRecipient ? { confirmNewRecipient: true } : {}),
       });
       const saved = await this.dependencies.invoiceApi.saveDraftCreated({
         ...reference,
-        result,
+        result: result.draft,
       });
       return {
         status: "draft_created",
-        provider: result.provider,
-        draftId: result.draftId,
-        idempotentReplay: result.idempotentReplay,
+        provider: result.draft.provider,
+        draftId: result.draft.draftId,
+        idempotentReplay: result.draft.idempotentReplay,
         deliveryId: saved.deliveryId,
+        recipient: result.recipient,
       };
     } catch (error) {
       if (
@@ -373,7 +423,7 @@ export class InvoiceDraftToolService {
 
   private async createWithReconciliation(
     input: Parameters<InvoicePaymentDraftGateway["createInvoicePaymentDraft"]>[0],
-  ) {
+  ): Promise<InvoicePaymentDraft> {
     let reconciliationAttempt = 0;
     while (true) {
       try {

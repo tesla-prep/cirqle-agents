@@ -7,6 +7,7 @@ import {
   providerFieldValuesSchema,
   type PaymentRecipientType,
 } from "../../payment-draft-domain.js";
+import { SavedRecipientSelectionSchema } from "../shared/contracts.js";
 import { hasControlCharacters } from "../shared/text.js";
 
 const RevisionIdSchema = z.string().min(1).max(200)
@@ -21,6 +22,7 @@ export const CreateRevolutInvoicePaymentDraftInputSchema = z.object({
   paymentRail: paymentRailSchema.nullable().optional(),
   providerFields: providerFieldValuesSchema.optional().default({}),
   transferReasonCode: z.string().trim().min(1).max(100).nullable().optional(),
+  savedRecipient: SavedRecipientSelectionSchema.optional(),
 }).strict();
 
 export interface CreateRevolutInvoicePaymentDraftResult {
@@ -34,6 +36,7 @@ export interface CreateRevolutInvoicePaymentDraftResult {
 
 export type RevolutDraftErrorCode =
   | "invalid_params"
+  | "saved_recipient_not_found"
   | "revolut_source_account_not_found"
   | "revolut_source_account_ambiguous"
   | "revolut_counterparty_ambiguous"

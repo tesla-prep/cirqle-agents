@@ -139,7 +139,7 @@ function nestedText(value: unknown, path: readonly string[]): string | undefined
   return text(current);
 }
 
-function wiseIdentifier(
+export function wiseIdentifier(
   recipient: WiseRecipient,
   ...paths: ReadonlyArray<readonly string[]>
 ): string | undefined {
@@ -439,10 +439,14 @@ export async function createWiseInvoicePaymentDraft(
     && text(candidate.currency)?.toUpperCase() === invoice.currency);
   if (!balance) throw new WiseDraftError('wise_source_balance_not_found', 'Configured Wise source balance is unavailable');
   const recipients = await providerRead(() => client.listRecipients(config.profileId, invoice.currency));
+  const savedRecipient = parsed.data.savedRecipient;
   const exactRecipients = recipients.filter(recipient => recipientMatches(
     recipient,
     invoice,
-  ));
+  ) && (!savedRecipient || recipient.id === savedRecipient.providerRecipientId));
+  if (savedRecipient && exactRecipients.length === 0) {
+    throw new WiseDraftError('saved_recipient_not_found', 'The chosen saved Wise recipient no longer matches the invoice payment details');
+  }
   if (exactRecipients.length > 1) {
     throw new WiseDraftError('wise_recipient_ambiguous', 'More than one Wise recipient matches the invoice');
   }
@@ -460,6 +464,7 @@ export async function createWiseInvoicePaymentDraft(
     parsed.data.paymentRail ?? '',
     JSON.stringify(Object.entries(parsed.data.providerFields).sort(([left], [right]) =>
       left.localeCompare(right))),
+    savedRecipient?.providerRecipientId ?? '',
   );
   const requestFingerprint = fingerprint(
     config.profileId,

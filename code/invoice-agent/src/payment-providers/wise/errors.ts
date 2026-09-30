@@ -1,5 +1,6 @@
 export type WiseDraftErrorCode =
   | "invalid_params"
+  | "saved_recipient_not_found"
   | "wise_profile_not_found"
   | "wise_source_balance_not_found"
   | "wise_source_balance_ambiguous"

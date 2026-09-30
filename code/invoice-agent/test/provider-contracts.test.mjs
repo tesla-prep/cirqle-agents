@@ -4,6 +4,7 @@ import test from "node:test";
 
 import {
   buildCounterpartyRequest,
+  chooseExactCounterparty,
   findExactCounterparties,
   selectCounterpartyRail,
 } from "../dist/payment-providers/revolut/counterparty-resolution.js";
@@ -310,6 +311,24 @@ test("Revolut does not reuse a same-name counterparty with another account", asy
   }, invoice, "business");
 
   assert.deepEqual(matches, []);
+});
+
+test("Revolut pays the chosen one of two duplicate saved counterparties", () => {
+  const method = { id: "method", currency: "USD", account_no: "1234567890" };
+  const matches = [
+    { counterparty: { id: "bsr-1", name: "BSR Technology Inc" }, methods: [method] },
+    { counterparty: { id: "bsr-2", name: "BSR Technology Inc." }, methods: [method] },
+  ];
+
+  assert.throws(() => chooseExactCounterparty(matches), /More than one exact Revolut counterparty/);
+  assert.deepEqual(
+    chooseExactCounterparty(matches, { providerRecipientId: "bsr-2", providerMethodId: "method" }),
+    { counterpartyId: "bsr-2", paymentMethodId: "method" },
+  );
+  assert.throws(
+    () => chooseExactCounterparty(matches, { providerRecipientId: "bsr-3", providerMethodId: "method" }),
+    (error) => error.code === "saved_recipient_not_found",
+  );
 });
 
 test("BIC8 and the equivalent XXX branch BIC share one identity", async () => {
