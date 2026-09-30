@@ -36,6 +36,7 @@ import type { PaymentRecipientType } from '../../payment-draft-domain.js';
 
 type MercuryDraftErrorCode =
   | "invalid_params"
+  | "saved_recipient_not_found"
   | "mercury_source_account_not_found"
   | "mercury_source_account_ambiguous"
   | "mercury_recipient_not_found"
@@ -166,7 +167,7 @@ export function recipientMatches(
   return applicableChecks.length > 0 && applicableChecks.every(Boolean);
 }
 
-function activeRecipient(recipient: MercuryRecipient): boolean {
+export function activeRecipient(recipient: MercuryRecipient): boolean {
   return !recipient.status || ['active', 'verified'].includes(recipient.status.toLowerCase());
 }
 
@@ -431,12 +432,16 @@ export async function createMercuryInvoicePaymentDraft(
     throw new MercuryDraftError('mercury_source_account_not_found', 'Configured Mercury source account is unavailable');
   }
   const recipients = (await providerRead(() => client.listRecipients())).filter(activeRecipient);
+  const savedRecipient = parsed.data.savedRecipient;
   const exactRecipients = recipients.filter(recipient => recipientMatches(
     recipient,
     invoice,
     parsed.data.paymentRail,
     parsed.data.recipientType,
-  ));
+  ) && (!savedRecipient || recipient.id === savedRecipient.providerRecipientId));
+  if (savedRecipient && exactRecipients.length === 0) {
+    throw new MercuryDraftError('saved_recipient_not_found', 'The chosen saved Mercury recipient no longer matches the invoice payment details');
+  }
   if (exactRecipients.length > 1) {
     throw new MercuryDraftError('mercury_recipient_ambiguous', 'More than one Mercury recipient matches the invoice');
   }
@@ -453,6 +458,7 @@ export async function createMercuryInvoicePaymentDraft(
     invoice.routingCode ?? '',
     parsed.data.recipientType,
     method,
+    savedRecipient?.providerRecipientId ?? '',
   );
   const requestFingerprint = fingerprint(
     account.id,

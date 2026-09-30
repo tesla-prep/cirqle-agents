@@ -90,6 +90,8 @@ const transferReasonOptionsSchema = z
 export type PaymentDraftResult = z.infer<typeof paymentDraftResultSchema>;
 export type PaymentDraftErrorCode =
   | "invalid_params"
+  | "saved_recipient_not_found"
+  | "saved_recipient_account_mismatch"
   | "idempotency_conflict"
   | "draft_creation_in_progress"
   | "rate_limited"

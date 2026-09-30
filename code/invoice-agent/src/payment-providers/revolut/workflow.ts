@@ -170,6 +170,7 @@ export async function createRevolutInvoicePaymentDraft(
     JSON.stringify(Object.entries(input.providerFields).sort(([left], [right]) =>
       left.localeCompare(right))),
     input.transferReasonCode ?? '',
+    input.savedRecipient ? `${input.savedRecipient.providerRecipientId}:${input.savedRecipient.providerMethodId ?? ''}` : '',
   );
   const priorReceipt = await loadDraftReceipt(
     context.engine,
@@ -209,6 +210,7 @@ export async function createRevolutInvoicePaymentDraft(
       input.recipientType,
       input.paymentRail,
     )),
+    input.savedRecipient,
   );
   const preconditions = await validateProviderPreconditions(
     client,

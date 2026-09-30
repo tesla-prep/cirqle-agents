@@ -150,19 +150,22 @@ test("the runtime never substitutes a canned user-facing message", async () => {
   }
 });
 
-test("the model receives three direct bank tools and no analyzer tool", async () => {
+test("the model receives a saved-recipient lookup, three direct bank tools, and no analyzer tool", async () => {
   const runtime = new InvoiceAgentRuntime(configuration(), {});
 
   try {
-    const [revolutTool, mercuryTool, wiseTool] = runtime.agent.tools;
+    const [savedRecipientsTool, ...bankTools] = runtime.agent.tools;
+    const [revolutTool, mercuryTool, wiseTool] = bankTools;
     assert.deepEqual(
-      runtime.agent.tools.map((bankTool) => bankTool.name),
+      runtime.agent.tools.map((agentTool) => agentTool.name),
       [
+        "list_saved_payment_recipients",
         "create_revolut_invoice_payment_draft",
         "create_mercury_invoice_payment_draft",
         "create_wise_invoice_payment_draft",
       ],
     );
+    assert.deepEqual(Object.keys(savedRecipientsTool.parameters.properties), ["provider", "currency"]);
     assert.equal(
       revolutTool.parameters.properties.invoiceFields.anyOf[0].type,
       "array",
@@ -171,7 +174,9 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     assert.ok(revolutTool.parameters.properties.recipientType);
     assert.equal(mercuryTool.parameters.properties.transferReasonCode, undefined);
     assert.equal(wiseTool.parameters.properties.transferReasonCode, undefined);
-    for (const bankTool of runtime.agent.tools) {
+    for (const bankTool of bankTools) {
+      assert.ok(bankTool.parameters.properties.savedRecipientId);
+      assert.ok(bankTool.parameters.properties.confirmNewRecipient);
       assert.ok(bankTool.parameters.properties.recipientType);
       assert.ok(bankTool.parameters.properties.paymentRail);
       assert.ok(bankTool.parameters.properties.providerFields);
@@ -225,6 +230,9 @@ test("the model receives three direct bank tools and no analyzer tool", async ()
     assert.match(runtime.agent.instructions, /free-form conversation context/);
     assert.match(runtime.agent.instructions, /Never copy internal error\s+messages mechanically/);
     assert.match(runtime.agent.instructions, /only when the bank tool\s+confirms success/);
+    assert.match(runtime.agent.instructions, /call list_saved_payment_recipients for that bank and the\s+invoice currency before asking the user anything about the payment recipient/);
+    assert.match(runtime.agent.instructions, /A different legal entity, country,\s+or person is a different payee/);
+    assert.match(runtime.agent.instructions, /call the tool again with confirmNewRecipient only after the user\s+explicitly confirms/);
     assert.doesNotMatch(runtime.agent.instructions, /analyze_invoice|invoiceOverrides/);
   } finally {
     await runtime.close();

@@ -6,6 +6,7 @@ import {
   type PaymentDraftResult,
   type PaymentRecipientType,
 } from "../payment-draft-domain.js";
+import { MercuryClient, MercuryClientError } from "./mercury/client.js";
 import { readMercuryToken, loadMercuryDraftConfig } from "./mercury/config.js";
 import {
   createMercuryInvoicePaymentDraft,
@@ -15,6 +16,7 @@ import {
   loadRevolutDraftConfig,
   validateRevolutCredentialFiles,
 } from "./revolut/authentication.js";
+import { getRevolutClient, RevolutClientError } from "./revolut/client.js";
 import {
   createRevolutInvoicePaymentDraft,
   RevolutDraftError,
@@ -25,6 +27,15 @@ import type {
 } from "../payment-draft-domain.js";
 import type { PaymentDraftLogger } from "./shared/logger.js";
 import type { PaymentDraftDatabase } from "./database.js";
+import {
+  applySavedRecipient,
+  mercurySavedRecipients,
+  revolutSavedRecipients,
+  wiseSavedRecipients,
+  type DraftRecipientSummary,
+  type SavedPaymentRecipient,
+} from "./saved-recipients.js";
+import { WiseClient, WiseClientError } from "./wise/client.js";
 import {
   loadWiseDraftConfig,
   readWiseToken,
@@ -43,13 +54,24 @@ export interface CreatePaymentDraftInput {
   paymentRail?: PaymentRail;
   providerFields?: ProviderFieldValues;
   transferReasonCode?: string;
+  savedRecipientId?: string;
+  confirmNewRecipient?: boolean;
   signal?: AbortSignal;
+}
+
+export interface InvoicePaymentDraft {
+  draft: PaymentDraftResult;
+  recipient: DraftRecipientSummary;
 }
 
 export interface InvoicePaymentDraftGateway {
   createInvoicePaymentDraft(
     input: CreatePaymentDraftInput,
-  ): Promise<PaymentDraftResult>;
+  ): Promise<InvoicePaymentDraft>;
+  listSavedRecipients(
+    provider: PaymentDraftProvider,
+    currency: string,
+  ): Promise<SavedPaymentRecipient[]>;
 }
 
 export class DirectInvoicePaymentDraftGateway
@@ -81,46 +103,89 @@ implements InvoicePaymentDraftGateway {
     ]);
   }
 
+  async listSavedRecipients(
+    provider: PaymentDraftProvider,
+    currency: string,
+  ): Promise<SavedPaymentRecipient[]> {
+    try {
+      switch (provider) {
+        case "revolut":
+          return revolutSavedRecipients(await getRevolutClient().listCounterparties({}), currency);
+        case "mercury":
+          return currency === "USD"
+            ? mercurySavedRecipients(await new MercuryClient(loadMercuryDraftConfig()).listRecipients())
+            : [];
+        case "wise": {
+          const config = loadWiseDraftConfig();
+          return wiseSavedRecipients(
+            await new WiseClient(config).listRecipients(config.profileId, currency),
+            currency,
+          );
+        }
+      }
+    } catch (error) {
+      const kind = error instanceof RevolutClientError
+        || error instanceof MercuryClientError
+        || error instanceof WiseClientError
+        ? error.kind
+        : "provider";
+      if (kind === "rate_limit") {
+        throw new PaymentDraftToolError(provider, "rate_limited", `${provider} rate limit was reached`);
+      }
+      throw new PaymentDraftToolError(
+        provider,
+        kind === "auth" ? `${provider}_auth_unavailable` : `${provider}_provider_error`,
+        `Saved ${provider} recipients could not be read`,
+      );
+    }
+  }
+
   async createInvoicePaymentDraft(
     input: CreatePaymentDraftInput,
-  ): Promise<PaymentDraftResult> {
+  ): Promise<InvoicePaymentDraft> {
     input.signal?.throwIfAborted();
+    const applied = applySavedRecipient({
+      provider: input.provider,
+      invoice: input.invoice,
+      saved: await this.listSavedRecipients(
+        input.provider,
+        input.invoice.currency?.trim().toUpperCase() ?? "",
+      ),
+      savedRecipientId: input.savedRecipientId,
+      confirmNewRecipient: input.confirmNewRecipient,
+    });
+    const common = {
+      inputRevisionId: input.inputRevisionId,
+      invoice: applied.invoice,
+      recipientType: applied.recipientType ?? input.recipientType,
+      providerFields: input.providerFields ?? {},
+      ...(applied.savedRecipient ? { savedRecipient: applied.savedRecipient } : {}),
+    };
+    const paymentRail = applied.paymentRail ?? input.paymentRail;
     try {
       switch (input.provider) {
         case "revolut":
-          return await createRevolutInvoicePaymentDraft(
-            {
-              inputRevisionId: input.inputRevisionId,
-              invoice: input.invoice,
-              recipientType: input.recipientType,
-              paymentRail: input.paymentRail ?? null,
-              providerFields: input.providerFields ?? {},
-              transferReasonCode: input.transferReasonCode ?? null,
-            },
-            this.context,
-          );
+          return {
+            draft: await createRevolutInvoicePaymentDraft(
+              {
+                ...common,
+                paymentRail: paymentRail ?? null,
+                transferReasonCode: input.transferReasonCode ?? null,
+              },
+              this.context,
+            ),
+            recipient: applied.recipient,
+          };
         case "mercury":
-          return await createMercuryInvoicePaymentDraft(
-            {
-              inputRevisionId: input.inputRevisionId,
-              invoice: input.invoice,
-              recipientType: input.recipientType,
-              paymentRail: input.paymentRail,
-              providerFields: input.providerFields ?? {},
-            },
-            this.context,
-          );
+          return {
+            draft: await createMercuryInvoicePaymentDraft({ ...common, paymentRail }, this.context),
+            recipient: applied.recipient,
+          };
         case "wise":
-          return await createWiseInvoicePaymentDraft(
-            {
-              inputRevisionId: input.inputRevisionId,
-              invoice: input.invoice,
-              recipientType: input.recipientType,
-              paymentRail: input.paymentRail,
-              providerFields: input.providerFields ?? {},
-            },
-            this.context,
-          );
+          return {
+            draft: await createWiseInvoicePaymentDraft({ ...common, paymentRail }, this.context),
+            recipient: applied.recipient,
+          };
       }
     } catch (error) {
       if (
