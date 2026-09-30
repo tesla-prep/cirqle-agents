@@ -60,13 +60,7 @@ function requesterDelivery(
   revision: PaymentRequestRevision,
   plainText: string,
 ): { destinationReference: string; payload: Record<string, unknown> } {
-  const contractorConversation = revision.data.contractorConversationReference;
-  const lastConversation = revision.data.lastRequesterConversationReference;
-  const useContractor = revision.data.lastRequesterChannel === "email"
-    && request.sourceChannel === "telegram"
-    && typeof contractorConversation === "string"
-    && lastConversation === contractorConversation;
-  if (request.sourceChannel === "telegram" && !useContractor) {
+  if (request.sourceChannel === "telegram") {
     const chatId = revision.data.telegramChatId;
     if (typeof chatId !== "number" || !Number.isInteger(chatId)) {
       throw new Error("Telegram request has no stored chat.");
@@ -77,22 +71,13 @@ function requesterDelivery(
     };
   }
   const sourceInternetMessageId = revision.data.sourceInternetMessageReference;
-  const subject = useContractor
-    ? revision.data.contractorSubject
-    : revision.data.sourceSubject;
-  const threadId = useContractor
-    ? contractorConversation
-    : request.sourceConversationReference;
-  const recipient = useContractor
-    ? revision.data.contractorDestinationEmail
-    : request.senderContact.replyTo ?? request.senderContact.email;
-  const inReplyToInternetMessageId = useContractor
-    ? revision.data.lastRequesterInternetMessageReference
-      ?? revision.data.contractorInternetMessageReference
-    : revision.data.lastRequesterInternetMessageReference
-      ?? sourceInternetMessageId;
+  const subject = revision.data.sourceSubject;
+  const threadId = request.sourceConversationReference;
+  const recipient = request.senderContact.replyTo ?? request.senderContact.email;
+  const inReplyToInternetMessageId = revision.data.lastRequesterInternetMessageReference
+    ?? sourceInternetMessageId;
   if (
-    (!useContractor && typeof sourceInternetMessageId !== "string")
+    typeof sourceInternetMessageId !== "string"
     || typeof subject !== "string"
     || typeof threadId !== "string"
     || typeof recipient !== "string"
@@ -164,7 +149,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
     },
 
     async enqueueFinance(
-      input: PaymentWorkflowInput,
+      input: Pick<PaymentWorkflowInput, "paymentRequestId">,
       purpose: string,
       idempotencyKey: string,
       text: string,
@@ -189,7 +174,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
     // notification key reused with different content. The first text is
     // stored, so a retried activity posts the same message.
     async enqueueComposedFinance(
-      input: PaymentWorkflowInput,
+      input: Pick<PaymentWorkflowInput, "paymentRequestId">,
       purpose: string,
       idempotencyKey: string,
       compose: () => Promise<string>,
@@ -214,7 +199,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
     // Jeff explains the situation from facts. A model outage must not hide
     // it, so the fixed text is the fallback.
     async enqueueExplainedFinance(
-      input: PaymentWorkflowInput,
+      input: Pick<PaymentWorkflowInput, "paymentRequestId">,
       purpose: string,
       idempotencyKey: string,
       header: string,

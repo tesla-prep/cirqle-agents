@@ -130,6 +130,22 @@ test("finance can change the bank while Invoice Agent waits for details", async 
   assert.equal(f.request.state, "awaiting_invoice_agent");
 });
 
+test("a corrected invoice from the supplier reaches Invoice Agent as a new version and finance sees the file", async () => {
+  const f = fixture();
+  f.objects.set("reply-text", Buffer.from("Please find the corrected invoice attached."));
+  await f.payment.answerRequester(input, "submission", 4, {
+    idempotencyKey: "reply-1", messageId: "reply-1", privateObjectId: "corrected-pdf",
+    supplementalPrivateObjectId: "reply-text", receivedAt: "2026-09-30T10:00:00.000Z", channel: "email",
+    mediaType: "application/pdf", actorReference: "sender", replacesInvoice: true,
+  });
+  assert.deepEqual(f.answers[0].body.source, { kind: "private_object", privateObjectId: "corrected-pdf", mediaType: "application/pdf" });
+  assert.match(f.answers[0].body.text, /corrected invoice attached/);
+  const purposes = [...f.notifications.values()].map(item => item.purpose);
+  assert.ok(purposes.includes("invoice_document"));
+  assert.ok(purposes.includes("supplier_email"));
+  assert.equal(f.data.currentInvoicePrivateObjectReference, "corrected-pdf");
+});
+
 test("reminders stay internal and legacy automatic clarification outbox jobs are suppressed", async () => {
   const f = fixture(); await f.payment.enqueueReminder(input, "first", ["invoiceDetails"], 1);
   await f.payment.enqueueReminder(input, "second", ["invoiceDetails"], 1);

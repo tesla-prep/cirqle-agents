@@ -36,14 +36,6 @@ const telegramDocumentPayloadSchema = z.object({
   fileName: z.string().regex(/^invoice\.(pdf|jpg|png|webp|txt)$/),
   caption: z.string().max(1024),
 }).strict();
-const newEmailPayloadSchema = z.object({
-  channel: z.literal("email_new"),
-  recipient: z.email(),
-  subject: z.string(),
-  plainText: z.string(),
-  employeeReference: z.string(),
-}).strict();
-
 interface DispatcherDependencies {
   configuration: InvoiceEmailConfiguration;
   gbrain: GBrainInvoiceClient;
@@ -181,53 +173,6 @@ export class InvoiceOutboxDispatcher {
           },
         });
       }
-      return;
-    }
-    const newEmail = newEmailPayloadSchema.safeParse(delivery.payload);
-    if (newEmail.success) {
-      if (!delivery.paymentRequestId) throw new DefiniteDeliveryFailure();
-      const sent = await this.dependencies.gmail.sendMessage({
-        recipient: newEmail.data.recipient,
-        subject: newEmail.data.subject,
-        plainText: newEmail.data.plainText,
-      });
-      const sentMessage = await this.dependencies.gmail.loadMessage(sent.providerMessageId);
-      if (sentMessage.threadId !== sent.threadId) {
-        throw new Error("Sent Gmail message was loaded from an unexpected thread.");
-      }
-      const [request, currentRevision] = await Promise.all([
-        this.dependencies.gbrain.getPaymentRequest(delivery.paymentRequestId),
-        this.dependencies.gbrain.getPaymentRequestRevision(delivery.paymentRequestId),
-      ]);
-      await this.dependencies.gbrain.appendPaymentRequest({
-        requestId: request.requestId,
-        expectedRevision: request.revision,
-        idempotencyKey: stableIdentifier("followup_thread", delivery.deliveryId),
-        actor: {
-          kind: "telegram_employee",
-          reference: newEmail.data.employeeReference,
-          channel: "telegram",
-        },
-        state: request.state,
-        missingItems: request.missingItems,
-        revision: {
-          ...currentRevision.data,
-          schemaVersion: "1",
-          contractorConversationReference: sent.threadId,
-          contractorInternetMessageReference: sentMessage.internetMessageId,
-          contractorDestinationEmail: newEmail.data.recipient,
-          contractorSubject: newEmail.data.subject,
-          lastRequesterChannel: "email",
-          lastRequesterConversationReference: sent.threadId,
-          lastRequesterInternetMessageReference: sentMessage.internetMessageId,
-          outboundInternetMessageReferences: [
-            ...stringList(currentRevision.data.outboundInternetMessageReferences),
-            sentMessage.internetMessageId,
-          ],
-        },
-        ...(request.submissionId ? { submissionId: request.submissionId } : {}),
-        ...(request.reviewReference ? { reviewReference: request.reviewReference } : {}),
-      });
       return;
     }
     const telegram = telegramPayloadSchema.safeParse(delivery.payload);
