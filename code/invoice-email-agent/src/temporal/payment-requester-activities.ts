@@ -4,7 +4,7 @@ import type {
   RequesterReplySignal,
 } from "../domain.js";
 import { stableIdentifier } from "../identifiers.js";
-import { invoiceLabel, invoicePartyLabel } from "../invoice-display.js";
+import { invoiceLabel, invoicePartyLabel, paymentRequestStateLabel } from "../invoice-display.js";
 import type {
   PaymentActor,
   PaymentDependencies,
@@ -72,14 +72,6 @@ export function createPaymentRequesterActivities(
 
   return {
     async initializePaymentRequest(input: PaymentWorkflowInput): Promise<JeffSubmissionView> {
-      // The document is posted by the projection, together with the first thing
-      // finance actually has to decide, instead of arriving on its own.
-      await notifications.enqueueRequester(
-        input,
-        "receipt",
-        stableIdentifier("notify", input.paymentRequestId, "receipt"),
-        `Hi,\n\nWe received your invoice and will process it within five business days.\n\nCIRQLE Finance`,
-      );
       await dependencies.gbrain.registerStatusCallback({
         processorClientId: dependencies.configuration.invoiceAgentProcessorClientId,
         callbackReference: stableIdentifier("callback", dependencies.configuration.callback.publicUrl),
@@ -102,12 +94,37 @@ export function createPaymentRequesterActivities(
       });
       const submissionId = resolved.submission.submissionId;
       if (resolved.duplicate) {
+        // The same invoice is already in progress. A second open request would
+        // post a second card and leave people unsure which invoice they mean,
+        // so this one closes and finance hears about the resend once.
+        const original = await dependencies.invoiceAgent.status(submissionId);
+        const [originalRequest, originalRevision] = await Promise.all([
+          dependencies.gbrain.getPaymentRequest(original.paymentRequestId),
+          dependencies.gbrain.getPaymentRequestRevision(original.paymentRequestId),
+        ]);
+        const label = invoiceLabel(original.paymentRequestId, originalRevision.data.facts);
+        await notifications.enqueueExplainedFinance(input, "duplicate_invoice",
+          stableIdentifier("notify", input.paymentRequestId, "duplicate"),
+          `${label} — ${invoicePartyLabel(originalRevision.data.facts, originalRequest.senderContact.email)}`,
+          {
+            whatHappened: `The supplier sent this invoice again. Jeff already has it; its status is "${paymentRequestStateLabel(originalRequest.state)}".`,
+            nextStep: "Nothing is needed; Jeff keeps working on the invoice already in progress.",
+          },
+          `${label}: the supplier sent this invoice again. Jeff keeps working on the one already in progress.`);
         return await projection.project(
           input,
-          { ...(await dependencies.invoiceAgent.status(submissionId)), duplicate: true },
+          { ...original, state: "cancelled", nextAction: "none", missingItems: [], questions: [], providerOptions: [], duplicate: true },
           { reason: "duplicate_resolved", downstreamSubmitted: true },
         );
       }
+      // Only a new invoice gets a receipt; the projection posts the document to
+      // finance together with the first decision it needs.
+      await notifications.enqueueRequester(
+        input,
+        "receipt",
+        stableIdentifier("notify", input.paymentRequestId, "receipt"),
+        `Hi,\n\nWe received your invoice and will process it within five business days.\n\nCIRQLE Finance`,
+      );
       if (!resolved.created && resolved.submission.state !== "received") {
         return await projection.project(
           input,

@@ -170,3 +170,36 @@ test("Invoice Agent status is accepted with or without the selected bank and sto
   client.http = { async jsonRequest(_path, _init, schema) { return schema.parse({ ...base, selectedProvider: "paypal" }); } };
   await assert.rejects(client.status("submission"));
 });
+
+test("a resent invoice gets no second receipt or card; finance hears about it once and it closes", async () => {
+  const receipts = []; const notices = []; const projections = [];
+  const originalView = { schemaVersion: "1", submissionId: "original-submission", paymentRequestId: "original-request", revision: 3,
+    state: "awaiting_finance_review", nextAction: "finance_review", missingItems: [], questions: [],
+    providerOptions: ["revolut", "mercury", "wise"], messages: [], duplicate: false };
+  const activities = createPaymentRequesterActivities({
+    configuration: { invoiceAgentProcessorClientId: "processor", invoiceAgent: { clientId: "caller" }, gbrain: { clientId: "owner" }, callback: { publicUrl: "https://callback.invalid/status", signingKeyReference: "key" } },
+    gbrain: {
+      async registerStatusCallback() {},
+      async resolveSubmission() { return { created: false, duplicate: true, submission: { submissionId: "original-submission", revision: 3, state: "awaiting_finance_review" } }; },
+      async getPaymentRequest() { return { requestId: "original-request", state: "awaiting_finance_review", senderContact: { email: "billing@acme.example" } }; },
+      async getPaymentRequestRevision() { return { data: { facts: { invoiceNumber: "INV-7", supplierName: "Acme Ltd" } } }; },
+    },
+    invoiceAgent: { async status() { return structuredClone(originalView); }, async submit() { throw new Error("a duplicate must not be submitted"); } },
+  }, {
+    async enqueueRequester(...args) { receipts.push(args); },
+    async enqueueExplainedFinance(input, purpose, _key, header, facts) { notices.push({ input, purpose, header, facts }); },
+  }, {
+    async markReadyForSubmission() { throw new Error("a duplicate must not be submitted"); },
+    async project(_input, view, options) { projections.push({ view, options }); return view; },
+  });
+  const view = await activities.initializePaymentRequest({ paymentRequestId: "resent-request", privateObjectId: "source", mediaType: "application/pdf", missingItems: [], duplicateFingerprint: "hash" });
+  assert.equal(receipts.length, 0);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].purpose, "duplicate_invoice");
+  assert.equal(notices[0].header, "Invoice INV-7 — Acme Ltd");
+  assert.match(notices[0].facts.whatHappened, /sent this invoice again.*Waiting for your review/);
+  assert.equal(projections[0].view.state, "cancelled");
+  assert.equal(projections[0].view.nextAction, "none");
+  assert.equal(projections[0].options.reason, "duplicate_resolved");
+  assert.equal(view.state, "cancelled");
+});
