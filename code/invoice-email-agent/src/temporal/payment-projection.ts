@@ -272,6 +272,11 @@ export function createPaymentProjection(
         });
       }
       if (view.state === "payment_sent") {
+        const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+        const provider = view.draft?.provider ?? view.selectedProvider;
+        await notifications.enqueueFinance(input, "payment_confirmed",
+          stableIdentifier("notify", input.paymentRequestId, "finance_payment_sent"),
+          `${label}: ${provider ? providerLabel(provider) : "the bank"} reports the payment as sent.`);
         await notifications.enqueueRequester(
           input,
           "payment_sent",
