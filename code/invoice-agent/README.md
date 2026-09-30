@@ -107,9 +107,11 @@ Jeff → authenticated command → private GBrain command + revision
              private result → tracked draft → status outbox → Jeff
 ```
 
-`submit` сохраняет исходник и запрашивает finance review. Только отдельная
-`choose-provider` разрешает выбранный банк; runtime проверяет это разрешение
-перед банковским вызовом. Свободный ответ отправителя не меняет банк. Вопросы
+`submit` сохраняет исходник и запрашивает finance review. Банк разрешает
+`choose-provider` или поле `provider` в самом `submit`: Jeff передаёт его, когда
+инвойс прислал человек из finance-чата и назвал банк. Тогда анализ начинается
+сразу, без finance review. Runtime проверяет это разрешение перед банковским
+вызовом. Свободный ответ отправителя не меняет банк. Вопросы
 возвращаются как `requester_clarification` и продолжают ту же source revision.
 Пока draft не создан, finance может сменить банк той же `choose-provider`:
 Invoice Agent заново проверяет инвойс по требованиям нового банка. Если у
@@ -265,4 +267,4 @@ Agent открывает новую версию (новый `requestId`, тот
 
 Jeff также принимает `answer` до выбора банка: правка сохраняется в разговоре,
 а запрос остаётся на finance review. Банковский runtime запускается только после
-явного `choose-provider`; правка сама по себе не разрешает создание draft.
+явного выбора банка finance; правка сама по себе не разрешает создание draft.

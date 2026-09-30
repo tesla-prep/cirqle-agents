@@ -119,6 +119,18 @@ test("Jeff waits for finance, returns missing bank details, and tracks a draft w
   assert.ok(f.jobs.every(job => !JSON.stringify(job).includes("IBAN")));
 });
 
+test("a bank named by finance with the invoice starts the analysis without a separate finance review", async () => {
+  const f = fixture();
+  await f.app.command("submission-1", "jeff", command("submit", "submit-1", { paymentRequestId: "request-1", paymentRequestRevision: 1, provider: "wise", source: { kind: "text", text: "Invoice 100 EUR" } }));
+  await f.process();
+  assert.equal(f.turns.length, 1);
+  assert.equal(f.turns[0].approvedProvider, "wise");
+  assert.match(f.turns[0].currentMessage, /Finance authorized a draft in wise\./);
+  const status = await f.app.status("submission-1", "jeff");
+  assert.equal(status.nextAction, "requester_clarification");
+  assert.equal(status.selectedProvider, "wise");
+});
+
 test("a staged command survives a lost Temporal start and ignores a different command while pending", async () => {
   const f = fixture();
   f.failStart();

@@ -42,6 +42,8 @@ const jeffSubmitSchema = z
         .strict(),
       jeffPrivateObjectSourceSchema,
     ]),
+    // Present only when a finance approver named the bank with the invoice.
+    provider: paymentDraftProviderSchema.optional(),
   })
   .strict();
 

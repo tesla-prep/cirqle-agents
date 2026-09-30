@@ -78,8 +78,10 @@ export function createJeffActivities(dependencies: {
       if (source.kind === "private_object" && source.mediaType === "text/plain" && source.supplementalText) {
         data.conversation = [{ role: "user", text: source.supplementalText }];
       }
-      // Email content never selects our bank. Finance must choose it explicitly.
-      return result("awaiting_finance_review", "finance_review_required");
+      // Email content never selects our bank. Finance must choose it explicitly,
+      // either later or together with an invoice it submits itself.
+      if (!command.input.provider) return result("awaiting_finance_review", "finance_review_required");
+      data.approvedProvider = command.input.provider;
     }
     if (command.action === "answer" && command.input.source) {
       // Bank idempotency is keyed by the source revision, so a bank that may
