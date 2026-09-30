@@ -17,7 +17,7 @@ test("classifier routes invoices without emitting completeness findings", async 
   const output = { kind: "payment_request", safeSummary: "Invoice attached",
     invoices: [{ source: "attachment", attachmentIndex: 0, facts }] };
   t.mock.method(Runner.prototype, "run", async () => ({ finalOutput: output }));
-  const classifier = new InvoiceEmailClassifier({ authToken: "test", baseUrl: "http://model.invalid/v1", modelName: "test" });
+  const classifier = new InvoiceEmailClassifier({ baseUrl: "http://model.invalid/v1", authorizationServerUrl: "http://gbrain.invalid", clientId: "model", clientSecret: "secret", scope: "model_invocation", timeoutMs: 1000, modelName: "test" });
   try {
     const result = await classifier.classify({ message, guardedLinkAvailable: false, maxInvoices: 5 });
     assert.equal(result.invoices[0].source, "attachment");

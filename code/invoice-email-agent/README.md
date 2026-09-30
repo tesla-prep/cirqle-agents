@@ -302,12 +302,11 @@ release root `/opt/cirqle-agents/invoice-email`, не пересекаясь с 
 Workflow отфильтрован по путям и закрыт переменной `JEFF_DEPLOY_ENABLED=true` —
 как у Stripe и customer-facing.
 
-**Зачем он нужен, помимо выкладки.** Шлюз модели GBrain требует OAuth access
-token со scope `model_invocation` и живым сроком действия; бессрочный API-токен
-он отвергает. Такой токен живёт 30 дней, поэтому каждый workflow этого
-репозитория выпускает свежий при каждом запуске и имеет недельный крон. У Jeff
-это `53 3 * * 1`, продолжая шаг в 12 минут после `17`, `29` и `41`. Без этого
-`JEFF_MODEL_AUTH_TOKEN` протухает и Jeff молча теряет доступ к модели.
+**Токен модели.** Шлюз модели GBrain принимает OAuth access token со scope
+`model_invocation`, который живёт 30 дней. Jeff получает его сам по
+`JEFF_MODEL_CLIENT_ID` и секрету `JEFF_MODEL_CLIENT_SECRET` (`client_credentials`,
+тот же механизм, что для GBrain API) и выпускает новый, когда шлюз отвечает 401.
+Поэтому еженедельного перевыпуска и крона у workflow нет.
 
 Workflow всегда пишет четыре флага как `false`. Merge в `main` выкладывает код,
 но не включает ящик, webhook и исходящие письма — это отдельное действие
@@ -345,12 +344,12 @@ GBRAIN_URL, GBRAIN_INVOICE_EMAIL_CLIENT_ID
 TEMPORAL_INVOICE_EMAIL_TASK_QUEUE            invoice-email-v1
 ```
 
-`SSH_HOST`, `SSH_USER`, `SSH_PORT`, `SSH_KNOWN_HOSTS`, `GBRAIN_OAUTH_TOKEN_URL`,
+`SSH_HOST`, `SSH_USER`, `SSH_PORT`, `SSH_KNOWN_HOSTS`,
 `GBRAIN_MODEL_BASE_URL`, `GBRAIN_MODEL_NAME`, `GBRAIN_MODEL_CLIENT_ID`,
 `TEMPORAL_ADDRESS` и `TEMPORAL_NAMESPACE` уже заданы для остальных агентов.
 
-Деплой гоняется на self-hosted runner `nebius-prod`. Если он лежит, не работает
-ни выкладка, ни обновление токена — проверяйте
+Деплой гоняется на self-hosted runner `nebius-prod`. Если он лежит, выкладка не
+работает — проверяйте
 `actions.runner.tesla-prep-cirqle-agents...` перед тем, как искать причину в коде.
 
 ## Rollout
