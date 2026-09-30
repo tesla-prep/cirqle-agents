@@ -2,6 +2,7 @@ import { Agent, OpenAIProvider, Runner, tool } from "@openai/agents";
 import { z } from "zod";
 import type { JeffModelConfiguration } from "./config.js";
 import { financeChatOutputSchema, type FinanceChatOutput } from "./finance-chat-contracts.js";
+import { createModelClient } from "./model-client.js";
 
 const instructions = `You are Jeff, CIRQLE's conversational finance assistant.
 Speak naturally in the user's language. Use conversation history for follow-up
@@ -75,8 +76,8 @@ export class FinanceChatAgent {
   private readonly provider: OpenAIProvider;
   private readonly runner: Runner;
   constructor(private readonly configuration: JeffModelConfiguration) {
-    this.provider = new OpenAIProvider({ apiKey: configuration.authToken,
-      baseURL: configuration.baseUrl, useResponses: true, useResponsesWebSocket: false });
+    this.provider = new OpenAIProvider({ openAIClient: createModelClient(configuration),
+      useResponses: true, useResponsesWebSocket: false });
     this.runner = new Runner({ modelProvider: this.provider, tracingDisabled: true,
       traceIncludeSensitiveData: false, modelSettings: { parallelToolCalls: false } });
   }

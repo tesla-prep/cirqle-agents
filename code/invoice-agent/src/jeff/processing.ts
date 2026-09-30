@@ -4,7 +4,7 @@ import type { InvoiceAgentRuntime } from "../invoice-agent.js";
 import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 import { InvoiceHttpError } from "../invoice/http-client.js";
 import type { InvoiceWorkerClient } from "../invoice/worker-client.js";
-import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob, type JeffOperatorReason } from "./contracts.js";
+import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob, type JeffOperatorReason, type JeffTrackedDraft } from "./contracts.js";
 import type { JeffGBrainClient } from "./gbrain-client.js";
 import { actorId, stableKey } from "./identifiers.js";
 import { jeffConversationSchema, type JeffConversation } from "./state.js";
@@ -33,6 +33,20 @@ export function createJeffActivities(dependencies: {
 }) {
   const { target, invoiceApi, runtime, banksWithDraftReceipts } = dependencies;
 
+  type InvoiceSource = Extract<JeffCommand, { action: "submit" }>["input"]["source"];
+  async function openSource(source: InvoiceSource, identity: { channel: "mcp"; actorId: string; requestId: string }) {
+    const bytes = source.kind === "private_object"
+      ? await target.loadPrivateObject({ privateObjectId: source.privateObjectId, maxBytes: 10 * 1024 * 1024 })
+      : undefined;
+    const opened = source.kind === "text"
+      ? await invoiceApi.createTextSource(identity, source.text)
+      : source.mediaType === "text/plain"
+        ? await invoiceApi.createTextSource(identity, z.string().min(1).max(100_000).parse(bytes!.toString("utf8")))
+        : await invoiceApi.createAttachmentSource(identity, { mediaType: source.mediaType, bytes: bytes! }, source.supplementalText);
+    if (opened.status === "busy") throw new Error("Invoice source is busy.");
+    return { runId: opened.runId, snapshotId: opened.snapshotId, inputRevisionId: opened.inputRevisionId };
+  }
+
   async function evaluate(job: JeffCommandJob, command: JeffCommand, previous: JeffConversation): Promise<CommandResult> {
     const data = { ...previous, pendingCommandId: null, question: "" };
     const observedAt = new Date().toISOString();
@@ -60,21 +74,24 @@ export function createJeffActivities(dependencies: {
     const sourceIdentity = { channel: "mcp" as const, actorId: actorId(job.submissionId), requestId: job.submissionId };
     if (command.action === "submit") {
       const source = command.input.source;
-      const bytes = source.kind === "private_object"
-        ? await target.loadPrivateObject({ privateObjectId: source.privateObjectId, maxBytes: 10 * 1024 * 1024 })
-        : undefined;
-      const opened = source.kind === "text"
-        ? await invoiceApi.createTextSource(sourceIdentity, source.text)
-        : source.mediaType === "text/plain"
-          ? await invoiceApi.createTextSource(sourceIdentity, z.string().min(1).max(100_000).parse(bytes!.toString("utf8")))
-          : await invoiceApi.createAttachmentSource(sourceIdentity, { mediaType: source.mediaType, bytes: bytes! }, source.supplementalText);
-      if (opened.status === "busy") throw new Error("Invoice source is busy.");
-      data.invoiceReference = { runId: opened.runId, snapshotId: opened.snapshotId, inputRevisionId: opened.inputRevisionId };
+      data.invoiceReference = await openSource(source, sourceIdentity);
       if (source.kind === "private_object" && source.mediaType === "text/plain" && source.supplementalText) {
         data.conversation = [{ role: "user", text: source.supplementalText }];
       }
       // Email content never selects our bank. Finance must choose it explicitly.
       return result("awaiting_finance_review", "finance_review_required");
+    }
+    if (command.action === "answer" && command.input.source) {
+      // Bank idempotency is keyed by the source revision, so a bank that may
+      // hold a draft for the earlier version must not see a new one.
+      if (data.invoiceReference && (await banksWithDraftReceipts(data.invoiceReference.inputRevisionId)).length > 0) {
+        return stopForOperator("earlier_version_draft");
+      }
+      // A new request id makes GBrain open a new source; the same actor closes
+      // the earlier one.
+      data.invoiceReference = await openSource(command.input.source, {
+        ...sourceIdentity, requestId: stableKey("jeff_source", job.submissionId, job.commandId),
+      });
     }
     if (command.action === "answer" && !data.approvedProvider && data.invoiceReference) {
       // A human can correct the source before choosing our bank. Retain the
@@ -133,6 +150,16 @@ export function createJeffActivities(dependencies: {
     return { revision, data };
   }
 
+  // Read from the stored submission, so a retried command that was already
+  // delivered still reports the draft that needs watching.
+  async function trackedDraft(submissionId: string): Promise<JeffTrackedDraft | undefined> {
+    const submission = await target.getSubmission(submissionId);
+    const data = jeffConversationSchema.parse((await target.getSubmissionRevision(submissionId)).data);
+    return submission.state === "awaiting_payment_status" && data.draft?.status === "drafted"
+      ? { submissionId, provider: data.draft.provider, draftReference: data.draft.draftReference }
+      : undefined;
+  }
+
   async function deliver(job: JeffCommandJob, expectedRevision: number, result: CommandResult): Promise<void> {
     if (result.data.draft) {
       await target.recordTrackedDraft({
@@ -151,10 +178,10 @@ export function createJeffActivities(dependencies: {
   }
 
   return {
-    async processJeffCommand(job: JeffCommandJob): Promise<void> {
+    async processJeffCommand(job: JeffCommandJob): Promise<JeffTrackedDraft | undefined> {
       try {
         const current = await context(job);
-        if (!current) return;
+        if (!current) return await trackedDraft(job.submissionId);
         const resultId = stableKey("jeff_result", job.submissionId, job.commandId);
         let saved: Buffer | undefined;
         try { saved = await target.loadPrivateObject({ privateObjectId: resultId, maxBytes: 512 * 1024 }); }
@@ -168,6 +195,7 @@ export function createJeffActivities(dependencies: {
           await target.savePrivateObject(resultId, Buffer.from(JSON.stringify(result)));
         }
         await deliver(job, current.revision.revision, result);
+        return await trackedDraft(job.submissionId);
       } catch {
         // Model/provider exceptions may contain private invoice values.
         throw new Error("Jeff invoice command failed; retry or operator recovery required.");

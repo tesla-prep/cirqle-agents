@@ -130,6 +130,22 @@ test("finance can change the bank while Invoice Agent waits for details", async 
   assert.equal(f.request.state, "awaiting_invoice_agent");
 });
 
+test("a corrected invoice from the supplier reaches Invoice Agent as a new version and finance sees the file", async () => {
+  const f = fixture();
+  f.objects.set("reply-text", Buffer.from("Please find the corrected invoice attached."));
+  await f.payment.answerRequester(input, "submission", 4, {
+    idempotencyKey: "reply-1", messageId: "reply-1", privateObjectId: "corrected-pdf",
+    supplementalPrivateObjectId: "reply-text", receivedAt: "2026-09-30T10:00:00.000Z", channel: "email",
+    mediaType: "application/pdf", actorReference: "sender", replacesInvoice: true,
+  });
+  assert.deepEqual(f.answers[0].body.source, { kind: "private_object", privateObjectId: "corrected-pdf", mediaType: "application/pdf" });
+  assert.match(f.answers[0].body.text, /corrected invoice attached/);
+  const purposes = [...f.notifications.values()].map(item => item.purpose);
+  assert.ok(purposes.includes("invoice_document"));
+  assert.ok(purposes.includes("supplier_email"));
+  assert.equal(f.data.currentInvoicePrivateObjectReference, "corrected-pdf");
+});
+
 test("reminders stay internal and legacy automatic clarification outbox jobs are suppressed", async () => {
   const f = fixture(); await f.payment.enqueueReminder(input, "first", ["invoiceDetails"], 1);
   await f.payment.enqueueReminder(input, "second", ["invoiceDetails"], 1);
@@ -169,6 +185,27 @@ test("draft and manual-review notifications use the invoice number", async () =>
     "Invoice INV-1: a Wise draft was created. The payment has not been sent yet.");
   assert.equal(byPurpose.get("operator_required"),
     "Invoice INV-1 needs manual review. Jeff could not determine a safe next step, so no payment status was assumed.");
+});
+
+test("a paid draft is announced to finance and the supplier", async () => {
+  const f = fixture();
+  await f.projection.project(input, { ...questionView, revision: 8, state: "payment_sent", nextAction: "none",
+    missingItems: [], questions: [], selectedProvider: "revolut",
+    draft: { provider: "revolut", draftReference: "draft", status: "payment_sent" } }, { reason: "status_refresh" });
+  const byPurpose = new Map([...f.notifications.values()].map(item => [item.purpose, item]));
+  assert.equal(byPurpose.get("payment_sent").category, "requester_notification");
+  assert.match(byPurpose.get("payment_sent").payload.plainText, /reported as sent/);
+  assert.equal(byPurpose.get("payment_confirmed").payload.text, "Invoice INV-1: Revolut reports the payment as sent.");
+  assert.equal(f.request.state, "completed");
+});
+
+test("a draft the bank no longer holds is explained with that fact", async () => {
+  const f = fixture(); const seen = [];
+  f.setExplainer(async facts => { seen.push(facts); return "Explained."; });
+  await f.projection.project(input, { ...questionView, revision: 9, state: "operator_required", nextAction: "operator",
+    missingItems: [], questions: [], selectedProvider: "wise", operatorReason: "draft_missing" }, { reason: "status_refresh" });
+  assert.equal(seen[0].whatHappened,
+    "Wise no longer holds a payable draft for this invoice: it was deleted, declined, cancelled or returned.");
 });
 
 test("Jeff explains a stopped invoice from facts, and a retry posts the same text", async () => {

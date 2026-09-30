@@ -10,9 +10,12 @@ import { InvoiceWorkerClient } from "./worker-client.js";
 import { InvoiceAgentRuntime } from "../invoice-agent.js";
 import { InvoiceDraftToolService } from "../invoice-draft-tool.js";
 import { PostgresPaymentDraftDatabase } from "../payment-providers/database.js";
+import { readDraftPaymentStatus } from "../payment-providers/draft-payment-status.js";
 import { banksWithDraftReceipts } from "../payment-providers/draft-receipts.js";
 import { DirectInvoicePaymentDraftGateway } from "../payment-providers/gateway.js";
 import { createInvoiceActivities } from "./activities.js";
+import { JeffInvoiceApplication } from "../jeff/application.js";
+import { createJeffPaymentWatchActivities } from "../jeff/payment-watch.js";
 import { createJeffActivities } from "../jeff/processing.js";
 import { JeffGBrainClient } from "../jeff/gbrain-client.js";
 
@@ -59,6 +62,19 @@ export async function startInvoiceWorker(
       ? new JeffGBrainClient(configuration.jeff.processorApi, configuration.jeff.processorApi.clientId)
       : undefined;
     await jeffTarget?.preflight();
+    const jeffActivities = jeffTarget ? createJeffActivities({
+      target: jeffTarget, invoiceApi, runtime,
+      banksWithDraftReceipts: async inputRevisionId =>
+        await banksWithDraftReceipts(paymentDraftDatabase, inputRevisionId),
+    }) : undefined;
+    // The payment watch runs its provider-status command inside this worker
+    // rather than through another Temporal workflow.
+    const jeffPaymentWatch = jeffTarget && jeffActivities ? createJeffPaymentWatchActivities({
+      application: new JeffInvoiceApplication(jeffTarget, async job => {
+        await jeffActivities.processJeffCommand(job);
+      }),
+      readDraftPaymentStatus,
+    }) : undefined;
     const worker = await Worker.create({
       connection,
       namespace: configuration.temporal.namespace,
@@ -66,11 +82,8 @@ export async function startInvoiceWorker(
       workflowsPath: resolveWorkflowsPath(),
       activities: {
         ...activities,
-        ...(jeffTarget ? createJeffActivities({
-          target: jeffTarget, invoiceApi, runtime,
-          banksWithDraftReceipts: async inputRevisionId =>
-            await banksWithDraftReceipts(paymentDraftDatabase, inputRevisionId),
-        }) : {}),
+        ...jeffActivities,
+        ...jeffPaymentWatch,
       },
       maxConcurrentActivityTaskExecutions:
         configuration.limits.maxConcurrentActivities,

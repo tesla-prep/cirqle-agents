@@ -42,6 +42,8 @@ const statusSignal = defineSignal<[InvoiceStatusSignal]>(
 
 // Before this patch a skipped callback number stopped the invoice for good.
 const STATUS_GAP_REFRESH_PATCH = "jeff-status-gap-refresh-v1";
+// Before this patch a sender's email waited until Invoice Agent asked a question.
+const REPLY_IN_REVIEW_PATCH = "jeff-reply-in-review-v1";
 
 const intake = proxyActivities<IntakeActivities>({
   startToCloseTimeout: "3 minutes",
@@ -232,8 +234,21 @@ export async function invoiceEmailWorkflow(
     }
 
     if (view.nextAction === "finance_review") {
+      // Invoice Agent keeps the sender's words for the analysis after the
+      // bank choice, so they no longer wait for a question.
+      const repliesInReview = patched(REPLY_IN_REVIEW_PATCH);
+      if (repliesInReview) {
+        let reply = requesterReplies.shift();
+        while (reply && processedCommands.has(reply.idempotencyKey)) reply = requesterReplies.shift();
+        if (reply) {
+          processedCommands.add(reply.idempotencyKey);
+          view = await payment.answerRequester(input, view.submissionId, view.revision, reply);
+          continue;
+        }
+      }
       const woke = await condition(
-        () => financeDecisions.length > 0 || statusEvents.length > 0,
+        () => financeDecisions.length > 0 || statusEvents.length > 0
+          || (repliesInReview && requesterReplies.length > 0),
         input.reportingPollMs,
       );
       if (!woke) view = await payment.refreshPaymentStatus(input, view.submissionId);
