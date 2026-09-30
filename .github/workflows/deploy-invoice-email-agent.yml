@@ -12,10 +12,6 @@ on:
       - package.json
       - package-lock.json
       - .github/workflows/deploy-invoice-email-agent.yml
-  schedule:
-    # GBrain access tokens expire after 30 days. A weekly deployment refreshes
-    # the model credential even when main has not changed.
-    - cron: "53 3 * * 1"
   workflow_dispatch:
 
 concurrency:
@@ -36,7 +32,6 @@ jobs:
       SSH_HOST: ${{ vars.SSH_HOST }}
       SSH_USER: ${{ vars.SSH_USER }}
       SSH_PORT: ${{ vars.SSH_PORT }}
-      GBRAIN_OAUTH_TOKEN_URL: ${{ vars.GBRAIN_OAUTH_TOKEN_URL }}
       GBRAIN_MODEL_BASE_URL: ${{ vars.GBRAIN_MODEL_BASE_URL }}
       GBRAIN_MODEL_NAME: ${{ vars.GBRAIN_MODEL_NAME }}
       GBRAIN_MODEL_CLIENT_ID: ${{ vars.GBRAIN_MODEL_CLIENT_ID }}
@@ -114,33 +109,6 @@ jobs:
           fi
           ssh-keygen -F "$known_host" -f "$RUNNER_TEMP/ssh/known_hosts" >/dev/null
 
-      - name: Mint GBrain model access token
-        env:
-          GBRAIN_MODEL_CLIENT_SECRET: ${{ secrets.GBRAIN_MODEL_CLIENT_SECRET }}
-        run: |
-          test -n "$GBRAIN_OAUTH_TOKEN_URL"
-          test -n "$GBRAIN_MODEL_BASE_URL"
-          test -n "$GBRAIN_MODEL_CLIENT_ID"
-          test -n "$GBRAIN_MODEL_CLIENT_SECRET"
-          printf '%s' "$GBRAIN_OAUTH_TOKEN_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$GBRAIN_MODEL_BASE_URL" | grep -Eq '^https://[^[:space:]]+$'
-          printf '%s' "$GBRAIN_MODEL_CLIENT_ID" | grep -Eq '^gbrain_cl_[a-f0-9]{64}$'
-
-          token_response="$(curl --fail-with-body --silent --show-error \
-            --request POST \
-            --data-urlencode 'grant_type=client_credentials' \
-            --data-urlencode "client_id=$GBRAIN_MODEL_CLIENT_ID" \
-            --data-urlencode "client_secret=$GBRAIN_MODEL_CLIENT_SECRET" \
-            --data-urlencode 'scope=model_invocation' \
-            "$GBRAIN_OAUTH_TOKEN_URL")"
-          model_token="$(printf '%s' "$token_response" | jq -er \
-            '.access_token | select(type == "string" and length > 0)')"
-          expires_in="$(printf '%s' "$token_response" | jq -er \
-            '.expires_in | select(type == "number")')"
-          test "$expires_in" -ge 1209600
-          echo "::add-mask::$model_token"
-          printf 'JEFF_MODEL_AUTH_TOKEN=%s\n' "$model_token" >> "$GITHUB_ENV"
-
       - name: Deploy release
         env:
           TEMPORAL_API_KEY: ${{ secrets.TEMPORAL_API_KEY }}
@@ -149,6 +117,7 @@ jobs:
           JEFF_CALLBACK_SIGNING_KEY: ${{ secrets.JEFF_CALLBACK_SIGNING_KEY }}
           GBRAIN_INVOICE_EMAIL_CLIENT_SECRET: ${{ secrets.GBRAIN_INVOICE_EMAIL_CLIENT_SECRET }}
           INVOICE_AGENT_CLIENT_SECRET: ${{ secrets.INVOICE_AGENT_CLIENT_SECRET }}
+          GBRAIN_MODEL_CLIENT_SECRET: ${{ secrets.GBRAIN_MODEL_CLIENT_SECRET }}
         run: |
           local_archive="$RUNNER_TEMP/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT.tgz"
           runtime_env="$RUNNER_TEMP/cirqle-invoice-email-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-runtime.env"
@@ -175,7 +144,8 @@ jobs:
             GBRAIN_INVOICE_EMAIL_CLIENT_SECRET
             GBRAIN_MODEL_BASE_URL
             GBRAIN_MODEL_NAME
-            JEFF_MODEL_AUTH_TOKEN
+            GBRAIN_MODEL_CLIENT_ID
+            GBRAIN_MODEL_CLIENT_SECRET
             JEFF_TELEGRAM_BOT_TOKEN
             JEFF_TELEGRAM_WEBHOOK_SECRET
             JEFF_TELEGRAM_FINANCE_CHAT_ID
@@ -236,8 +206,9 @@ jobs:
             printf 'INVOICE_AGENT_PROCESSOR_CLIENT_ID=%s\n' "$INVOICE_AGENT_PROCESSOR_CLIENT_ID"
             printf 'JEFF_MODEL_BASE_URL=%s\n' "$GBRAIN_MODEL_BASE_URL"
             printf 'JEFF_MODEL_NAME=%s\n' "$GBRAIN_MODEL_NAME"
-            printf 'JEFF_MODEL_AUTH_TOKEN_ENV=JEFF_MODEL_AUTH_TOKEN\n'
-            printf 'JEFF_MODEL_AUTH_TOKEN=%s\n' "$JEFF_MODEL_AUTH_TOKEN"
+            printf 'JEFF_MODEL_CLIENT_ID=%s\n' "$GBRAIN_MODEL_CLIENT_ID"
+            printf 'JEFF_MODEL_CLIENT_SECRET_ENV=JEFF_MODEL_CLIENT_SECRET\n'
+            printf 'JEFF_MODEL_CLIENT_SECRET=%s\n' "$GBRAIN_MODEL_CLIENT_SECRET"
             printf 'JEFF_CALLBACK_PUBLIC_URL=%s\n' "$JEFF_CALLBACK_PUBLIC_URL"
             printf 'JEFF_CALLBACK_SIGNING_KEY_ENV=JEFF_CALLBACK_SIGNING_KEY\n'
             printf 'JEFF_CALLBACK_SIGNING_KEY=%s\n' "$JEFF_CALLBACK_SIGNING_KEY"

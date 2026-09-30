@@ -171,7 +171,7 @@ export class OAuthHttpClient {
       : `${this.configuration.baseUrl}/`);
   }
 
-  private async accessToken(refresh: boolean): Promise<string> {
+  async accessToken(refresh: boolean): Promise<string> {
     if (refresh || !this.authProvider.tokens()?.access_token) {
       try {
         await auth(this.authProvider, {

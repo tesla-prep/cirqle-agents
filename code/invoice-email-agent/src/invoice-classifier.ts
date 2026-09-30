@@ -2,6 +2,7 @@ import { Agent, OpenAIProvider, Runner } from "@openai/agents";
 import { z } from "zod";
 
 import type { JeffModelConfiguration } from "./config.js";
+import { createModelClient } from "./model-client.js";
 import type { EmailMessage } from "./ports.js";
 
 const invoiceFactsSchema = z
@@ -64,8 +65,7 @@ export class InvoiceEmailClassifier {
 
   constructor(configuration: JeffModelConfiguration) {
     this.provider = new OpenAIProvider({
-      apiKey: configuration.authToken,
-      baseURL: configuration.baseUrl,
+      openAIClient: createModelClient(configuration),
       useResponses: true,
       useResponsesWebSocket: false,
     });

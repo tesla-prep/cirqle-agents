@@ -57,7 +57,8 @@ const environmentSchema = z.object({
 
   JEFF_MODEL_BASE_URL: serviceUrl,
   JEFF_MODEL_NAME: z.string().trim().min(1).max(200).default("codex"),
-  JEFF_MODEL_AUTH_TOKEN_ENV: environmentName.default("JEFF_MODEL_AUTH_TOKEN"),
+  JEFF_MODEL_CLIENT_ID: gbrainClientId,
+  JEFF_MODEL_CLIENT_SECRET_ENV: environmentName.default("JEFF_MODEL_CLIENT_SECRET"),
 
   JEFF_CALLBACK_PUBLIC_URL: serviceUrl,
   JEFF_CALLBACK_SIGNING_KEY_ENV: environmentName.default("JEFF_CALLBACK_SIGNING_KEY"),
@@ -99,7 +100,7 @@ export interface OAuthServiceConfiguration {
   authorizationServerUrl: string;
   clientId: string;
   clientSecret: string;
-  scope: "invoice";
+  scope: "invoice" | "model_invocation";
   timeoutMs: number;
 }
 
@@ -140,10 +141,10 @@ export interface TelegramConfiguration {
   timeoutMs: number;
 }
 
-export interface JeffModelConfiguration {
-  baseUrl: string;
+// Model tokens expire after 30 days, so Jeff mints them from client
+// credentials instead of holding one fixed token.
+export interface JeffModelConfiguration extends OAuthServiceConfiguration {
   modelName: string;
-  authToken: string;
 }
 
 export interface InvoiceEmailConfiguration {
@@ -268,7 +269,7 @@ export function readInvoiceEmailConfiguration(
     }
     const gbrainSecret = readSecret(environment, parsed.GBRAIN_INVOICE_EMAIL_CLIENT_SECRET_ENV);
     const invoiceAgentSecret = readSecret(environment, parsed.INVOICE_AGENT_CLIENT_SECRET_ENV);
-    const modelAuthToken = readSecret(environment, parsed.JEFF_MODEL_AUTH_TOKEN_ENV);
+    const modelClientSecret = readSecret(environment, parsed.JEFF_MODEL_CLIENT_SECRET_ENV);
     const callbackSigningKey = readSecret(environment, parsed.JEFF_CALLBACK_SIGNING_KEY_ENV);
     if (callbackSigningKey.length < 32) throw new InvoiceEmailConfigurationError();
     assertDistinctSecrets([
@@ -279,7 +280,7 @@ export function readInvoiceEmailConfiguration(
       telegramWebhookSecret,
       gbrainSecret,
       invoiceAgentSecret,
-      modelAuthToken,
+      modelClientSecret,
       callbackSigningKey,
     ]);
     if (parsed.JEFF_TELEGRAM_EMPLOYEE_CHAT_ID === parsed.JEFF_TELEGRAM_FINANCE_CHAT_ID) {
@@ -289,7 +290,8 @@ export function readInvoiceEmailConfiguration(
       parsed.GBRAIN_INVOICE_EMAIL_CLIENT_ID,
       parsed.INVOICE_AGENT_CLIENT_ID,
       parsed.INVOICE_AGENT_PROCESSOR_CLIENT_ID,
-    ]).size !== 3) {
+      parsed.JEFF_MODEL_CLIENT_ID,
+    ]).size !== 4) {
       throw new InvoiceEmailConfigurationError();
     }
     assertTimeZone(parsed.JEFF_BUSINESS_TIME_ZONE);
@@ -353,8 +355,12 @@ export function readInvoiceEmailConfiguration(
       invoiceAgentProcessorClientId: parsed.INVOICE_AGENT_PROCESSOR_CLIENT_ID,
       model: {
         baseUrl: parsed.JEFF_MODEL_BASE_URL,
+        authorizationServerUrl: parsed.GBRAIN_URL,
+        clientId: parsed.JEFF_MODEL_CLIENT_ID,
+        clientSecret: modelClientSecret,
+        scope: "model_invocation",
+        timeoutMs,
         modelName: parsed.JEFF_MODEL_NAME,
-        authToken: modelAuthToken,
       },
       callback: {
         publicUrl: parsed.JEFF_CALLBACK_PUBLIC_URL,
