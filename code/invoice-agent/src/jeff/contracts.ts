@@ -149,6 +149,14 @@ export const jeffCommandSchema = z.discriminatedUnion("action", [
 ]);
 export type JeffCommand = z.infer<typeof jeffCommandSchema>;
 
+// A draft Invoice Agent created for a Jeff submission and now watches until
+// the bank reports it paid or gone.
+export interface JeffTrackedDraft {
+  submissionId: string;
+  provider: z.infer<typeof paymentDraftProviderSchema>;
+  draftReference: string;
+}
+
 export interface JeffCommandJob {
   submissionId: string;
   commandId: string;

@@ -184,6 +184,15 @@ export class MercuryClient {
     );
   }
 
+  // Mercury links the payment an approved request produced by its requestId.
+  async listRequestTransactions(accountId: string, requestId: string): Promise<Array<{ status?: string | undefined }>> {
+    const query = new URLSearchParams({ requestId });
+    return collection(
+      await this.request('GET', `/account/${encodeURIComponent(accountId)}/transactions?${query.toString()}`),
+      'transactions',
+    ).map(row => ({ status: text(row.status) }));
+  }
+
   async createApprovalRequest(
     accountId: string,
     request: CreateMercuryApprovalRequest,
