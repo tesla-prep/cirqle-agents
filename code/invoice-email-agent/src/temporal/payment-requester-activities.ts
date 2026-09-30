@@ -4,6 +4,7 @@ import type {
   RequesterReplySignal,
 } from "../domain.js";
 import { stableIdentifier } from "../identifiers.js";
+import { invoiceLabel, invoicePartyLabel } from "../invoice-display.js";
 import type {
   PaymentActor,
   PaymentDependencies,
@@ -274,18 +275,42 @@ export function createPaymentRequesterActivities(
           });
         }
       } else {
-        if (!text) throw new Error("A downstream clarification requires text.");
+        const corrected = reply.replacesInvoice === true && reply.mediaType !== "text/plain";
+        if (!text && !corrected) throw new Error("A downstream clarification requires text.");
+        if (reply.channel === "email" && !reply.internalCorrection) {
+          const request = await dependencies.gbrain.getPaymentRequest(input.paymentRequestId);
+          const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+          if (corrected) {
+            await notifications.enqueueFinanceDocument(
+              { paymentRequestId: input.paymentRequestId, privateObjectId: reply.privateObjectId, mediaType: reply.mediaType },
+              `${label}: corrected invoice from the supplier.`,
+            );
+          }
+          await notifications.enqueueExplainedFinance(input, "supplier_email",
+            stableIdentifier("notify", reply.messageId, "supplier_email"),
+            `${label} — ${invoicePartyLabel(currentRevision.data.facts, request.senderContact.email)}`,
+            {
+              whatHappened: corrected
+                ? "The supplier emailed a corrected version of this invoice."
+                : "The supplier replied by email.",
+              nextStep: "Invoice Agent is checking the invoice again; Jeff will post the result here.",
+            },
+            `${label}: the supplier ${corrected ? "sent a corrected invoice" : "replied"}; Invoice Agent is checking the invoice again.`);
+        }
         view = await dependencies.invoiceAgent.answer(submissionId, {
           schemaVersion: "1",
           expectedRevision,
           idempotencyKey: reply.idempotencyKey,
-          text,
+          text: text || "The sender sent a corrected invoice.",
+          ...(corrected
+            ? { source: { kind: "private_object", privateObjectId: reply.privateObjectId, mediaType: reply.mediaType } }
+            : {}),
         });
       }
       return await projection.project(input, view, {
         reason: reply.internalCorrection ? "finance_correction" : "requester_reply",
         actor,
-        ...(currentRevision.data.downstreamSubmitted === false && reply.mediaType !== "text/plain"
+        ...((currentRevision.data.downstreamSubmitted === false || reply.replacesInvoice) && reply.mediaType !== "text/plain"
           ? { invoiceSource: { privateObjectId: reply.privateObjectId, mediaType: reply.mediaType } }
           : {}),
         requesterReplyReference: reply.messageId,

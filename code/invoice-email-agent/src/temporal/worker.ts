@@ -14,6 +14,7 @@ import { GBrainInvoiceClient, InvoiceAgentClient } from "../service-clients.js";
 import { TelegramAdapter } from "../telegram-adapter.js";
 import { createIntakeActivities } from "./intake-activities.js";
 import { createPaymentActivities } from "./payment-activities.js";
+import { createPaymentNotifications } from "./payment-notifications.js";
 
 export interface InvoiceEmailWorkerHandle {
   completion: Promise<void>;
@@ -50,7 +51,8 @@ export async function startInvoiceEmailWorker(
       workflowsPath: resolveWorkflowsPath(),
       activities: {
         ...createFinanceChatActivities({ configuration, gbrain, invoiceAgent, finance, telegram }),
-        ...createIntakeActivities({ configuration, gmail, gbrain, classifier }),
+        ...createIntakeActivities({ configuration, gmail, gbrain, classifier,
+          notifications: createPaymentNotifications({ configuration, gbrain, invoiceAgent, finance }) }),
         ...createPaymentActivities({ configuration, gbrain, invoiceAgent, finance }),
       },
       maxConcurrentActivityTaskExecutions: configuration.limits.maxConcurrentActivities,

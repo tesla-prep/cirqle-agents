@@ -65,6 +65,8 @@ export interface RequesterReplySignal {
   supplementalPrivateObjectId?: string;
   actorReference: string;
   internalCorrection?: boolean;
+  // The sender's file is a corrected version of the invoice.
+  replacesInvoice?: boolean;
   conversationReference?: string;
   internetMessageReference?: string;
 }

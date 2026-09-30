@@ -6,7 +6,13 @@ import type {
 } from "../domain.js";
 import type { GmailAdapter } from "../gmail-adapter.js";
 import { stableIdentifier, sha256 } from "../identifiers.js";
-import type { InvoiceEmailClassifier } from "../invoice-classifier.js";
+import {
+  invoiceEmailClassificationSchema,
+  type InvoiceEmailClassification,
+  type InvoiceEmailClassifier,
+  type ThreadRequestContext,
+} from "../invoice-classifier.js";
+import { invoiceLabel, invoicePartyLabel, paymentRequestStateLabel, providerLabel } from "../invoice-display.js";
 import type { EmailMessage } from "../ports.js";
 import {
   fetchLinkedInvoice,
@@ -17,6 +23,7 @@ import type {
   GmailNotificationWorkflowInput,
   PreparedGmailMessage,
 } from "./contracts.js";
+import type { PaymentNotifications } from "./payment-notifications.js";
 
 const SUPPORTED_MEDIA_TYPES = new Set<PaymentWorkflowInput["mediaType"]>([
   "application/pdf",
@@ -30,7 +37,19 @@ interface IntakeDependencies {
   gmail: GmailAdapter;
   gbrain: GBrainInvoiceClient;
   classifier: InvoiceEmailClassifier;
+  notifications: Pick<PaymentNotifications, "enqueueExplainedFinance" | "enqueueFinanceDocument">;
 }
+
+type ThreadRequest = { request: PaymentRequestView; revision: PaymentRequestRevision };
+type ThreadClassification = Exclude<InvoiceEmailClassification, { kind: "payment_request" | "non_payment" }>;
+
+const DRAFTED_STATES = new Set(["placed_for_payment", "awaiting_payment_status", "completed"]);
+// Invoice Agent can take the sender's words in these states; after a draft,
+// or once a human took over, people decide.
+const REPLY_STATES = new Set([
+  "received", "verifying", "ready_for_submission", "awaiting_invoice_agent",
+  "awaiting_finance_review", "awaiting_requester",
+]);
 
 function stringValue(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -104,15 +123,174 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
     };
   };
 
-  const markNonPaymentProcessed = async (messageId: string): Promise<void> => {
+  // The marker's id predates routing to people; a rescan skips any marked message.
+  const markMessageHandled = async (messageId: string, outcome = "non_payment"): Promise<void> => {
     const privateObjectId = stableIdentifier("private", "gmail_non_payment", messageId);
     await dependencies.gbrain.savePrivateObject({
       privateObjectId,
       idempotencyKey: stableIdentifier("private_write", privateObjectId),
       readerClientId: dependencies.configuration.invoiceAgentProcessorClientId,
       mediaType: "text/plain",
-      bytes: Buffer.from("non_payment", "utf8"),
+      bytes: Buffer.from(outcome, "utf8"),
     });
+  };
+
+  const threadRequestContext = async (
+    { request, revision }: ThreadRequest,
+    message: EmailMessage,
+  ): Promise<ThreadRequestContext> => {
+    const approved = stringValue(revision.data.approvedClarificationReference);
+    const bank = stringValue(revision.data.selectedProvider);
+    const inReplyTo = message.inReplyToInternetMessageId;
+    return {
+      requestId: request.requestId,
+      invoice: invoiceLabel(request.requestId, revision.data.facts),
+      supplier: invoicePartyLabel(revision.data.facts, request.senderContact.email),
+      status: paymentRequestStateLabel(request.state),
+      bankDraft: DRAFTED_STATES.has(request.state) ? `${bank ? providerLabel(bank) : "Bank"} draft created` : "none",
+      questionsWeAsked: request.state === "awaiting_requester" && approved
+        ? (await dependencies.gbrain.loadPrivateObject(approved, 5_000)).toString("utf8")
+        : null,
+      repliesToOurEmail: Boolean(inReplyTo
+        && stringValues(revision.data.outboundInternetMessageReferences).includes(inReplyTo)),
+    };
+  };
+
+  // The model may decide differently on a retry, so its first decision is
+  // stored before anything acts on it.
+  const classifyOnce = async (
+    message: EmailMessage,
+    guardedLinkAvailable: boolean,
+    open: readonly ThreadRequest[],
+  ): Promise<InvoiceEmailClassification> => {
+    const privateObjectId = stableIdentifier("private", "gmail_routing", message.messageId);
+    if (await dependencies.gbrain.findPrivateObject(privateObjectId)) {
+      return invoiceEmailClassificationSchema.parse(JSON.parse(
+        (await dependencies.gbrain.loadPrivateObject(privateObjectId)).toString("utf8"),
+      ));
+    }
+    const classification = await dependencies.classifier.classify({
+      message,
+      guardedLinkAvailable,
+      maxInvoices: dependencies.configuration.limits.maxInvoicesPerMessage,
+      threadRequests: await Promise.all(open.map(item => threadRequestContext(item, message))),
+    });
+    await dependencies.gbrain.savePrivateObject({
+      privateObjectId,
+      idempotencyKey: stableIdentifier("private_write", privateObjectId),
+      readerClientId: dependencies.configuration.gbrain.clientId,
+      mediaType: "text/plain",
+      bytes: Buffer.from(JSON.stringify(classification), "utf8"),
+    });
+    return classification;
+  };
+
+  const saveReplyAttachment = async (message: EmailMessage, index: number) => {
+    const attachment = message.attachments[index];
+    if (
+      !attachment
+      || !SUPPORTED_MEDIA_TYPES.has(attachment.mediaType as PaymentWorkflowInput["mediaType"])
+      || attachment.size > dependencies.configuration.limits.maxAttachmentBytes
+    ) throw new Error("Reply attachment is unsupported.");
+    const privateObjectId = stableIdentifier("private", "gmail_reply_attachment", message.messageId, String(index));
+    const mediaType = attachment.mediaType as PaymentWorkflowInput["mediaType"];
+    if (!await dependencies.gbrain.findPrivateObject(privateObjectId)) {
+      await dependencies.gbrain.savePrivateObject({
+        privateObjectId,
+        idempotencyKey: stableIdentifier("private_write", privateObjectId),
+        readerClientId: dependencies.configuration.invoiceAgentProcessorClientId,
+        mediaType,
+        bytes: await dependencies.gmail.loadAttachment(message.messageId, attachment.attachmentId),
+      });
+    }
+    return { privateObjectId, mediaType };
+  };
+
+  const firstSupportedAttachment = (message: EmailMessage): number => message.attachments.findIndex(attachment => (
+    SUPPORTED_MEDIA_TYPES.has(attachment.mediaType as PaymentWorkflowInput["mediaType"])
+    && attachment.size <= dependencies.configuration.limits.maxAttachmentBytes
+  ));
+
+  const replyTo = async (
+    message: EmailMessage,
+    target: ThreadRequest,
+    attachmentIndex: number,
+    replacesInvoice: boolean,
+  ): Promise<PreparedGmailMessage> => {
+    const hasText = Boolean(message.plainText.trim());
+    if (!hasText && attachmentIndex < 0) return { kind: "ignored" };
+    const file = attachmentIndex >= 0 ? await saveReplyAttachment(message, attachmentIndex) : undefined;
+    const supplementalReplyObjectId = file && hasText
+      ? await saveText(message.messageId, "reply_text", message.plainText)
+      : undefined;
+    return {
+      kind: "reply",
+      paymentRequestIds: [target.request.requestId],
+      reply: {
+        idempotencyKey: stableIdentifier("reply", message.messageId),
+        messageId: message.messageId,
+        privateObjectId: file?.privateObjectId ?? await saveText(message.messageId, "reply", message.plainText),
+        receivedAt: message.sentAt,
+        channel: "email",
+        mediaType: file?.mediaType ?? "text/plain",
+        ...(supplementalReplyObjectId ? { supplementalPrivateObjectId: supplementalReplyObjectId } : {}),
+        ...(replacesInvoice ? { replacesInvoice: true } : {}),
+        actorReference: stableIdentifier("email_sender", message.messageId),
+        conversationReference: message.threadId,
+        internetMessageReference: message.internetMessageId,
+      },
+    };
+  };
+
+  // An email Jeff must not act on goes to people with its file: an unclear
+  // one, a reply after a draft, or a corrected invoice that a draft already uses.
+  const routeThreadMessage = async (
+    message: EmailMessage,
+    classification: ThreadClassification,
+    open: readonly ThreadRequest[],
+  ): Promise<PreparedGmailMessage> => {
+    const target = open.find(item => item.request.requestId === classification.paymentRequestId);
+    if (target && classification.kind !== "unclear" && REPLY_STATES.has(target.request.state)) {
+      return classification.kind === "corrected_invoice"
+        ? await replyTo(message, target, classification.correctedAttachmentIndex ?? -1, true)
+        : await replyTo(message, target, firstSupportedAttachment(message), false);
+    }
+    const about = target ?? open[0];
+    if (!about) throw new Error("A thread email has no open request to attach to.");
+    const { request, revision } = about;
+    const label = invoiceLabel(request.requestId, revision.data.facts);
+    const bank = stringValue(revision.data.selectedProvider);
+    const drafted = DRAFTED_STATES.has(request.state);
+    const fileIndex = classification.kind === "corrected_invoice" && classification.correctedAttachmentIndex !== null
+      ? classification.correctedAttachmentIndex
+      : firstSupportedAttachment(message);
+    if (fileIndex >= 0) {
+      const file = await saveReplyAttachment(message, fileIndex);
+      await dependencies.notifications.enqueueFinanceDocument(
+        { paymentRequestId: request.requestId, ...file },
+        `${label}: file from the supplier's latest email.`,
+      );
+    }
+    const whatHappened = classification.kind === "corrected_invoice"
+      ? `The supplier emailed a corrected version of this invoice after the ${bank ? providerLabel(bank) : "bank"} draft was created.`
+      : classification.kind === "reply"
+        ? `The supplier replied by email ${drafted ? "after the draft was created" : "after Jeff stopped processing this invoice"}.`
+        : "The supplier emailed in this invoice's thread, and Jeff cannot tell whether it answers our questions, corrects the invoice or starts a new one.";
+    await dependencies.notifications.enqueueExplainedFinance(
+      { paymentRequestId: request.requestId },
+      "supplier_email",
+      stableIdentifier("notify", message.messageId, "supplier_email"),
+      `${label} — ${invoicePartyLabel(revision.data.facts, request.senderContact.email)}`,
+      {
+        whatHappened: `${whatHappened} Summary of the email: ${classification.safeSummary}`,
+        nextStep: classification.kind === "corrected_invoice"
+          ? "Jeff changed nothing. Compare the corrected file with the draft in the bank and decide whether the draft must be replaced."
+          : "Jeff changed nothing. Read the email and handle it by hand.",
+      },
+      `${label}: the supplier sent an email Jeff did not act on. Summary: ${classification.safeSummary}`,
+    );
+    await markMessageHandled(message.messageId, "routed_to_finance");
+    return { kind: "ignored" };
   };
 
   return {
@@ -164,131 +342,23 @@ export function createIntakeActivities(dependencies: IntakeDependencies) {
               };
         }
       }
-      const directReplyAlreadyApplied = direct.some(
-        item => includesRequesterReply(item.revision, message.messageId),
-      );
-      let awaitingWithRevisions = direct
-        .filter(item => item.request.state === "awaiting_requester");
-      if (awaitingWithRevisions.length > 1) {
-        const replyReference = message.inReplyToInternetMessageId;
-        const byReply = replyReference
-          ? awaitingWithRevisions.filter(item => stringValues(
-              item.revision.data.outboundInternetMessageReferences,
-            ).includes(replyReference))
-          : [];
-        const byRequestId = awaitingWithRevisions.filter(
-          item => message.plainText.includes(item.request.requestId),
-        );
-        const selected = byReply.length === 1 ? byReply : byRequestId;
-        if (selected.length !== 1) return { kind: "ignored" };
-        awaitingWithRevisions = selected;
+      if (direct.some(item => includesRequesterReply(item.revision, message.messageId))) {
+        return { kind: "ignored" };
       }
-      awaitingWithRevisions = awaitingWithRevisions.filter(
-        item => !includesRequesterReply(item.revision, message.messageId),
-      );
-      let awaiting = awaitingWithRevisions
-        .map(item => item.request)
-        .slice(0, dependencies.configuration.limits.maxInvoicesPerMessage);
-      if (awaiting.length === 0 && directReplyAlreadyApplied) return { kind: "ignored" };
-      if (awaiting.length === 0) {
-        const candidates = await dependencies.gbrain.listPaymentRequests({
-          states: ["awaiting_requester"],
-          openOnly: true,
-          limit: 50,
-        });
-        const revisions = await Promise.all(candidates.map(async request => ({
-          request,
-          revision: await dependencies.gbrain.getPaymentRequestRevision(request.requestId),
-        })));
-        const globalReplyAlreadyApplied = revisions.some(
-          item => includesRequesterReply(item.revision, message.messageId),
-        );
-        awaiting = revisions
-          .filter(item => (
-            item.revision.data.contractorConversationReference === message.threadId
-            && !includesRequesterReply(item.revision, message.messageId)
-          ))
-          .map(item => item.request)
-          .slice(0, dependencies.configuration.limits.maxInvoicesPerMessage);
-        if (awaiting.length === 0 && globalReplyAlreadyApplied) return { kind: "ignored" };
-      }
-      if (awaiting.length > 0) {
-        if (message.attachments.length > dependencies.configuration.limits.maxAttachmentsPerMessage) {
-          throw new Error("Gmail reply has too many attachments.");
-        }
-        const attachmentIndex = message.attachments.findIndex(attachment => (
-          SUPPORTED_MEDIA_TYPES.has(
-            attachment.mediaType as PaymentWorkflowInput["mediaType"],
-          )
-          && attachment.size <= dependencies.configuration.limits.maxAttachmentBytes
-        ));
-        const attachment = attachmentIndex >= 0
-          ? message.attachments[attachmentIndex]
-          : undefined;
-        if (!message.plainText.trim() && !attachment) return { kind: "ignored" };
-        let privateObjectId: string;
-        let mediaType: PaymentWorkflowInput["mediaType"];
-        let supplementalReplyObjectId: string | undefined;
-        if (attachment) {
-          const bytes = await dependencies.gmail.loadAttachment(
-            message.messageId,
-            attachment.attachmentId,
-          );
-          privateObjectId = stableIdentifier(
-            "private",
-            "gmail_reply_attachment",
-            message.messageId,
-            String(attachmentIndex),
-          );
-          mediaType = attachment.mediaType as PaymentWorkflowInput["mediaType"];
-          await dependencies.gbrain.savePrivateObject({
-            privateObjectId,
-            idempotencyKey: stableIdentifier("private_write", privateObjectId),
-            readerClientId: dependencies.configuration.invoiceAgentProcessorClientId,
-            mediaType,
-            bytes,
-          });
-          supplementalReplyObjectId = message.plainText.trim()
-            ? await saveText(message.messageId, "reply_text", message.plainText)
-            : undefined;
-        } else {
-          privateObjectId = await saveText(message.messageId, "reply", message.plainText);
-          mediaType = "text/plain";
-        }
-        return {
-          kind: "reply",
-          paymentRequestIds: awaiting.map(request => request.requestId),
-          reply: {
-            idempotencyKey: stableIdentifier("reply", message.messageId),
-            messageId: message.messageId,
-            privateObjectId,
-            receivedAt: message.sentAt,
-            channel: "email",
-            mediaType,
-            ...(supplementalReplyObjectId
-              ? { supplementalPrivateObjectId: supplementalReplyObjectId }
-              : {}),
-            actorReference: stableIdentifier("email_sender", message.messageId),
-            conversationReference: message.threadId,
-            internetMessageReference: message.internetMessageId,
-          },
-        };
-      }
-
       if (message.attachments.length > dependencies.configuration.limits.maxAttachmentsPerMessage) {
         throw new Error("Gmail message has too many attachments.");
       }
+      const open = direct.filter(item => item.request.terminalOutcome === null);
       const link = dependencies.configuration.features.linkedInvoiceFetch
         ? firstHttpsLink(message.plainText)
         : undefined;
-      const classification = await dependencies.classifier.classify({
-        message,
-        guardedLinkAvailable: link !== undefined,
-        maxInvoices: dependencies.configuration.limits.maxInvoicesPerMessage,
-      });
+      const classification = await classifyOnce(message, link !== undefined, open);
       if (classification.kind === "non_payment") {
-        await markNonPaymentProcessed(message.messageId);
+        await markMessageHandled(message.messageId);
         return { kind: "ignored" };
+      }
+      if (classification.kind !== "payment_request") {
+        return await routeThreadMessage(message, classification, open);
       }
 
       const supplementalPrivateObjectId = message.plainText.trim()

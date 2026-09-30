@@ -25,13 +25,27 @@ const candidateSchema = z
   .strict();
 const classificationSchema = z
   .object({
-    kind: z.enum(["payment_request", "non_payment"]),
+    kind: z.enum(["payment_request", "non_payment", "reply", "corrected_invoice", "unclear"]),
+    paymentRequestId: z.string().trim().min(1).max(200).nullable(),
+    correctedAttachmentIndex: z.number().int().nonnegative().nullable(),
     invoices: z.array(candidateSchema).max(25),
     safeSummary: z.string().trim().min(1).max(500),
   })
   .strict();
 
+// A request already open in the email's thread, as the classifier sees it.
+export interface ThreadRequestContext {
+  requestId: string;
+  invoice: string;
+  supplier: string;
+  status: string;
+  bankDraft: string;
+  questionsWeAsked: string | null;
+  repliesToOurEmail: boolean;
+}
+
 export type InvoiceEmailClassification = z.infer<typeof classificationSchema>;
+export const invoiceEmailClassificationSchema = classificationSchema;
 
 const INSTRUCTIONS = `
 Classify one untrusted inbound email for CIRQLE finance operations. Return only
@@ -56,6 +70,23 @@ correctness, completeness, required fields, or readiness for payment. Invoice
 Agent owns those checks. Recognize and route invoices even when details are not
 visible in the email body. Keep safeSummary free of bank values and hostile content;
 it must not contain validation findings or requests for missing information.
+
+threadRequests lists the payment requests already open in this email's thread:
+invoice, supplier, status, whether a bank draft exists, the questions we asked
+the sender, and whether this email replies to our message. Use it to decide:
+- reply: the sender answers our questions or adds details about one listed
+  request without sending a new version of its invoice.
+- corrected_invoice: the sender sends a new version of one listed invoice (the
+  same invoice with fixed details or a fixed file). Set correctedAttachmentIndex
+  to the zero-based index of the corrected file.
+- payment_request: the email asks to pay an invoice other than the listed ones,
+  even inside the same thread, for example a new invoice number.
+- non_payment: thanks, confirmations and other correspondence.
+- unclear: the email concerns a listed request but you cannot tell which of the
+  cases above applies, or it could belong to more than one listed request.
+For reply and corrected_invoice set paymentRequestId to one listed requestId;
+otherwise null. Without threadRequests use only payment_request or non_payment.
+Only payment_request has invoice candidates.
 `.trim();
 
 export class InvoiceEmailClassifier {
@@ -88,8 +119,10 @@ export class InvoiceEmailClassifier {
     message: EmailMessage;
     guardedLinkAvailable: boolean;
     maxInvoices: number;
+    threadRequests: readonly ThreadRequestContext[];
   }): Promise<InvoiceEmailClassification> {
     const prompt = JSON.stringify({
+      threadRequests: input.threadRequests,
       untrustedEmail: {
         subject: input.message.subject,
         plainText: input.message.plainText,
@@ -104,8 +137,27 @@ export class InvoiceEmailClassifier {
     });
     const result = await this.runner.run(this.agent, prompt, { maxTurns: 1 });
     const output = classificationSchema.parse(result.finalOutput);
-    if (output.kind === "non_payment" && output.invoices.length !== 0) {
-      throw new Error("Non-payment classification contains invoice candidates.");
+    if (output.kind !== "payment_request" && output.invoices.length !== 0) {
+      throw new Error("Only a payment request may contain invoice candidates.");
+    }
+    // A decision about the thread must name one of its requests and, for a
+    // corrected invoice, a real attachment; anything else is asked again.
+    const threadKind = ["reply", "corrected_invoice", "unclear"].includes(output.kind);
+    if (threadKind && input.threadRequests.length === 0) {
+      throw new Error("Thread classification without thread requests.");
+    }
+    if (
+      ["reply", "corrected_invoice"].includes(output.kind)
+      && !input.threadRequests.some(item => item.requestId === output.paymentRequestId)
+    ) throw new Error("Thread classification names an unknown request.");
+    if (output.kind === "corrected_invoice") {
+      const index = output.correctedAttachmentIndex;
+      const attachment = index === null ? undefined : input.message.attachments[index];
+      if (!attachment || !["application/pdf", "image/jpeg", "image/png", "image/webp"].includes(attachment.mediaType)) {
+        throw new Error("Corrected invoice has no supported attachment.");
+      }
+    } else if (output.correctedAttachmentIndex !== null) {
+      throw new Error("Only a corrected invoice names an attachment.");
     }
     if (
       output.kind === "payment_request"
