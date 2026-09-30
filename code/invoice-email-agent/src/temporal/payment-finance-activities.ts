@@ -2,7 +2,7 @@ import type { FinanceDecisionSignal, JeffSubmissionView, PaymentWorkflowInput } 
 import { invoiceLabel, invoicePartyLabel, providerLabel } from "../invoice-display.js";
 import { stableIdentifier } from "../identifiers.js";
 import type { PaymentDependencies } from "./payment-activity-dependencies.js";
-import { staleDecisionText, type PaymentNotifications } from "./payment-notifications.js";
+import { staleDecisionText, submittedInFinanceChat, type PaymentNotifications } from "./payment-notifications.js";
 import type { createPaymentRequesterActivities } from "./payment-requester-activities.js";
 import type { createPaymentReviewActivities } from "./payment-review-activities.js";
 
@@ -45,6 +45,15 @@ export function createPaymentFinanceActivities(
             instructionApplied: "no",
             nextStep: "Reply to the latest message about this invoice if the instruction still applies.",
           }, staleDecisionText(label));
+        return view;
+      }
+      if (decision.decision === "clarify_sender" && submittedInFinanceChat(request, revision, dependencies.configuration)) {
+        await notifications.enqueueExplainedFinance(input, "clarification_unavailable",
+          stableIdentifier("notify", decision.idempotencyKey, "unavailable"), header, {
+            whatHappened: "The team asked Jeff to email questions to the supplier, but this invoice was submitted in the finance chat, so Jeff has no supplier address.",
+            instructionApplied: "no",
+            nextStep: "Answer the questions here, or forward them to the supplier yourself.",
+          }, `${label} was submitted in the finance chat, so Jeff has no supplier address and did not send an email. Answer the questions here.`);
         return view;
       }
       if (decision.decision === "clarify_sender") {
@@ -92,7 +101,11 @@ export function createPaymentFinanceActivities(
         return await requester.answerRequester(input, view.submissionId, view.revision, {
           idempotencyKey: decision.idempotencyKey, messageId: decision.idempotencyKey,
           privateObjectId: decision.correctionPrivateObjectId,
-          receivedAt: "1970-01-01T00:00:00.000Z", channel: "telegram", mediaType: "text/plain",
+          receivedAt: "1970-01-01T00:00:00.000Z", channel: "telegram",
+          mediaType: decision.correctionMediaType ?? "text/plain",
+          ...(decision.correctionMediaType ? { replacesInvoice: true } : {}),
+          ...(decision.correctionSupplementalPrivateObjectId
+            ? { supplementalPrivateObjectId: decision.correctionSupplementalPrivateObjectId } : {}),
           actorReference: decision.approverReference, internalCorrection: true,
         });
       }

@@ -7,6 +7,10 @@ const telegramResponseSchema = z.object({
   ok: z.literal(true),
   result: z.object({ message_id: z.number().int() }).passthrough(),
 }).passthrough();
+const telegramFileSchema = z.object({
+  ok: z.literal(true),
+  result: z.object({ file_path: z.string().min(1), file_size: z.number().int().optional() }).passthrough(),
+}).passthrough();
 const telegramIdentitySchema = z.object({
   ok: z.literal(true),
   result: z.object({ id: z.number().int(), is_bot: z.literal(true) }).passthrough(),
@@ -44,6 +48,27 @@ export class TelegramAdapter implements TelegramProvider {
     }), document.fileName);
     const response = telegramResponseSchema.parse(await this.request("sendDocument", form));
     return { providerMessageId: String(response.result.message_id) };
+  }
+
+  async downloadFile(fileId: string, maxBytes: number): Promise<Buffer> {
+    const file = telegramFileSchema.parse(await this.request("getFile", { file_id: fileId })).result;
+    if ((file.file_size ?? 0) > maxBytes) throw new TelegramAdapterError();
+    try {
+      const response = await fetch(
+        `https://api.telegram.org/file/bot${this.configuration.botToken}/${file.file_path}`,
+        { signal: AbortSignal.timeout(this.configuration.timeoutMs) },
+      );
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
+        throw new TelegramAdapterError();
+      }
+      const bytes = Buffer.from(await response.arrayBuffer());
+      if (bytes.length > maxBytes) throw new TelegramAdapterError();
+      return bytes;
+    } catch {
+      // The download URL contains the bot token; never surface fetch errors.
+      throw new TelegramAdapterError();
+    }
   }
 
   async close(): Promise<void> {

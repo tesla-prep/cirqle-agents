@@ -53,6 +53,8 @@ export interface PaymentWorkflowInput {
   businessHolidays: readonly string[];
   statusPollMs: number;
   reportingPollMs: number;
+  // Set only for an invoice a finance approver submitted and named the bank for.
+  requestedProvider?: "revolut" | "mercury" | "wise";
 }
 
 export interface RequesterReplySignal {
@@ -78,6 +80,10 @@ export interface FinanceDecisionSignal {
   reviewReference: string;
   decision: "process" | "reject" | "clarify_sender" | "correct";
   correctionPrivateObjectId?: string;
+  // Set when the correction is a corrected invoice file; its note, if any,
+  // is the supplemental text.
+  correctionMediaType?: Exclude<PaymentWorkflowInput["mediaType"], "text/plain">;
+  correctionSupplementalPrivateObjectId?: string;
   provider?: "revolut" | "mercury" | "wise";
 }
 

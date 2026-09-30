@@ -6,6 +6,7 @@ import { z } from "zod";
 import { invoiceLabel, workflowSafeView } from "../dist/temporal/payment-projection.js";
 import { clarificationText, missingText, createPaymentNotifications } from "../dist/temporal/payment-notifications.js";
 import { createPaymentRequesterActivities } from "../dist/temporal/payment-requester-activities.js";
+import { createPaymentFinanceActivities } from "../dist/temporal/payment-finance-activities.js";
 import { InvoiceAgentClient } from "../dist/service-clients.js";
 
 test("approved free-form bank questions keep the email thread and excluded from Temporal results", async () => {
@@ -197,9 +198,69 @@ test("a resent invoice gets no second receipt or card; finance hears about it on
   assert.equal(notices.length, 1);
   assert.equal(notices[0].purpose, "duplicate_invoice");
   assert.equal(notices[0].header, "Invoice INV-7 — Acme Ltd");
-  assert.match(notices[0].facts.whatHappened, /sent this invoice again.*Waiting for your review/);
+  assert.match(notices[0].facts.whatHappened, /arrived again.*Waiting for your review/);
   assert.equal(projections[0].view.state, "cancelled");
   assert.equal(projections[0].view.nextAction, "none");
   assert.equal(projections[0].options.reason, "duplicate_resolved");
   assert.equal(view.state, "cancelled");
+});
+
+test("an invoice finance submitted in its chat gets no supplier messages and passes the named bank", async () => {
+  const enqueued = [];
+  const configuration = { telegram: { financeChatId: -100 } };
+  const notifications = createPaymentNotifications({ configuration, gbrain: {
+    async getPaymentRequest() { return { sourceChannel: "telegram", senderContact: {} }; },
+    async getPaymentRequestRevision() { return { data: { telegramChatId: -100 } }; },
+    async enqueueNotification(input) { enqueued.push(input); },
+  } });
+  for (const purpose of ["receipt", "draft_placed", "payment_sent"]) {
+    await notifications.enqueueRequester({ paymentRequestId: "request" }, purpose, purpose, "text");
+  }
+  assert.equal(enqueued.length, 0);
+
+  let submitted;
+  const activities = createPaymentRequesterActivities({
+    configuration: { invoiceAgentProcessorClientId: "processor", invoiceAgent: { clientId: "caller" }, gbrain: { clientId: "owner" }, callback: { publicUrl: "https://callback.invalid/status", signingKey: "key" } },
+    gbrain: { async registerStatusCallback() {}, async resolveSubmission() { return { created: true, duplicate: false, submission: { submissionId: "submission", state: "received", revision: 1 } }; } },
+    invoiceAgent: { async submit(_id, body) { submitted = body; return { nextAction: "wait" }; } },
+  }, { async enqueueRequester() {} }, { async markReadyForSubmission() { return { revision: 2 }; }, async project(_input, view) { return view; } });
+  await activities.initializePaymentRequest({ paymentRequestId: "request", privateObjectId: "source", mediaType: "application/pdf", missingItems: [], duplicateFingerprint: "hash", requestedProvider: "wise" });
+  assert.equal(submitted.provider, "wise");
+});
+
+test("Jeff will not email a supplier about an invoice finance submitted in its chat", async () => {
+  const notices = []; let forwarded = false;
+  const activities = createPaymentFinanceActivities({
+    configuration: { telegram: { financeChatId: -100 } },
+    gbrain: {
+      async getPaymentRequest() { return { sourceChannel: "telegram", senderContact: {}, terminalOutcome: null, revision: 3, reviewReference: "review", state: "awaiting_finance_review" }; },
+      async getPaymentRequestRevision() { return { data: { telegramChatId: -100, facts: { invoiceNumber: "INV-9" } } }; },
+    },
+  }, { async enqueueExplainedFinance(_input, purpose, _key, _header, facts) { notices.push({ purpose, facts }); } },
+  { async answerRequester() { forwarded = true; } }, {});
+  const view = { nextAction: "requester_clarification", submissionId: "submission", revision: 5 };
+  const result = await activities.handleFinanceDecision({ paymentRequestId: "request" }, view,
+    { decision: "clarify_sender", idempotencyKey: "command", reviewReference: "review", paymentRequestRevision: 3, approverReference: "approver" });
+  assert.equal(result, view);
+  assert.equal(forwarded, false);
+  assert.equal(notices[0].purpose, "clarification_unavailable");
+  assert.equal(notices[0].facts.instructionApplied, "no");
+});
+
+test("a corrected invoice file from finance replaces the invoice with its note", async () => {
+  let reply;
+  const activities = createPaymentFinanceActivities({
+    configuration: { telegram: { financeChatId: -100 } },
+    gbrain: {
+      async getPaymentRequest() { return { sourceChannel: "email", senderContact: { email: "a@b.c" }, terminalOutcome: null, revision: 3, reviewReference: "review", state: "awaiting_finance_review" }; },
+      async getPaymentRequestRevision() { return { data: {} }; },
+    },
+  }, {}, { async answerRequester(_input, _submission, _revision, signal) { reply = signal; return { nextAction: "wait" }; } }, {});
+  await activities.handleFinanceDecision({ paymentRequestId: "request" }, { nextAction: "finance_review", submissionId: "submission", revision: 5 },
+    { decision: "correct", idempotencyKey: "command", reviewReference: "review", paymentRequestRevision: 3, approverReference: "approver",
+      correctionPrivateObjectId: "file", correctionMediaType: "application/pdf", correctionSupplementalPrivateObjectId: "note" });
+  assert.equal(reply.mediaType, "application/pdf");
+  assert.equal(reply.replacesInvoice, true);
+  assert.equal(reply.supplementalPrivateObjectId, "note");
+  assert.equal(reply.internalCorrection, true);
 });

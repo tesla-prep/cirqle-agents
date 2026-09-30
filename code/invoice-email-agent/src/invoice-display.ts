@@ -54,7 +54,7 @@ const OPERATOR_REASON_FACTS: Readonly<Record<string, (bank: string) => string>> 
   verification: bank => `${bank} created a draft that Invoice Agent could not verify against the invoice.`,
   draft_missing: bank => `${bank} no longer holds a payable draft for this invoice: it was deleted, declined, cancelled or returned.`,
   other_bank_draft: () => "The bank change was stopped because another bank may already hold a draft for this invoice.",
-  earlier_version_draft: bank => `The supplier sent a corrected invoice, but ${bank} may already hold a draft for the earlier version, so it was not replaced.`,
+  earlier_version_draft: bank => `A corrected invoice arrived, but ${bank} may already hold a draft for the earlier version, so it was not replaced.`,
   command_failed: () => "Invoice Agent failed repeatedly on the last instruction.",
   not_invoice: () => "Invoice Agent decided the document is not an invoice.",
 };

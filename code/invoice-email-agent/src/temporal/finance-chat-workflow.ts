@@ -1,7 +1,15 @@
-import { condition, continueAsNew, defineSignal, getExternalWorkflowHandle, log, proxyActivities, setHandler } from "@temporalio/workflow";
+import { WorkflowExecutionAlreadyStartedError, WorkflowIdReusePolicy } from "@temporalio/common";
+import {
+  ParentClosePolicy, condition, continueAsNew, defineSignal, getExternalWorkflowHandle, log, patched,
+  proxyActivities, setHandler, startChild,
+} from "@temporalio/workflow";
 import { FINANCE_CHAT_SIGNAL, type FinanceChatMessage } from "../finance-chat-contracts.js";
-import { INVOICE_EMAIL_SIGNALS, paymentWorkflowId } from "./contracts.js";
+import { INVOICE_EMAIL_SIGNALS, INVOICE_EMAIL_WORKFLOW_NAME, paymentWorkflowId } from "./contracts.js";
 import type { FinanceChatActivities } from "./finance-chat-activities.js";
+import type { invoiceEmailWorkflow } from "./workflows.js";
+
+// Before this patch the finance chat could not submit an invoice.
+const FINANCE_INTAKE_PATCH = "jeff-finance-intake-v1";
 
 const incoming = defineSignal<[FinanceChatMessage]>(FINANCE_CHAT_SIGNAL);
 const turns = proxyActivities<FinanceChatActivities>({
@@ -25,6 +33,21 @@ export async function financeChatWorkflow(
     const message = pending.shift()!;
     try {
       const turn = await turns.prepareFinanceTurn(message, history);
+      if (turn.intake && patched(FINANCE_INTAKE_PATCH)) {
+        try {
+          await startChild<typeof invoiceEmailWorkflow>(INVOICE_EMAIL_WORKFLOW_NAME, {
+            workflowId: paymentWorkflowId(turn.intake.paymentRequestId),
+            args: [turn.intake],
+            parentClosePolicy: ParentClosePolicy.ABANDON,
+            workflowIdReusePolicy: WorkflowIdReusePolicy.REJECT_DUPLICATE,
+            memo: { paymentRequestId: turn.intake.paymentRequestId, runtime: "invoice-email" },
+            staticSummary: "Invoice submitted in the finance chat",
+          });
+        } catch (error) {
+          // A retried turn finds the invoice already started.
+          if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
+        }
+      }
       if (turn.paymentRequestId && turn.decision) {
         await getExternalWorkflowHandle(paymentWorkflowId(turn.paymentRequestId))
           .signal(INVOICE_EMAIL_SIGNALS.financeDecision, turn.decision);

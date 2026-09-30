@@ -1,5 +1,6 @@
 import type {
   JeffSubmissionView,
+  PaymentRequestRevision,
   PaymentRequestState,
   PaymentRequestView,
   PaymentWorkflowInput,
@@ -18,6 +19,7 @@ import type {
 import {
   clarificationText,
   missingItemList,
+  submittedInFinanceChat,
   type PaymentNotifications,
 } from "./payment-notifications.js";
 
@@ -72,15 +74,18 @@ async function clarificationMessage(
   dependencies: PaymentDependencies,
   label: string,
   request: PaymentRequestView,
+  revision: PaymentRequestRevision,
   view: JeffSubmissionView,
   fallbackBody: string,
 ): Promise<string> {
   const questions = view.questions.map(item => item.question.trim()).filter(Boolean);
+  const fromFinanceChat = submittedInFinanceChat(request, revision, dependencies.configuration);
   try {
     const composed = await dependencies.finance.composeClarification({
       invoiceLabel: label,
-      sender: request.senderContact.email ?? "employee",
+      sender: request.senderContact.email ?? (fromFinanceChat ? "finance chat" : "employee"),
       questions: questions.length > 0 ? questions : view.missingItems,
+      canAskSender: !fromFinanceChat,
     });
     if (composed) return composed;
   } catch {
@@ -221,7 +226,7 @@ export function createPaymentProjection(
           stableIdentifier("notify", input.paymentRequestId, String(clarificationReference)),
           async () => [
             `${label} — ${party}`,
-            await clarificationMessage(dependencies, label, request, view, clarificationBody),
+            await clarificationMessage(dependencies, label, request, currentRevision, view, clarificationBody),
           ].join("\n\n"),
         );
       }

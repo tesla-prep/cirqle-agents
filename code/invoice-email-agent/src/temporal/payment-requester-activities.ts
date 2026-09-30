@@ -4,7 +4,7 @@ import type {
   RequesterReplySignal,
 } from "../domain.js";
 import { stableIdentifier } from "../identifiers.js";
-import { invoiceLabel, invoicePartyLabel, paymentRequestStateLabel } from "../invoice-display.js";
+import { invoiceLabel, invoicePartyLabel, paymentRequestStateLabel, providerLabel } from "../invoice-display.js";
 import type {
   PaymentActor,
   PaymentDependencies,
@@ -67,6 +67,7 @@ export function createPaymentRequesterActivities(
         mediaType: input.mediaType,
         ...(input.supplementalText ? { supplementalText: input.supplementalText } : {}),
       },
+      ...(input.workflow.requestedProvider ? { provider: input.workflow.requestedProvider } : {}),
     },
   );
 
@@ -107,10 +108,13 @@ export function createPaymentRequesterActivities(
           stableIdentifier("notify", input.paymentRequestId, "duplicate"),
           `${label} — ${invoicePartyLabel(originalRevision.data.facts, originalRequest.senderContact.email)}`,
           {
-            whatHappened: `The supplier sent this invoice again. Jeff already has it; its status is "${paymentRequestStateLabel(originalRequest.state)}".`,
-            nextStep: "Nothing is needed; Jeff keeps working on the invoice already in progress.",
+            whatHappened: `This invoice arrived again. Jeff already has it; its status is "${paymentRequestStateLabel(originalRequest.state)}".`,
+            ...(input.requestedProvider ? {
+              instructionApplied: "no" as const,
+              nextStep: `To use ${providerLabel(input.requestedProvider)}, reply to Jeff's earlier message about this invoice.`,
+            } : { nextStep: "Nothing is needed; Jeff keeps working on the invoice already in progress." }),
           },
-          `${label}: the supplier sent this invoice again. Jeff keeps working on the one already in progress.`);
+          `${label}: this invoice arrived again. Jeff keeps working on the one already in progress.`);
         return await projection.project(
           input,
           { ...original, state: "cancelled", nextAction: "none", missingItems: [], questions: [], providerOptions: [], duplicate: true },
@@ -318,7 +322,7 @@ export function createPaymentRequesterActivities(
           schemaVersion: "1",
           expectedRevision,
           idempotencyKey: reply.idempotencyKey,
-          text: text || "The sender sent a corrected invoice.",
+          text: text || (reply.internalCorrection ? "Finance sent a corrected invoice." : "The sender sent a corrected invoice."),
           ...(corrected
             ? { source: { kind: "private_object", privateObjectId: reply.privateObjectId, mediaType: reply.mediaType } }
             : {}),

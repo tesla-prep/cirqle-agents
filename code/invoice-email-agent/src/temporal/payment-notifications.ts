@@ -55,6 +55,17 @@ export function clarificationText(view: JeffSubmissionView): string {
     : `Thanks — we are reviewing your invoice.${missingText(view.missingItems)}`;
 }
 
+// A finance approver submitted the invoice in the finance chat. There is no
+// supplier to write to, and the team already follows it there.
+export function submittedInFinanceChat(
+  request: Pick<PaymentRequestView, "sourceChannel">,
+  revision: Pick<PaymentRequestRevision, "data">,
+  configuration: Pick<InvoiceEmailConfiguration, "telegram">,
+): boolean {
+  return request.sourceChannel === "telegram"
+    && revision.data.telegramChatId === configuration.telegram.financeChatId;
+}
+
 function requesterDelivery(
   request: PaymentRequestView,
   revision: PaymentRequestRevision,
@@ -135,6 +146,7 @@ export function createPaymentNotifications(dependencies: PaymentDependencies) {
         dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
         dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId),
       ]);
+      if (submittedInFinanceChat(request, revision, dependencies.configuration)) return;
       // The sender gets no internal identifier: replies are matched by email
       // thread, and the id means nothing to them.
       const delivery = requesterDelivery(request, revision, text);

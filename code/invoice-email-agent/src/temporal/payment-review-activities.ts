@@ -10,6 +10,7 @@ import {
   missingText,
   missingItemList,
   staleDecisionText,
+  submittedInFinanceChat,
   type PaymentNotifications,
 } from "./payment-notifications.js";
 import {
@@ -140,15 +141,18 @@ export function createPaymentReviewActivities(
       missingItems: readonly string[],
       cycle: number,
     ): Promise<void> {
-      const currentRevision = await dependencies.gbrain.getPaymentRequestRevision(
-        input.paymentRequestId,
-      );
+      const [request, currentRevision] = await Promise.all([
+        dependencies.gbrain.getPaymentRequest(input.paymentRequestId),
+        dependencies.gbrain.getPaymentRequestRevision(input.paymentRequestId),
+      ]);
       const label = invoiceLabel(input.paymentRequestId, currentRevision.data.facts);
+      const supplierOption = submittedInFinanceChat(request, currentRevision, dependencies.configuration)
+        ? "" : " or ask Jeff to contact the supplier";
       await notifications.enqueueFinance(
         input,
         "stalled_request",
         stableIdentifier("notify", input.paymentRequestId, "stalled", String(cycle)),
-        `${label} is still waiting for your response. Needed: ${missingItemList(missingItems)}. Reply with the details or ask Jeff to contact the supplier.`,
+        `${label} is still waiting for your response. Needed: ${missingItemList(missingItems)}. Reply with the details${supplierOption}.`,
       );
     },
 

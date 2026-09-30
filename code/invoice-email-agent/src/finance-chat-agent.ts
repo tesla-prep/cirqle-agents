@@ -34,6 +34,19 @@ When asked to correct or recheck an invoice, pass the human's correction or hint
 about where to find the information to Invoice Agent. Preserve their facts and
 intent without adding details of your own.
 
+New invoices
+People may submit an invoice here: a PDF or image attached to their message, or
+invoice details written in the message itself. When the message asks to pay it
+or carries no other request, submit it for processing. A file sent as a reply to
+Jeff's message about an invoice is a corrected version of that invoice, unless
+the human says it is a different one. If the human names our bank (Revolut,
+Mercury or Wise) with a new invoice, that is their bank choice: pass it and do
+not ask for the bank again. Never choose a bank they did not name. To see an
+attached file, use read_attachment. A question about a file is not a request to
+submit it.
+Invoices submitted in this chat have no supplier contact: Jeff cannot email
+their sender, so do not offer it.
+
 Supplier clarification
 Invoice Agent's questions are posted to this chat the moment they arrive, so the
 people here have already read them. When the current authorized human message
@@ -62,6 +75,11 @@ The action names below are internal values, not commands people must type:
   for rechecking; put that information in correction.
 - clarify_sender: request sending the current questions with the human's consent,
   following the supplier clarification rules above.
+- submit_invoice: submit the attached file, or the invoice written in the message,
+  as a new invoice; set provider only when the human named the bank. Fill invoice
+  with its number and supplier when you can see them, otherwise null.
+- correct with an attached file: the file replaces the invoice it replies to;
+  put any accompanying words in correction.
 Use paymentRequestId for the identified invoice; unused fields are null.`;
 
 // What Jeff knows about a situation he has to explain. Code decides every
@@ -84,6 +102,7 @@ export class FinanceChatAgent {
   async converse(input: {
     context: Record<string, unknown>;
     readInvoice(requestId: string, inspectSource: boolean): Promise<unknown>;
+    readAttachment?: () => Promise<string>;
   }): Promise<FinanceChatOutput> {
     const agent = new Agent({ name: "CIRQLE Jeff Finance", instructions,
       model: this.configuration.modelName, outputType: financeChatOutputSchema,
@@ -92,7 +111,11 @@ export class FinanceChatAgent {
         description: "Read current invoice status, proposed questions and metadata; optionally inspect its original PDF/image/text. Read only.",
         parameters: z.object({ requestId: z.string(), inspectSource: z.boolean() }).strict(),
         execute: async ({ requestId, inspectSource }) => JSON.stringify(await input.readInvoice(requestId, inspectSource)),
-      })],
+      }), ...(input.readAttachment ? [tool({ name: "read_attachment",
+        description: "Read the file attached to the current message. Read only.",
+        parameters: z.object({}).strict(),
+        execute: async () => await input.readAttachment!(),
+      })] : [])],
     });
     const result = await this.runner.run(agent, JSON.stringify(input.context), { maxTurns: 8 });
     return financeChatOutputSchema.parse(result.finalOutput);
@@ -104,6 +127,7 @@ export class FinanceChatAgent {
     invoiceLabel: string;
     sender: string;
     questions: readonly string[];
+    canAskSender: boolean;
   }): Promise<string> {
     const agent = new Agent({
       name: "CIRQLE Jeff Clarification",
@@ -116,9 +140,10 @@ Explain in your own words what is missing and why it blocks the payment draft.
 Do not copy the supplier-facing wording, do not greet, do not thank anyone, and
 do not invent facts beyond what you are given. Two or three sentences.
 
-Then offer the two ways forward: they can give you the answer or point you at
-where it sits in the invoice, or you can ask the sender. End by asking whether
-to ask the sender.
+Then offer the ways forward: they can give you the answer or point you at
+where it sits in the invoice. When canAskSender is true, you can also ask the
+sender: end by asking whether to ask the sender. When it is false, the invoice
+was submitted in the finance chat and you have no way to reach its sender.
 
 Return the message text only.`,
     });

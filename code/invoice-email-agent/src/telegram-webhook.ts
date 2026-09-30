@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import type { InvoiceEmailConfiguration } from "./config.js";
 import type { PaymentWorkflowInput } from "./domain.js";
+import type { FinanceChatAttachment } from "./finance-chat-contracts.js";
 import { sha256, stableIdentifier } from "./identifiers.js";
 import type { GBrainInvoiceClient } from "./service-clients.js";
 import type { InvoiceEmailTemporalClient } from "./temporal/client.js";
@@ -18,9 +19,38 @@ const updateSchema = z.object({
     chat: z.object({ id: z.number().int() }).passthrough(),
     from: z.object({ id: z.number().int().positive() }).passthrough(),
     text: z.string().max(20_000).optional(),
+    caption: z.string().max(20_000).optional(),
+    document: z.object({
+      file_id: z.string().min(1),
+      mime_type: z.string().optional(),
+      file_size: z.number().int().optional(),
+    }).passthrough().optional(),
+    photo: z.array(z.object({
+      file_id: z.string().min(1),
+      file_size: z.number().int().optional(),
+    }).passthrough()).optional(),
+    media_group_id: z.string().optional(),
     reply_to_message: z.object({ message_id: z.number().int().positive() }).passthrough().optional(),
   }).passthrough().optional(),
 }).passthrough();
+type TelegramMessage = NonNullable<z.infer<typeof updateSchema>["message"]>;
+
+const INVOICE_FILE_TYPES: ReadonlySet<string> = new Set(["application/pdf", "image/jpeg", "image/png", "image/webp"]);
+
+// The file an approver posted, or why Jeff cannot take it.
+function invoiceFile(message: TelegramMessage, maxBytes: number): FinanceChatAttachment | string | undefined {
+  const photo = message.photo?.at(-1);
+  const file = message.document
+    ? { fileId: message.document.file_id, mediaType: message.document.mime_type ?? "", size: message.document.file_size }
+    : photo ? { fileId: photo.file_id, mediaType: "image/jpeg", size: photo.file_size } : undefined;
+  if (!file) return undefined;
+  // Telegram delivers an album as separate messages, so its pages would
+  // become separate invoices.
+  if (message.media_group_id) return "Send each invoice as one message; put a multi-page invoice into one PDF. These files were not processed.";
+  if (!INVOICE_FILE_TYPES.has(file.mediaType)) return "Jeff reads invoices as PDF, JPEG, PNG or WEBP files. This file was not processed.";
+  if ((file.size ?? 0) > maxBytes) return `This file is larger than ${Math.floor(maxBytes / (1024 * 1024))} MB. It was not processed.`;
+  return { fileId: file.fileId, mediaType: file.mediaType as FinanceChatAttachment["mediaType"] };
+}
 
 export type TelegramWebhookResult =
   | { status: "accepted" }
@@ -59,27 +89,35 @@ export class TelegramWebhookApplication {
       throw new TelegramWebhookValidationError("Telegram update is invalid.", { cause: error });
     }
     const message = update.message;
-    if (!message?.text) return { status: "accepted" };
+    if (!message) return { status: "accepted" };
     const chatId = message.chat.id;
     const userId = message.from.id;
-    const text = message.text.trim();
 
     if (chatId === this.configuration.telegram.financeChatId) {
+      const financeText = (message.text ?? message.caption ?? "").trim();
+      const attachment = invoiceFile(message, this.configuration.limits.maxAttachmentBytes);
+      if (!financeText && !attachment) return { status: "accepted" };
       if (!this.configuration.telegram.financeApproverUserIds.has(userId)) {
         return { status: "reply", chatId, text: "This finance action is not authorized." };
       }
-      const privateObjectId = stableIdentifier("finance_input", String(update.update_id));
-      await this.gbrain.savePrivateObject({ privateObjectId,
+      if (typeof attachment === "string") return { status: "reply", chatId, text: attachment };
+      const privateObjectId = financeText ? stableIdentifier("finance_input", String(update.update_id)) : undefined;
+      if (privateObjectId) await this.gbrain.savePrivateObject({ privateObjectId,
         idempotencyKey: stableIdentifier("private_write", privateObjectId),
         readerClientId: this.configuration.gbrain.clientId,
-        mediaType: "text/plain", bytes: Buffer.from(text),
+        mediaType: "text/plain", bytes: Buffer.from(financeText),
       });
       await this.temporal.startFinanceChat({ updateId: String(update.update_id),
-        privateObjectId, userId, chatId, messageId: message.message_id,
+        ...(privateObjectId ? { privateObjectId } : {}),
+        userId, chatId, messageId: message.message_id,
         ...(message.reply_to_message ? { replyToMessageId: message.reply_to_message.message_id } : {}),
+        ...(attachment ? { attachment } : {}),
       });
       return { status: "accepted" };
     }
+
+    if (!message.text) return { status: "accepted" };
+    const text = message.text.trim();
 
     if (chatId !== this.configuration.telegram.employeeChatId
       || !this.configuration.telegram.employeeUserIds.has(userId)) {

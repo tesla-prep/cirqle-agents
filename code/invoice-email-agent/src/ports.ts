@@ -58,5 +58,6 @@ export interface TelegramProvider {
   preflight(): Promise<void>;
   sendMessage(chatId: number, text: string, replyToMessageId?: number): Promise<{ providerMessageId: string }>;
   sendDocument(chatId: number, document: TelegramDocument): Promise<{ providerMessageId: string }>;
+  downloadFile(fileId: string, maxBytes: number): Promise<Buffer>;
   close(): Promise<void>;
 }
