@@ -5,6 +5,7 @@ import { JeffInvoiceApplication } from "../dist/jeff/application.js";
 import { JeffAuthenticationError, JeffOAuthAuthenticator } from "../dist/jeff/auth.js";
 import { readJeffConfiguration } from "../dist/jeff/config.js";
 import { createJeffActivities } from "../dist/jeff/processing.js";
+import { createJeffPaymentWatchActivities } from "../dist/jeff/payment-watch.js";
 import { InvoiceHttpError } from "../dist/invoice/http-client.js";
 import { InvoiceAgentRuntime } from "../dist/invoice-agent.js";
 import { handleJeffRequest } from "../dist/jeff/http.js";
@@ -206,6 +207,66 @@ test("each stop for a human tells Jeff why", async () => {
   await f.app.command("submission-1", "reporter", command("provider-status", "gone", { expectedRevision: f.state.revision, provider: "revolut", draftReference: "bank-draft-1", status: "missing", observedAt: new Date(Date.now() + 1000).toISOString() }));
   await f.process();
   assert.equal((await f.app.status("submission-1", "jeff")).operatorReason, "draft_missing");
+});
+
+// A real check runs three hours after the draft; a test is faster than the
+// millisecond clock, so the observation is moved one second forward.
+const later = observation => ({ ...observation, observedAt: new Date(Date.parse(observation.observedAt) + 1000).toISOString() });
+function paymentWatch(f, bank) {
+  const application = new JeffInvoiceApplication(f.target, async job => { await f.activities.processJeffCommand(job); });
+  return createJeffPaymentWatchActivities({ application, async readDraftPaymentStatus() { return bank.status; } });
+}
+const trackedDraft = { submissionId: "submission-1", provider: "revolut", draftReference: "bank-draft-1" };
+async function draftCreated(f) {
+  await f.submit(); await f.process(); await f.choose(); await f.process(); await f.answer();
+  return await f.activities.processJeffCommand(f.jobs.at(-1));
+}
+
+test("a created draft is handed to the payment watch; earlier steps are not", async () => {
+  const f = fixture();
+  await f.submit();
+  assert.equal(await f.activities.processJeffCommand(f.jobs.at(-1)), undefined);
+  await f.choose(); await f.process(); await f.answer();
+  assert.deepEqual(await f.activities.processJeffCommand(f.jobs.at(-1)), trackedDraft);
+  // A retry after delivery reads the stored submission and still hands it over.
+  assert.deepEqual(await f.activities.processJeffCommand(f.jobs.at(-1)), trackedDraft);
+});
+
+test("the payment watch reports a paid draft once and then stops", async () => {
+  const f = fixture(); const bank = { status: "drafted" };
+  assert.deepEqual(await draftCreated(f), trackedDraft);
+  const watch = paymentWatch(f, bank);
+  assert.equal((await watch.readTrackedDraftStatus(trackedDraft)).status, "drafted");
+  bank.status = "payment_sent";
+  const paid = later(await watch.readTrackedDraftStatus(trackedDraft));
+  assert.equal(paid.status, "payment_sent");
+  assert.equal(await watch.reportTrackedDraftStatus(trackedDraft, paid), true);
+  assert.equal(f.state.state, "payment_sent");
+  assert.equal(f.state.terminalOutcome, "payment_sent");
+  const published = f.events.length;
+  assert.equal(await watch.reportTrackedDraftStatus(trackedDraft, paid), true);
+  assert.equal(f.events.length, published);
+  assert.equal((await watch.readTrackedDraftStatus(trackedDraft)).status, "closed");
+});
+
+test("a draft the bank no longer holds goes to manual review with its reason", async () => {
+  const f = fixture(); const bank = { status: "missing" };
+  await draftCreated(f);
+  const watch = paymentWatch(f, bank);
+  const gone = later(await watch.readTrackedDraftStatus(trackedDraft));
+  assert.equal(await watch.reportTrackedDraftStatus(trackedDraft, gone), true);
+  const stopped = await f.app.status("submission-1", "jeff");
+  assert.equal(stopped.nextAction, "operator");
+  assert.equal(stopped.operatorReason, "draft_missing");
+});
+
+test("a stale observation is refused so the watch reads the submission again", async () => {
+  const f = fixture(); const bank = { status: "payment_sent" };
+  await draftCreated(f);
+  const watch = paymentWatch(f, bank);
+  const paid = later(await watch.readTrackedDraftStatus(trackedDraft));
+  assert.equal(await watch.reportTrackedDraftStatus(trackedDraft, { ...paid, revision: paid.revision - 1 }), false);
+  assert.equal(f.state.state, "awaiting_payment_status");
 });
 
 test("exhausted command failures route to the operator without returning private error text", async () => {

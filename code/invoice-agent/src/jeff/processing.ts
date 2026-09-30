@@ -4,7 +4,7 @@ import type { InvoiceAgentRuntime } from "../invoice-agent.js";
 import type { PaymentDraftProvider } from "../payment-draft-domain.js";
 import { InvoiceHttpError } from "../invoice/http-client.js";
 import type { InvoiceWorkerClient } from "../invoice/worker-client.js";
-import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob, type JeffOperatorReason } from "./contracts.js";
+import { jeffCommandSchema, jeffSubmissionStateSchema, type JeffCommand, type JeffCommandJob, type JeffOperatorReason, type JeffTrackedDraft } from "./contracts.js";
 import type { JeffGBrainClient } from "./gbrain-client.js";
 import { actorId, stableKey } from "./identifiers.js";
 import { jeffConversationSchema, type JeffConversation } from "./state.js";
@@ -133,6 +133,16 @@ export function createJeffActivities(dependencies: {
     return { revision, data };
   }
 
+  // Read from the stored submission, so a retried command that was already
+  // delivered still reports the draft that needs watching.
+  async function trackedDraft(submissionId: string): Promise<JeffTrackedDraft | undefined> {
+    const submission = await target.getSubmission(submissionId);
+    const data = jeffConversationSchema.parse((await target.getSubmissionRevision(submissionId)).data);
+    return submission.state === "awaiting_payment_status" && data.draft?.status === "drafted"
+      ? { submissionId, provider: data.draft.provider, draftReference: data.draft.draftReference }
+      : undefined;
+  }
+
   async function deliver(job: JeffCommandJob, expectedRevision: number, result: CommandResult): Promise<void> {
     if (result.data.draft) {
       await target.recordTrackedDraft({
@@ -151,10 +161,10 @@ export function createJeffActivities(dependencies: {
   }
 
   return {
-    async processJeffCommand(job: JeffCommandJob): Promise<void> {
+    async processJeffCommand(job: JeffCommandJob): Promise<JeffTrackedDraft | undefined> {
       try {
         const current = await context(job);
-        if (!current) return;
+        if (!current) return await trackedDraft(job.submissionId);
         const resultId = stableKey("jeff_result", job.submissionId, job.commandId);
         let saved: Buffer | undefined;
         try { saved = await target.loadPrivateObject({ privateObjectId: resultId, maxBytes: 512 * 1024 }); }
@@ -168,6 +178,7 @@ export function createJeffActivities(dependencies: {
           await target.savePrivateObject(resultId, Buffer.from(JSON.stringify(result)));
         }
         await deliver(job, current.revision.revision, result);
+        return await trackedDraft(job.submissionId);
       } catch {
         // Model/provider exceptions may contain private invoice values.
         throw new Error("Jeff invoice command failed; retry or operator recovery required.");

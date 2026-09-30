@@ -78,6 +78,7 @@ export interface RevolutPaymentDraft {
     currency?: string | undefined;
     reference?: string | undefined;
     transfer_reason_code?: string | undefined;
+    state?: string | undefined;
   }>;
 }
 
@@ -343,6 +344,7 @@ export class RevolutClient {
           currency: stringValue(payment.currency) ?? stringValue(amount.currency),
           reference: stringValue(payment.reference),
           transfer_reason_code: stringValue(payment.transfer_reason_code),
+          state: stringValue(payment.state),
         };
       }),
     };
