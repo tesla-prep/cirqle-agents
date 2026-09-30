@@ -18,6 +18,15 @@ const mediaType = z.enum([
   "image/webp",
 ]);
 
+const jeffPrivateObjectSourceSchema = z
+  .object({
+    kind: z.literal("private_object"),
+    privateObjectId: jeffOpaqueIdSchema,
+    mediaType,
+    supplementalText: z.string().trim().min(1).max(20_000).optional(),
+  })
+  .strict();
+
 const jeffSubmitSchema = z
   .object({
     schemaVersion,
@@ -31,14 +40,7 @@ const jeffSubmitSchema = z
           text: z.string().trim().min(1).max(100_000),
         })
         .strict(),
-      z
-        .object({
-          kind: z.literal("private_object"),
-          privateObjectId: jeffOpaqueIdSchema,
-          mediaType,
-          supplementalText: z.string().trim().min(1).max(20_000).optional(),
-        })
-        .strict(),
+      jeffPrivateObjectSourceSchema,
     ]),
   })
   .strict();
@@ -49,6 +51,8 @@ const jeffAnswerSchema = z
     expectedRevision: z.number().int().positive(),
     idempotencyKey: jeffOpaqueIdSchema,
     text: z.string().trim().min(1).max(5_000),
+    // A corrected invoice from the sender replaces the saved one.
+    source: jeffPrivateObjectSourceSchema.optional(),
   })
   .strict();
 
@@ -92,6 +96,7 @@ export const jeffOperatorReasonSchema = z.enum([
   "verification",
   "draft_missing",
   "other_bank_draft",
+  "earlier_version_draft",
   "command_failed",
   "not_invoice",
   "unexpected_outcome",
