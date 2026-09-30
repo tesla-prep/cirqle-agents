@@ -171,6 +171,27 @@ test("draft and manual-review notifications use the invoice number", async () =>
     "Invoice INV-1 needs manual review. Jeff could not determine a safe next step, so no payment status was assumed.");
 });
 
+test("a paid draft is announced to finance and the supplier", async () => {
+  const f = fixture();
+  await f.projection.project(input, { ...questionView, revision: 8, state: "payment_sent", nextAction: "none",
+    missingItems: [], questions: [], selectedProvider: "revolut",
+    draft: { provider: "revolut", draftReference: "draft", status: "payment_sent" } }, { reason: "status_refresh" });
+  const byPurpose = new Map([...f.notifications.values()].map(item => [item.purpose, item]));
+  assert.equal(byPurpose.get("payment_sent").category, "requester_notification");
+  assert.match(byPurpose.get("payment_sent").payload.plainText, /reported as sent/);
+  assert.equal(byPurpose.get("payment_confirmed").payload.text, "Invoice INV-1: Revolut reports the payment as sent.");
+  assert.equal(f.request.state, "completed");
+});
+
+test("a draft the bank no longer holds is explained with that fact", async () => {
+  const f = fixture(); const seen = [];
+  f.setExplainer(async facts => { seen.push(facts); return "Explained."; });
+  await f.projection.project(input, { ...questionView, revision: 9, state: "operator_required", nextAction: "operator",
+    missingItems: [], questions: [], selectedProvider: "wise", operatorReason: "draft_missing" }, { reason: "status_refresh" });
+  assert.equal(seen[0].whatHappened,
+    "Wise no longer holds a payable draft for this invoice: it was deleted, declined, cancelled or returned.");
+});
+
 test("Jeff explains a stopped invoice from facts, and a retry posts the same text", async () => {
   const f = fixture(); const seen = [];
   f.setExplainer(async facts => { seen.push(facts); return `Wise never confirmed the draft (${seen.length}).`; });

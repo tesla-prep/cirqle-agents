@@ -59,8 +59,11 @@ allowlisted сотрудникам.
    Пока draft не создан, банк можно сменить обычным сообщением, в том числе
    во время уточнения реквизитов.
 6. Созданный draft даёт отдельное уведомление «placed for payment» и остаётся
-   открытым. Сообщение «payment sent» появляется только после authenticated
-   read-only provider observation; draft сам по себе оплатой не считается.
+   открытым. Invoice Agent раз в 3 часа читает draft в банке; когда банк
+   сообщает об оплате, Jeff пишет в finance-чат «<банк> reports the payment as
+   sent» и отправителю «Payment has now been reported as sent», затем закрывает
+   заявку. Draft сам по себе оплатой не считается. Если банк больше не держит
+   оплачиваемый draft, заявка уходит на ручную проверку с этой причиной.
 
 Повторный callback, Gmail push, Telegram update, Activity или HTTP command не
 создаёт вторую заявку, второй draft или повторное уведомление. Неопределённый
