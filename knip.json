@@ -72,6 +72,15 @@
       "project": [
         "src/**/*.ts"
       ]
+    },
+    "code/team-messenger-relay-bot": {
+      "entry": [
+        "src/main.ts",
+        "test/*.test.mjs"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
     }
   }
 }

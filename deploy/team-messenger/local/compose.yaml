@@ -1,0 +1,60 @@
+# Local Team Messenger stand: Matrix server, WhatsApp and Telegram bridges,
+# and two web clients. Run ./configure.sh once before `docker compose up`.
+#
+#   WhatsApp ── mautrix-whatsapp ──┐
+#                                  ├──> tuwunel (Matrix) ──> Element :8080 / Cinny :8081
+#   Telegram ── mautrix-telegram ──┘          │
+#                                             └──> relay bot on the host :9010
+name: team-messenger
+
+services:
+  tuwunel:
+    image: ghcr.io/matrix-construct/tuwunel:latest
+    restart: unless-stopped
+    stop_grace_period: 30m
+    environment:
+      TUWUNEL_SERVER_NAME: messenger.localhost
+      TUWUNEL_ADDRESS: '["0.0.0.0"]'
+      TUWUNEL_PORT: "8008"
+      TUWUNEL_DATABASE_PATH: /var/lib/tuwunel
+      TUWUNEL_ALLOW_FEDERATION: "false"
+      TUWUNEL_ALLOW_REGISTRATION: "true"
+      TUWUNEL_REGISTRATION_TOKEN: local-dev-registration
+      TUWUNEL_APPSERVICE_DIR: /appservices
+      # Telegram/WhatsApp media above the 24 MiB default would be dropped.
+      TUWUNEL_MAX_REQUEST_SIZE: "104857600"
+    volumes:
+      - ./data/tuwunel:/var/lib/tuwunel
+      - ./data/appservices:/appservices:ro
+    ports:
+      - "127.0.0.1:8008:8008"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  mautrix-whatsapp:
+    image: dock.mau.dev/mautrix/whatsapp:latest
+    restart: unless-stopped
+    depends_on: [tuwunel]
+    volumes:
+      - ./data/whatsapp:/data
+
+  mautrix-telegram:
+    image: dock.mau.dev/mautrix/telegram:latest
+    restart: unless-stopped
+    depends_on: [tuwunel]
+    volumes:
+      - ./data/telegram:/data
+
+  element:
+    image: ghcr.io/element-hq/element-web:latest
+    volumes:
+      - ./element-config.json:/app/config.json:ro
+    ports:
+      - "127.0.0.1:8080:80"
+
+  cinny:
+    image: ghcr.io/cinnyapp/cinny:latest
+    volumes:
+      - ./cinny-config.json:/app/config.json:ro
+    ports:
+      - "127.0.0.1:8081:80"
