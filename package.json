@@ -6,7 +6,7 @@
   ],
   "scripts": {
     "knip": "knip",
-    "check:knip": "npm run build:invoice-agent && npm run build:invoice-email-agent && knip",
+    "check:knip": "npm run build:invoice-agent && npm run build:invoice-email-agent && npm run build:team-messenger-relay-bot && knip",
     "check:mcp-access-registry": "npm run check --workspace @cirqle/mcp-access-registry",
     "build:mcp-access-registry": "npm run build --workspace @cirqle/mcp-access-registry",
     "check:orchestration": "npm run check --workspace @cirqle/orchestration",
