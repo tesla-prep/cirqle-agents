@@ -26,10 +26,19 @@ Directory API, all with `Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN`:
 | `POST /api/accounts/{telegram\|whatsapp}/{name}/invite` with `{"displayName": "Анна Иванова", "validHours": 72}` | `{"url", "expiresAt"}`; also adds the account to the list |
 | `GET /api/accounts` | every account with `displayName` and `connectedAs` (null when not connected) |
 | `POST /api/accounts/{telegram\|whatsapp}/{name}/disconnect` | logs the account out of the bridge |
+| `GET /api/staff` | `{"staff": ["ivan.petrov", ...]}`, the Directory uids who see every account |
+| `POST /api/staff/{uid}/grant` | adds the person, creates their Matrix account if missing, and joins them to every chat right away |
+| `POST /api/staff/{uid}/revoke` | removes the person from every chat right away |
 
-The account list lives in the relay bot's account data on the homeserver
-(`com.cirqle.team_messenger.accounts`), so adding an account changes no config
-and restarts nothing.
+The account list and the staff list live in the relay bot's account data on
+the homeserver (`com.cirqle.team_messenger.accounts` and
+`com.cirqle.team_messenger.staff`), so neither changes config or restarts
+anything. Until Directory first changes the staff list, it is
+`TEAM_MESSENGER_STAFF` from the environment.
+
+Directory also gives the person the Keycloak realm role `team-messenger`,
+which is what lets them sign in to Element; this bot only decides which chats
+they are in.
 
 ## Making chats usable by the team
 
@@ -47,8 +56,8 @@ Telegram. For every chat a bridge opens, the bot:
 
 The per-account spaces get the same staff membership, so each account shows up
 in the sidebar. Read-only channels and the owner's management room are skipped.
-The bot reconciles every account on start and every
-`TEAM_MESSENGER_RECONCILE_INTERVAL_MS`, which also picks up staff changes.
+The bot reconciles every account on start, after every staff change, and every
+`TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
 
 ## Requirements on the homeserver and bridges
 

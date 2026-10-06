@@ -12,6 +12,7 @@ import {
   type MatrixUserId,
 } from "./matrix-ids.js";
 import { planStaffMembership } from "./staff-membership.js";
+import type { TeamStaffRegistry } from "./team-staff-registry.js";
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 
 /** Owner's room account data: which bridge login staff messages are relayed through. */
@@ -36,9 +37,10 @@ export class TeamRoomSetup {
 
   constructor(
     private readonly client: MatrixAppserviceClient,
-    private readonly team: { serverName: string; staff: ReadonlySet<MatrixUserId>; relayBotId: MatrixUserId },
+    private readonly team: { serverName: string; relayBotId: MatrixUserId },
     private readonly adminRoom: MatrixRoomId,
     private readonly registry: ConnectedAccountRegistry,
+    private readonly staff: TeamStaffRegistry,
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
   ) {}
 
@@ -51,34 +53,45 @@ export class TeamRoomSetup {
     return { bridge, accountName: parsed.accountName, displayName: parsed.accountName, ownerId: owner };
   }
 
-  acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
-    return this.inRoomQueue(room, async () => {
+  async acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+    const staff = new Set(await this.staff.list());
+    await this.inRoomQueue(room, async () => {
       await this.client.join(room, account.ownerId);
-      await this.setUp(account, room);
+      await this.setUp(account, room, staff);
     });
   }
 
   async reconcile(): Promise<void> {
+    const staff = new Set(await this.staff.list());
     for (const account of await this.registry.list()) {
       const invites = await this.client.pendingInvites(account.ownerId);
       for (const [room, inviter] of invites) {
         if (inviter === account.bridge.botId) await this.acceptBridgeInvite(account, room);
       }
       for (const room of await this.client.joinedRooms(account.ownerId)) {
-        await this.inRoomQueue(room, () => this.setUp(account, room)).catch(error =>
+        await this.inRoomQueue(room, () => this.setUp(account, room, staff)).catch(error =>
           console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
         );
       }
     }
   }
 
-  private async setUp(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+  /**
+   * Makes sure a newly granted person has a Matrix account, so their chats are
+   * ready before the first sign-in; SSO then signs them in to that account.
+   * The server answers in the admin room, including "already exists".
+   */
+  async createStaffAccount(userId: MatrixUserId): Promise<void> {
+    await this.client.sendText(this.adminRoom, `!admin users create-user ${userId.slice(1, userId.indexOf(":"))}`);
+  }
+
+  private async setUp(account: ConnectedAccount, room: MatrixRoomId, staff: ReadonlySet<MatrixUserId>): Promise<void> {
     const kind = bridgedRoomKind(await this.client.roomState(room, account.ownerId), account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return;
     if (kind === "portal") await this.ensureRelay(account, room);
     const plan = planStaffMembership(
       await this.client.members(room, account.ownerId),
-      this.team.staff,
+      staff,
       this.team.serverName,
     );
     for (const userId of plan.invite) await this.client.invite(room, userId, account.ownerId);

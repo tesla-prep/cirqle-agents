@@ -3,6 +3,7 @@ import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
+import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import { startConnectionServer } from "./account-connection/connection-server.js";
 
@@ -13,6 +14,7 @@ const client = new MatrixAppserviceClient(
   configuration.relayBotId,
 );
 const registry = new ConnectedAccountRegistry(client, configuration.serverName);
+const staff = new TeamStaffRegistry(client, configuration.initialStaff);
 const provisioning = {
   telegram: new BridgeProvisioningClient(
     configuration.bridgeProvisioning.telegram.url,
@@ -28,6 +30,7 @@ const setup = new TeamRoomSetup(
   configuration,
   await client.resolveAlias(configuration.adminRoomAlias),
   registry,
+  staff,
   provisioning,
 );
 
@@ -47,11 +50,16 @@ startConnectionServer({
   adminApiToken: configuration.connection.adminApiToken,
   provisioning,
   registry,
+  staff,
+  onStaffChanged: (userId, granted) => {
+    const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();
+    void ready.then(reconcile, error => console.error(`creating ${userId} failed`, error));
+  },
 });
 console.log(
   `relay bot on ${configuration.listen.host}:${configuration.listen.port}, ` +
     `connection page on ${configuration.connection.listen.host}:${configuration.connection.listen.port}, ` +
-    `${configuration.staff.size} staff`,
+    `${(await staff.list()).length} staff`,
 );
 
 async function reconcile(): Promise<void> {

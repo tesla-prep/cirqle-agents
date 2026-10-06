@@ -31,7 +31,8 @@ bot's environment to `data/relay-bot.env` (secrets included, mode 600).
    `local-dev-registration`.
 2. In that room send `!admin users make-user-admin @relay-bot:messenger.localhost`.
 3. Register staff users (for example `anna`) and list them in
-   `TEAM_MESSENGER_STAFF` in `data/relay-bot.env`.
+   `TEAM_MESSENGER_STAFF` in `data/relay-bot.env`, or grant them later with
+   `POST /api/staff/anna/grant`.
 
 ## Run the relay bot
 

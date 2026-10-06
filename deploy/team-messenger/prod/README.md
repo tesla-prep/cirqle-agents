@@ -25,7 +25,7 @@ webroot, one per host.
     release/              # build context for the relay bot image
     data/                 # secrets and state, mode 700: never copy off the box
       tuwunel.env         # registration switch and Keycloak SSO client secret
-      relay-bot.env       # tokens, provisioning secrets, staff list, API token
+      relay-bot.env       # tokens, provisioning secrets, starting staff list, API token
       accounts.txt        # passwords of the bootstrap Matrix accounts
       tuwunel/ whatsapp/ telegram/ appservices/
 ```
@@ -67,22 +67,37 @@ before `docker compose up` in `/opt/cirqle-sso`.
    `DIRECTORY_PORTAL_TEAM_MESSENGER_TOKEN` = `TEAM_MESSENGER_ADMIN_API_TOKEN` from
    `data/relay-bot.env`.
 
-## Staff
+## Who gets in
 
-`TEAM_MESSENGER_STAFF` in `data/relay-bot.env` lists who sees every connected
-account. After a change, run `docker compose up -d relay-bot`. Removed people
-leave every chat on the next reconcile.
+An administrator grants or revokes access on the employee card in Directory
+(Доступы → «Мессенджер CIRQLE»). Granting does two things:
+
+1. gives the Keycloak realm role `team-messenger`, without which Keycloak
+   refuses the sign-in to Element;
+2. adds the uid to the relay bot's staff list (`POST /api/staff/<uid>/grant`),
+   which creates the Matrix account if missing and joins it to every chat.
+
+Revoking undoes both: the person leaves every chat at once and can no longer
+sign in. An Element tab they already have open stays signed in, but empty.
+Blocking or deleting the employee in Directory revokes as well.
+
+`TEAM_MESSENGER_STAFF` in `data/relay-bot.env` is only the starting list; once
+Directory changes anything, the list lives on the homeserver.
 
 ## Sign-in
 
-Staff sign in with their CIRQLE login: https://chat.cirqlecirqle.com sends them
-straight to Keycloak (`sso_redirect_options.immediate` in `element-config.json`).
-Matrix passwords in `data/accounts.txt` still work through the Matrix API, for
-`admin` and for emergencies.
+https://chat.cirqlecirqle.com sends people straight to Keycloak
+(`sso_redirect_options.immediate` in `element-config.json`). Password login is
+off (`TUWUNEL_LOGIN_WITH_PASSWORD=false`), so Keycloak is the only way in. For
+an emergency login as `admin`, set it to `true`, run
+`docker compose up -d tuwunel`, and set it back afterwards.
 
 - Keycloak realm `CirqleStaff` has a confidential client `team-messenger` with
   redirect URI
   `https://matrix.cirqlecirqle.com/_matrix/client/unstable/login/sso/callback/team-messenger`.
+  Its browser flow is overridden by `team-messenger browser`: the usual
+  cookie / password / OTP login, then «Deny access» for anyone without the
+  realm role `team-messenger`.
 - `data/tuwunel.env` holds `TUWUNEL_IDENTITY_PROVIDER__0__*`: brand `keycloak`,
   name `CIRQLE`, client id `team-messenger`, its secret, issuer
   `https://id.cirqlecirqle.com/realms/CirqleStaff`, that callback URL,
@@ -92,9 +107,7 @@ Matrix passwords in `data/accounts.txt` still work through the Matrix API, for
 - `TUWUNEL_OIDC_REGISTRATION_ALLOWED_REDIRECT_HOSTS=["chat.cirqlecirqle.com"]`
   in the same file skips tuwunel's "Authorize application" page for Element.
 
-Signing in gives no chats by itself: a person sees chats only once listed in
-`TEAM_MESSENGER_STAFF`. After editing `data/tuwunel.env`, run
-`docker compose up -d tuwunel`.
+After editing `data/tuwunel.env`, run `docker compose up -d tuwunel`.
 
 ## Limits worth knowing
 

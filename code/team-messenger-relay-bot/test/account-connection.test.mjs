@@ -6,6 +6,7 @@ import { connectionViewFor } from "../dist/account-connection/connection-view.js
 import { loadRelayBotConfiguration } from "../dist/config.js";
 import { withRegisteredAccount } from "../dist/connected-account-registry.js";
 import { parseAccountOwnerId } from "../dist/matrix-ids.js";
+import { staffUserId, withStaffMember } from "../dist/team-staff-registry.js";
 
 const secret = "s".repeat(40);
 const now = new Date("2026-10-06T12:00:00Z");
@@ -97,6 +98,21 @@ test("registering an account again updates its name instead of duplicating it", 
   ]);
 });
 
+test("Directory grants and revokes staff by uid, never a bridge or service account", () => {
+  assert.equal(staffUserId("ivan.petrov", "messenger.test"), "@ivan.petrov:messenger.test");
+  assert.equal(staffUserId("account_telegram_anna", "messenger.test"), undefined);
+  assert.equal(staffUserId("relay-bot", "messenger.test"), undefined);
+  assert.equal(staffUserId("Anna", "messenger.test"), undefined);
+  assert.equal(staffUserId("anna:other.server", "messenger.test"), undefined);
+
+  const anna = "@anna:messenger.test";
+  const petr = "@petr:messenger.test";
+  assert.deepEqual(withStaffMember([anna], petr, true), [anna, petr]);
+  assert.deepEqual(withStaffMember([anna, petr], anna, true), [petr, anna]);
+  assert.deepEqual(withStaffMember([anna, petr], anna, false), [petr]);
+  assert.deepEqual(withStaffMember([petr], anna, false), [petr]);
+});
+
 const environment = {
   TEAM_MESSENGER_HOMESERVER_URL: "http://localhost:8008/",
   TEAM_MESSENGER_SERVER_NAME: "messenger.test",
@@ -119,7 +135,7 @@ test("configuration covers both bridges, the connection page and the staff list"
   assert.equal(configuration.bridgeProvisioning.whatsapp.url, "http://127.0.0.1:29318");
   assert.equal(configuration.connection.publicUrl, "https://connect.example.com");
   assert.equal(configuration.connection.listen.port, 9020);
-  assert.deepEqual([...configuration.staff], ["@anna:messenger.test", "@petr:messenger.test"]);
+  assert.deepEqual([...configuration.initialStaff], ["@anna:messenger.test", "@petr:messenger.test"]);
 });
 
 test("configuration refuses a short admin API token or a malformed staff id", () => {
