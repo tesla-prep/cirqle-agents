@@ -109,6 +109,12 @@ an emergency login as `admin`, set it to `true`, run
 
 After editing `data/tuwunel.env`, run `docker compose up -d tuwunel`.
 
+Encryption is off: bridged chats are not encrypted, so they can be exported.
+nginx serves `/.well-known/matrix/client` with `io.element.e2ee.force_disable`,
+so Element never creates encryption keys and never asks to verify a device.
+Accounts that created keys before this (only `vchizhov`) still see «Confirm
+your digital identity» on a new device; the close button skips it.
+
 ## Limits worth knowing
 
 - Memory limits: tuwunel 1 GB, Telegram bridge 768 MB, WhatsApp bridge 512 MB,
