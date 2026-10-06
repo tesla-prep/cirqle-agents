@@ -24,7 +24,7 @@ webroot, one per host.
     compose.yaml, element-config.json, nginx/
     release/              # build context for the relay bot image
     data/                 # secrets and state, mode 700: never copy off the box
-      tuwunel.env         # registration switch (+ Keycloak SSO once enabled)
+      tuwunel.env         # registration switch and Keycloak SSO client secret
       relay-bot.env       # tokens, provisioning secrets, staff list, API token
       accounts.txt        # passwords of the bootstrap Matrix accounts
       tuwunel/ whatsapp/ telegram/ appservices/
@@ -73,13 +73,28 @@ before `docker compose up` in `/opt/cirqle-sso`.
 account. After a change, run `docker compose up -d relay-bot`. Removed people
 leave every chat on the next reconcile.
 
-Staff sign in with Matrix passwords until Keycloak SSO is enabled. Turning it on
-needs a Keycloak admin to create a confidential client `team-messenger` in realm
-`CirqleStaff` with redirect URI
-`https://matrix.cirqlecirqle.com/_matrix/client/unstable/login/sso/callback/team-messenger`.
-Then put its secret into `data/tuwunel.env` as `TUWUNEL_IDENTITY_PROVIDER__0__*`
-(brand `keycloak`, issuer `https://id.cirqlecirqle.com/realms/CirqleStaff`, that
-callback URL, `DEFAULT=true`) and run `docker compose up -d tuwunel`.
+## Sign-in
+
+Staff sign in with their CIRQLE login: https://chat.cirqlecirqle.com sends them
+straight to Keycloak (`sso_redirect_options.immediate` in `element-config.json`).
+Matrix passwords in `data/accounts.txt` still work through the Matrix API, for
+`admin` and for emergencies.
+
+- Keycloak realm `CirqleStaff` has a confidential client `team-messenger` with
+  redirect URI
+  `https://matrix.cirqlecirqle.com/_matrix/client/unstable/login/sso/callback/team-messenger`.
+- `data/tuwunel.env` holds `TUWUNEL_IDENTITY_PROVIDER__0__*`: brand `keycloak`,
+  name `CIRQLE`, client id `team-messenger`, its secret, issuer
+  `https://id.cirqlecirqle.com/realms/CirqleStaff`, that callback URL,
+  `DEFAULT=true` and `TRUSTED=true`. `TRUSTED` lets a Keycloak login take over
+  the Matrix account with the same username, so `vchizhov` in Keycloak is
+  `@vchizhov:matrix.cirqlecirqle.com`.
+- `TUWUNEL_OIDC_REGISTRATION_ALLOWED_REDIRECT_HOSTS=["chat.cirqlecirqle.com"]`
+  in the same file skips tuwunel's "Authorize application" page for Element.
+
+Signing in gives no chats by itself: a person sees chats only once listed in
+`TEAM_MESSENGER_STAFF`. After editing `data/tuwunel.env`, run
+`docker compose up -d tuwunel`.
 
 ## Limits worth knowing
 
