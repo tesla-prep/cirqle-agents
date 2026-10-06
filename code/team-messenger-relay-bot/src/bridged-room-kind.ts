@@ -10,6 +10,7 @@ export interface RoomStateEvent {
     events?: Record<string, number> | undefined;
     events_default?: number | undefined;
     invite?: number | undefined;
+    name?: string | undefined;
   };
 }
 

@@ -1,13 +1,15 @@
 import { z } from "zod";
 
 import type { JsonValue } from "../matrix-client.js";
-import type { MatrixUserId } from "../matrix-ids.js";
+import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
 
 export type BridgeLoginFlow = "qr" | "phone";
 
 export interface BridgeLogin {
   id: string;
   name: string;
+  /** The account's space in Element, which the bridge names "WhatsApp (+7…)" / "Telegram (nick)". */
+  spaceRoom?: MatrixRoomId | undefined;
 }
 
 /**
@@ -26,7 +28,11 @@ export class BridgeProvisioningClient {
 
   async logins(owner: MatrixUserId): Promise<BridgeLogin[]> {
     const response = whoamiSchema.parse(await this.call("GET", "/whoami", owner));
-    return (response.logins ?? []).map(login => ({ id: login.id, name: login.name || login.id }));
+    return (response.logins ?? []).map(login => ({
+      id: login.id,
+      name: login.name || login.id,
+      spaceRoom: login.space_room as MatrixRoomId | undefined,
+    }));
   }
 
   async startLogin(owner: MatrixUserId, flow: BridgeLoginFlow): Promise<BridgeLoginStep> {
@@ -103,7 +109,9 @@ const loginStepSchema = z.object({
 export type BridgeLoginStep = z.infer<typeof loginStepSchema>;
 
 const whoamiSchema = z.object({
-  logins: z.array(z.object({ id: z.string(), name: z.string().optional() })).nullish(),
+  logins: z
+    .array(z.object({ id: z.string(), name: z.string().optional(), space_room: z.string().optional() }))
+    .nullish(),
 });
 
 const bridgeErrorSchema = z.object({ error: z.string() });
