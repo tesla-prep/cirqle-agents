@@ -18,6 +18,7 @@ import { TelegramReviewPublisher } from "../telegram-review.js";
 import { HubSpotRestMutationPort } from "../hubspot-rest.js";
 import { CrmMutationGateway } from "../mutation-gateway.js";
 import { createCrmActivities } from "./activities.js";
+import { createCrmTemporalDataConverter } from "./payload-storage.js";
 
 export interface CrmWorkerHandle {
   completion: Promise<void>;
@@ -46,6 +47,10 @@ export async function startCrmWorker(
     new HubSpotRestMutationPort(configuration.officialHubSpot),
   );
   let connection: NativeConnection | undefined;
+  const dataConverter = createCrmTemporalDataConverter(
+    configuration.officialHubSpot.tokenFile,
+    true,
+  );
 
   try {
     await gbrain.connectAndPreflight();
@@ -74,6 +79,7 @@ export async function startCrmWorker(
     });
     const interactiveWorker = await Worker.create({
       connection,
+      dataConverter,
       namespace: configuration.temporal.namespace,
       taskQueue: configuration.temporal.crmTaskQueue,
       workflowsPath: resolveWorkflowsPath(),
@@ -82,6 +88,7 @@ export async function startCrmWorker(
     });
     const reconciliationWorker = await Worker.create({
       connection,
+      dataConverter,
       namespace: configuration.temporal.namespace,
       taskQueue: configuration.temporal.crmReconciliationTaskQueue,
       activities: {

@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 
 import { connectTemporalClient } from "@cirqle/orchestration";
+import { Client } from "@temporalio/client";
 
 import { CrmApplication } from "./application.js";
 import {
@@ -9,6 +10,7 @@ import {
 } from "./config.js";
 import { createCrmInboundMcpApp } from "./inbound-mcp-server.js";
 import { CrmTemporalClient } from "./temporal/workflow-client.js";
+import { createCrmTemporalDataConverter } from "./temporal/payload-storage.js";
 import {
   createCrmTelegramBot,
   registerTelegramErrorBoundary,
@@ -32,7 +34,14 @@ async function run(): Promise<void> {
     configuration.temporal,
   );
   const temporal = new CrmTemporalClient(
-    temporalConnection.client,
+    new Client({
+      connection: temporalConnection.client.connection,
+      namespace: configuration.temporal.namespace,
+      dataConverter: createCrmTemporalDataConverter(
+        configuration.officialHubSpot.tokenFile,
+        false,
+      ),
+    }),
     configuration.temporal,
     configuration.limits.runTimeoutMs,
   );
