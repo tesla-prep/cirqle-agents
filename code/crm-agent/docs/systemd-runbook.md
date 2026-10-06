@@ -8,6 +8,7 @@ Deploy and verify the Learning Center HubSpot capability before CRM Update Agent
 /opt/cirqle-agents/crm-current/
 /opt/cirqle-agents/shared/crm-agent.env
 /opt/cirqle-agents/shared/crm-agent/hubspot-oauth-tokens.json
+/opt/cirqle-agents/shared/crm-agent/temporal-payloads/
 /etc/systemd/system/cirqle-crm-agent.service
 /etc/systemd/system/cirqle-crm-worker.service
 ```
@@ -28,6 +29,29 @@ The CRM worker persists every refreshed token response atomically at that path. 
 `cirqle-crm-worker.service` connects to Temporal, verifies both HubSpot MCP connections, owns model execution, and writes `/run/cirqle-crm-worker/healthy`. Inside that one process, the interactive worker polls `TEMPORAL_CRM_TASK_QUEUE` while an activity-only worker polls `TEMPORAL_CRM_RECONCILIATION_TASK_QUEUE` with two execution slots. The workflow starts at most one model-backed proposal build, leaving the other slot available for discovery or publication. Slow five-minute scans therefore cannot consume Telegram or MCP activity capacity. It is the only CRM process with write access to the persistent HubSpot OAuth token directory.
 
 Each successful discovery scan stores immutable GBrain revisions in the Temporal workflow backlog before advancing its checkpoint. The backlog drains one revision at a time; three exhausted proposal-builder attempts quarantine only that revision, and publication failures are not retried automatically because a Telegram batch may have been partially sent. Query `crmReconciliationState` for `pendingDeltaCount`, `processedDeltaCount`, `failedDeltaCount`, and `recentDeltaFailures` when checking backlog health.
+
+CRM uses Temporal SDK 1.22's external payload storage for worker payloads of
+256 KiB or larger. The worker stores immutable, SHA-256-addressed protobuf blobs
+in `temporal-payloads` beside `CRM_AGENT_HUBSPOT_REMOTE_TOKEN_FILE` (directory
+`0700`, files `0600`). It syncs the file and directory before returning a
+reference, and both CRM workers and ingress verify the digest when reading.
+Ingress only retrieves blobs and keeps its read-only systemd filesystem.
+Small payloads and old inline histories retain their existing format.
+
+The directory is durable workflow state: back it up together with the shared
+CRM directory. Keep every blob while any retained workflow history can refer
+to it, including references carried into later runs. There is no automatic
+garbage collection. All CRM workers must share this directory; moving a worker
+to another host requires copying or mounting it first. The Web UI displays
+external references for large payloads; no public decoding endpoint is exposed.
+
+This recovers the reconciliation run blocked on a 34 MB `ContinueAsNew` input
+without resetting or terminating it, dropping its backlog, or repeating
+completed activities. Deploy the updated ingress and both workers together,
+then verify a new reconciliation run, an advancing checkpoint and healthy
+pollers. Once external references exist in history, rollback only to a build
+that retains this storage driver and its fixed `cirqle-crm-files-v1` name.
+Do not delete the blobs during rollback or release cleanup.
 
 `cirqle-crm-agent.service` connects to Temporal, serves inbound MCP, and polls Telegram. It starts after the worker and does not open model or HubSpot connections.
 
