@@ -95,9 +95,9 @@ an emergency login as `admin`, set it to `true`, run
 - Keycloak realm `CirqleStaff` has a confidential client `team-messenger` with
   redirect URI
   `https://matrix.cirqlecirqle.com/_matrix/client/unstable/login/sso/callback/team-messenger`.
-  Its browser flow is overridden by `team-messenger browser`: the usual
-  cookie / password / OTP login, then «Deny access» for anyone without the
-  realm role `team-messenger`.
+  Its browser flow is overridden by `team-messenger-browser`: the usual
+  cookie / password / OTP login, then «Deny access» («Нет доступа к
+  мессенджеру CIRQLE…») for anyone without the realm role `team-messenger`.
 - `data/tuwunel.env` holds `TUWUNEL_IDENTITY_PROVIDER__0__*`: brand `keycloak`,
   name `CIRQLE`, client id `team-messenger`, its secret, issuer
   `https://id.cirqlecirqle.com/realms/CirqleStaff`, that callback URL,
