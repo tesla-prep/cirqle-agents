@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 import { bridgedRoomKind } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
@@ -12,7 +14,9 @@ import {
 import { planStaffMembership } from "./staff-membership.js";
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 
+/** Owner's room account data: which bridge login staff messages are relayed through. */
 const relayMarker = "com.cirqle.team_messenger.relay";
+const relayMarkerSchema = z.object({ login: z.string() });
 
 /**
  * Makes a bridged chat usable by the team:
@@ -71,9 +75,7 @@ export class TeamRoomSetup {
   private async setUp(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
     const kind = bridgedRoomKind(await this.client.roomState(room, account.ownerId), account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return;
-    if (kind === "portal" && !(await this.client.hasRoomMarker(room, relayMarker, account.ownerId))) {
-      await this.turnOnRelay(account, room);
-    }
+    if (kind === "portal") await this.ensureRelay(account, room);
     const plan = planStaffMembership(
       await this.client.members(room, account.ownerId),
       this.team.staff,
@@ -91,10 +93,15 @@ export class TeamRoomSetup {
     }
   }
 
-  /** Staff messages in this chat go out through the account's login, without a name prefix. */
-  private async turnOnRelay(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+  /**
+   * Staff messages in this chat go out through the account's login, without a name prefix.
+   * Re-done when the account is reconnected under a different login.
+   */
+  private async ensureRelay(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
     const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
     if (!login) return;
+    const marker = relayMarkerSchema.safeParse(await this.client.roomAccountData(room, relayMarker, account.ownerId));
+    if (marker.success && marker.data.login === login.id) return;
     const relayBot = this.team.relayBotId;
     const members = await this.client.members(room, account.ownerId);
     if (!members.some(member => member.userId === relayBot && member.membership === "join")) {
@@ -102,7 +109,7 @@ export class TeamRoomSetup {
       await this.client.join(room);
     }
     await this.client.sendText(room, `${account.bridge.commandPrefix} set-relay ${login.id}`);
-    await this.client.setRoomMarker(room, relayMarker, account.ownerId);
+    await this.client.setRoomAccountData(room, relayMarker, account.ownerId, { login: login.id });
     console.log(`relay set in ${room} through ${login.name} (${account.ownerId})`);
   }
 

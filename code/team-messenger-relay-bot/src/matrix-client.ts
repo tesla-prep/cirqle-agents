@@ -91,14 +91,16 @@ export class MatrixAppserviceClient {
     }));
   }
 
-  async hasRoomMarker(room: MatrixRoomId, type: string, asUser: MatrixUserId): Promise<boolean> {
+  /** Per-room account data of `asUser`, or undefined when never written. */
+  async roomAccountData(room: MatrixRoomId, type: string, asUser: MatrixUserId): Promise<JsonValue | undefined> {
     const path = `/user/${encodeURIComponent(asUser)}/rooms/${encodeURIComponent(room)}/account_data/${type}`;
-    return (await this.call("GET", path, { asUser, allowNotFound: true })) !== notFound;
+    const value = await this.call("GET", path, { asUser, allowNotFound: true });
+    return value === notFound ? undefined : value;
   }
 
-  async setRoomMarker(room: MatrixRoomId, type: string, asUser: MatrixUserId): Promise<void> {
+  async setRoomAccountData(room: MatrixRoomId, type: string, asUser: MatrixUserId, content: JsonObject): Promise<void> {
     const path = `/user/${encodeURIComponent(asUser)}/rooms/${encodeURIComponent(room)}/account_data/${type}`;
-    await this.call("PUT", path, { asUser, body: { at: new Date().toISOString() } });
+    await this.call("PUT", path, { asUser, body: content });
   }
 
   /** The relay bot's own global account data, or undefined when never written. */
