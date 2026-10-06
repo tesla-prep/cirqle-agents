@@ -9,7 +9,8 @@ export interface RelayBotConfiguration {
   appserviceToken: string;
   homeserverToken: string;
   listen: { host: string; port: number };
-  staff: Set<MatrixUserId>;
+  /** Staff until Directory first changes the list (see TeamStaffRegistry). */
+  initialStaff: Set<MatrixUserId>;
   adminRoomAlias: string;
   reconcileIntervalMs: number;
   bridgeProvisioning: Record<BridgeName, { url: string; secret: string }>;
@@ -60,7 +61,7 @@ export function loadRelayBotConfiguration(
     appserviceToken: env.TEAM_MESSENGER_AS_TOKEN,
     homeserverToken: env.TEAM_MESSENGER_HS_TOKEN,
     listen: { host: env.TEAM_MESSENGER_LISTEN_HOST, port: env.TEAM_MESSENGER_LISTEN_PORT },
-    staff: new Set(staff),
+    initialStaff: new Set(staff),
     adminRoomAlias: `#admins:${serverName}`,
     reconcileIntervalMs: env.TEAM_MESSENGER_RECONCILE_INTERVAL_MS,
     bridgeProvisioning: {

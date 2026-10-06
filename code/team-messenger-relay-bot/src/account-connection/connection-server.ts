@@ -5,6 +5,7 @@ import QRCode from "qrcode";
 import { z } from "zod";
 
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import {
   accountNamePattern,
   accountOwnerId,
@@ -30,6 +31,9 @@ export interface ConnectionServerOptions {
   adminApiToken: string;
   provisioning: Record<BridgeName, BridgeProvisioningClient>;
   registry: ConnectedAccountRegistry;
+  staff: TeamStaffRegistry;
+  /** Called after Directory grants or revokes someone, so their chats change right away. */
+  onStaffChanged: (userId: MatrixUserId, granted: boolean) => void;
 }
 
 /**
@@ -38,6 +42,7 @@ export interface ConnectionServerOptions {
  *   /connect/<token>   public page: scan a QR or enter a pairing code; the
  *                      bridge logs the account in under its owner
  *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
+ *   /api/staff...      Directory (bearer token): who sees every connected account
  *
  * Relay and staff access are set up afterwards by the relay bot when the bridge
  * opens the account's chats.
@@ -141,6 +146,25 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
           }),
         ),
       });
+      return;
+    }
+    if (request.method === "GET" && path === "/api/staff") {
+      const staff = await options.staff.list();
+      sendJson(response, 200, { staff: staff.map(userId => userId.slice(1, userId.indexOf(":"))) });
+      return;
+    }
+    const staffAction = path.match(/^\/api\/staff\/([^/]+)\/(grant|revoke)$/);
+    if (staffAction) {
+      const userId = staffUserId(staffAction[1] ?? "", options.serverName);
+      if (request.method !== "POST" || !userId) {
+        sendJson(response, 404, { error: "not found" });
+        return;
+      }
+      const granted = staffAction[2] === "grant";
+      await options.staff.set(userId, granted);
+      console.log(`${userId} ${granted ? "granted" : "revoked"} by Directory`);
+      options.onStaffChanged(userId, granted);
+      sendJson(response, 200, { granted });
       return;
     }
     const action = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)\/(invite|disconnect)$/);
