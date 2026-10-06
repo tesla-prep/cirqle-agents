@@ -55,7 +55,10 @@ Telegram. For every chat a bridge opens, the bot:
 4. removes local people who are no longer staff (`force-leave-room`).
 
 The per-account spaces get the same staff membership, so each account shows up
-in the sidebar. Read-only channels and the owner's management room are skipped.
+in the sidebar. The bot renames each account's space (the one the bridge reports
+as `space_room`) from "WhatsApp (+7…)" / "Telegram (nick)" to
+"WhatsApp · <name from Directory>". Logging an account out makes the bridge delete
+that space; the chats stay and show under Home. Read-only channels and the owner's management room are skipped.
 The bot reconciles every account on start, after every staff change, and every
 `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
 

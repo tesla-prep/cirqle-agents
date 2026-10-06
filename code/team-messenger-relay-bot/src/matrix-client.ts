@@ -81,6 +81,10 @@ export class MatrixAppserviceClient {
     );
   }
 
+  async setRoomName(room: MatrixRoomId, name: string, asUser: MatrixUserId): Promise<void> {
+    await this.call("PUT", `/rooms/${encodeURIComponent(room)}/state/m.room.name/`, { asUser, body: { name } });
+  }
+
   async members(room: MatrixRoomId, asUser: MatrixUserId): Promise<RoomMember[]> {
     const response = membersSchema.parse(
       await this.call("GET", `/rooms/${encodeURIComponent(room)}/members`, { asUser }),
@@ -172,6 +176,7 @@ const stateSchema = z.array(
       events: z.record(z.string(), z.number()).optional(),
       events_default: z.number().optional(),
       invite: z.number().optional(),
+      name: z.string().optional(),
     }),
   }),
 );

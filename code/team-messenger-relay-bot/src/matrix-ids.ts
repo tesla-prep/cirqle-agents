@@ -53,6 +53,13 @@ export function parseAccountOwnerId(
   return { bridge: match[1] as BridgeName, accountName: match[2] };
 }
 
+const bridgeLabels: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+
+/** What staff see in Element's sidebar: the messenger and the name given in Directory. */
+export function accountSpaceName(bridge: BridgeName, displayName: string): string {
+  return `${bridgeLabels[bridge]} · ${displayName}`;
+}
+
 export function relayBotId(serverName: string): MatrixUserId {
   return `@relay-bot:${serverName}` as MatrixUserId;
 }

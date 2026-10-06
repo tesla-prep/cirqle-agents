@@ -1,9 +1,10 @@
 import { z } from "zod";
 
-import { bridgedRoomKind } from "./bridged-room-kind.js";
+import { bridgedRoomKind, type RoomStateEvent } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import {
+  accountSpaceName,
   bridgeFor,
   parseAccountOwnerId,
   type BridgeName,
@@ -86,7 +87,8 @@ export class TeamRoomSetup {
   }
 
   private async setUp(account: ConnectedAccount, room: MatrixRoomId, staff: ReadonlySet<MatrixUserId>): Promise<void> {
-    const kind = bridgedRoomKind(await this.client.roomState(room, account.ownerId), account.ownerId);
+    const state = await this.client.roomState(room, account.ownerId);
+    const kind = bridgedRoomKind(state, account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return;
     if (kind === "portal") await this.ensureRelay(account, room);
     const plan = planStaffMembership(
@@ -104,6 +106,7 @@ export class TeamRoomSetup {
     if (plan.forceJoin.length || plan.remove.length) {
       console.log(`${room}: joined ${plan.forceJoin.join(" ") || "-"}, removed ${plan.remove.join(" ") || "-"}`);
     }
+    if (kind === "space") await this.nameAccountSpace(account, room, state);
   }
 
   /**
@@ -124,6 +127,24 @@ export class TeamRoomSetup {
     await this.client.sendText(room, `${account.bridge.commandPrefix} set-relay ${login.id}`);
     await this.client.setRoomAccountData(room, relayMarker, account.ownerId, { login: login.id });
     console.log(`relay set in ${room} through ${login.name} (${account.ownerId})`);
+  }
+
+  /**
+   * The bridge names the account's space after the phone number or nick; staff
+   * should see the name given in Directory instead. Only the space the bridge
+   * reports for this login is renamed, never a Telegram group's own space.
+   */
+  private async nameAccountSpace(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
+    const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
+    if (login?.spaceRoom !== room) return;
+    const registered = (await this.registry.list()).find(
+      entry => entry.bridge.name === account.bridge.name && entry.accountName === account.accountName,
+    );
+    if (!registered) return;
+    const name = accountSpaceName(account.bridge.name, registered.displayName);
+    if (state.find(event => event.type === "m.room.name")?.content.name === name) return;
+    await this.client.setRoomName(room, name, account.ownerId);
+    console.log(`${room}: space named "${name}"`);
   }
 
   /** Transactions and periodic reconciliation may touch the same room at once. */

@@ -5,7 +5,7 @@ import { createConnectionToken, readConnectionToken } from "../dist/account-conn
 import { connectionViewFor } from "../dist/account-connection/connection-view.js";
 import { loadRelayBotConfiguration } from "../dist/config.js";
 import { withRegisteredAccount } from "../dist/connected-account-registry.js";
-import { parseAccountOwnerId } from "../dist/matrix-ids.js";
+import { accountSpaceName, parseAccountOwnerId } from "../dist/matrix-ids.js";
 import { staffUserId, withStaffMember } from "../dist/team-staff-registry.js";
 
 const secret = "s".repeat(40);
@@ -82,6 +82,11 @@ test("account owners are read back from their Matrix ids only on this server", (
   assert.equal(parseAccountOwnerId("@account_telegram_anna:other.server", "messenger.test"), undefined);
   assert.equal(parseAccountOwnerId("@account_signal_anna:messenger.test", "messenger.test"), undefined);
   assert.equal(parseAccountOwnerId("@anna:messenger.test", "messenger.test"), undefined);
+});
+
+test("an account's space is named after the messenger and its Directory name", () => {
+  assert.equal(accountSpaceName("whatsapp", "Приёмная"), "WhatsApp · Приёмная");
+  assert.equal(accountSpaceName("telegram", "Анна Иванова"), "Telegram · Анна Иванова");
 });
 
 test("registering an account again updates its name instead of duplicating it", () => {
