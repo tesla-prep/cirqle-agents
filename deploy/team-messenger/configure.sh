@@ -1,20 +1,26 @@
 #!/usr/bin/env bash
-# Prepares the local Team Messenger stand: generates bridge configs, applies the
-# relay-mode settings the team setup depends on, registers both bridges and the
-# relay bot as appservices on tuwunel, and writes the relay bot's environment.
-# Safe to re-run; generated secrets are kept.
+# Prepares a Team Messenger stand (local/ or prod/): generates bridge configs,
+# applies the relay-mode settings the team setup depends on, registers both
+# bridges and the relay bot as appservices on tuwunel, and writes the relay
+# bot's environment. Safe to re-run; generated secrets are kept.
 #
 # Every connected account (a WhatsApp number, a teacher's Telegram) is owned by
 # its own Matrix user `@account_<bridge>_<name>`. Owners and staff are plain
 # bridge users; `@relay-bot` is the only bridge admin and turns relay on in
 # each chat, so connecting a new account needs no change here.
 #
-# Usage: TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ./configure.sh
+# Usage: TELEGRAM_API_ID=... TELEGRAM_API_HASH=... deploy/team-messenger/configure.sh local
+#        (prod values: see deploy/team-messenger/prod/README.md)
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/${1:?stand directory, e.g. local or prod}"
 
-SERVER_NAME=messenger.localhost
+SERVER_NAME=${SERVER_NAME:-messenger.localhost}
 RELAY_BOT_URL=${RELAY_BOT_URL:-http://host.docker.internal:9010}
+BOT_HOMESERVER_URL=${BOT_HOMESERVER_URL:-http://127.0.0.1:8008}
+CONNECTION_PUBLIC_URL=${CONNECTION_PUBLIC_URL:-http://127.0.0.1:9020}
+CONNECTION_LISTEN_HOST=${CONNECTION_LISTEN_HOST:-127.0.0.1}
+TELEGRAM_PROVISIONING_URL=${TELEGRAM_PROVISIONING_URL:-http://127.0.0.1:29317}
+WHATSAPP_PROVISIONING_URL=${WHATSAPP_PROVISIONING_URL:-http://127.0.0.1:29318}
 
 mkdir -p data/tuwunel data/appservices data/whatsapp data/telegram
 
@@ -73,17 +79,18 @@ set_env() {
   mv data/relay-bot.env.tmp data/relay-bot.env
 }
 keep_env() { grep -q "^$1=" data/relay-bot.env || set_env "$1" "$2"; }
-keep_env TEAM_MESSENGER_HOMESERVER_URL http://127.0.0.1:8008
+keep_env TEAM_MESSENGER_HOMESERVER_URL "$BOT_HOMESERVER_URL"
 keep_env TEAM_MESSENGER_SERVER_NAME "$SERVER_NAME"
 keep_env TEAM_MESSENGER_AS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_HS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_LISTEN_HOST 0.0.0.0
 keep_env TEAM_MESSENGER_STAFF ""
 keep_env TEAM_MESSENGER_CONNECTION_SECRET "$(openssl rand -hex 32)"
-keep_env TEAM_MESSENGER_CONNECTION_PUBLIC_URL http://127.0.0.1:9020
+keep_env TEAM_MESSENGER_CONNECTION_PUBLIC_URL "$CONNECTION_PUBLIC_URL"
+keep_env TEAM_MESSENGER_CONNECTION_LISTEN_HOST "$CONNECTION_LISTEN_HOST"
 keep_env TEAM_MESSENGER_ADMIN_API_TOKEN "$(openssl rand -hex 32)"
-keep_env TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL http://127.0.0.1:29317
-keep_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL http://127.0.0.1:29318
+keep_env TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL "$TELEGRAM_PROVISIONING_URL"
+keep_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL "$WHATSAPP_PROVISIONING_URL"
 # Bridges generate their provisioning secrets; keep the bot in sync with them.
 set_env TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET "$(yq '.provisioning.shared_secret' telegram/config.yaml)"
 set_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_SECRET "$(yq '.provisioning.shared_secret' whatsapp/config.yaml)"
@@ -104,4 +111,4 @@ namespaces:
       regex: '@account_.*:${SERVER_NAME//./\\.}'
 EOF
 
-echo "Configured. Start with: docker compose up -d"
+echo "Configured $(pwd). Start with: docker compose up -d"

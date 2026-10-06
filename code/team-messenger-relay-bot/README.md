@@ -59,7 +59,7 @@ The bot reconciles every account on start and every
   Any local user may log an account into a bridge; staff only ever reach the
   bridges through relay.
 
-`deploy/team-messenger/local/configure.sh` sets all of this up for the stand.
+`deploy/team-messenger/configure.sh` sets all of this up for the local and production stands.
 Configuration is in [`.env.example`](.env.example); the local walkthrough is in
 [`deploy/team-messenger/local`](../../deploy/team-messenger/local/README.md).
 
