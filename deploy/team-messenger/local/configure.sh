@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Prepares the local Team Messenger stand: generates bridge configs, applies the
+# relay-mode settings the team setup depends on, registers both bridges and the
+# relay bot as appservices on tuwunel, and writes the relay bot's environment.
+# Safe to re-run; generated secrets are kept.
+#
+# Every connected account (a WhatsApp number, a teacher's Telegram) is owned by
+# its own Matrix user `@account_<bridge>_<name>`. Owners and staff are plain
+# bridge users; `@relay-bot` is the only bridge admin and turns relay on in
+# each chat, so connecting a new account needs no change here.
+#
+# Usage: TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ./configure.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+
+SERVER_NAME=messenger.localhost
+RELAY_BOT_URL=${RELAY_BOT_URL:-http://host.docker.internal:9010}
+
+mkdir -p data/tuwunel data/appservices data/whatsapp data/telegram
+
+yq() { docker run --rm -u "$(id -u):$(id -g)" -v "$PWD/data:/workdir" mikefarah/yq:4 "$@"; }
+
+configure_bridge() {
+  local bridge=$1 image=$2 port=$3
+  if [ ! -f "data/$bridge/config.yaml" ]; then
+    docker run --rm -v "$PWD/data/$bridge:/data" "$image" >/dev/null
+  fi
+  yq -i "
+    .homeserver.address = \"http://tuwunel:8008\" |
+    .homeserver.domain = \"$SERVER_NAME\" |
+    .appservice.address = \"http://mautrix-$bridge:$port\" |
+    .appservice.hostname = \"0.0.0.0\" |
+    .appservice.port = $port |
+    .database.type = \"sqlite3-fk-wal\" |
+    .database.uri = \"file:/data/bridge.db?_txlock=immediate\" |
+    .bridge.permissions = {\"*\": \"relay\", \"$SERVER_NAME\": \"user\", \"@relay-bot:$SERVER_NAME\": \"admin\"} |
+    .bridge.kick_matrix_users = false |
+    .bridge.relay.enabled = true |
+    .bridge.relay.admin_only = true |
+    .bridge.relay.prefer_default = false |
+    .bridge.relay.message_formats.\"m.text\" = \"{{ .Message }}\" |
+    .bridge.relay.message_formats.\"m.notice\" = \"{{ .Message }}\" |
+    .bridge.relay.message_formats.\"m.emote\" = \"{{ .Message }}\" |
+    .bridge.relay.message_formats.\"m.file\" = \"{{ .Caption }}\" |
+    .bridge.relay.message_formats.\"m.image\" = \"{{ .Caption }}\" |
+    .bridge.relay.message_formats.\"m.audio\" = \"{{ .Caption }}\" |
+    .bridge.relay.message_formats.\"m.video\" = \"{{ .Caption }}\" |
+    .bridge.relay.message_formats.\"m.location\" = \"{{ .Caption }}\" |
+    .encryption.allow = false |
+    .encryption.default = false |
+    .backfill.enabled = true |
+    .provisioning.allow_matrix_auth = false |
+    .logging.writers |= map(select(.type == \"stdout\"))
+  " "$bridge/config.yaml"
+  if [ ! -f "data/$bridge/registration.yaml" ]; then
+    docker run --rm -v "$PWD/data/$bridge:/data" "$image" >/dev/null
+  fi
+  cp "data/$bridge/registration.yaml" "data/appservices/$bridge.yaml"
+}
+
+configure_bridge whatsapp dock.mau.dev/mautrix/whatsapp:latest 29318
+configure_bridge telegram dock.mau.dev/mautrix/telegram:latest 29317
+
+if [ -n "${TELEGRAM_API_ID:-}" ]; then
+  yq -i ".network.api_id = ${TELEGRAM_API_ID} | .network.api_hash = \"${TELEGRAM_API_HASH}\"" telegram/config.yaml
+fi
+
+# Relay bot environment: keep values that already exist, add missing ones.
+touch data/relay-bot.env
+chmod 600 data/relay-bot.env
+set_env() {
+  { grep -v "^$1=" data/relay-bot.env || true; echo "$1=$2"; } > data/relay-bot.env.tmp
+  mv data/relay-bot.env.tmp data/relay-bot.env
+}
+keep_env() { grep -q "^$1=" data/relay-bot.env || set_env "$1" "$2"; }
+keep_env TEAM_MESSENGER_HOMESERVER_URL http://127.0.0.1:8008
+keep_env TEAM_MESSENGER_SERVER_NAME "$SERVER_NAME"
+keep_env TEAM_MESSENGER_AS_TOKEN "$(openssl rand -hex 32)"
+keep_env TEAM_MESSENGER_HS_TOKEN "$(openssl rand -hex 32)"
+keep_env TEAM_MESSENGER_LISTEN_HOST 0.0.0.0
+keep_env TEAM_MESSENGER_STAFF ""
+keep_env TEAM_MESSENGER_CONNECTION_SECRET "$(openssl rand -hex 32)"
+keep_env TEAM_MESSENGER_CONNECTION_PUBLIC_URL http://127.0.0.1:9020
+keep_env TEAM_MESSENGER_ADMIN_API_TOKEN "$(openssl rand -hex 32)"
+keep_env TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL http://127.0.0.1:29317
+keep_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL http://127.0.0.1:29318
+# Bridges generate their provisioning secrets; keep the bot in sync with them.
+set_env TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET "$(yq '.provisioning.shared_secret' telegram/config.yaml)"
+set_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_SECRET "$(yq '.provisioning.shared_secret' whatsapp/config.yaml)"
+chmod 600 data/relay-bot.env
+# shellcheck disable=SC1091
+. data/relay-bot.env
+
+cat > data/appservices/relay-bot.yaml <<EOF
+id: team-messenger-relay-bot
+url: $RELAY_BOT_URL
+as_token: $TEAM_MESSENGER_AS_TOKEN
+hs_token: $TEAM_MESSENGER_HS_TOKEN
+sender_localpart: relay-bot
+rate_limited: false
+namespaces:
+  users:
+    - exclusive: true
+      regex: '@account_.*:${SERVER_NAME//./\\.}'
+EOF
+
+echo "Configured. Start with: docker compose up -d"

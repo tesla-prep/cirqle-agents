@@ -104,6 +104,7 @@ contracts, not business behavior.
 | `code/crm-agent` | CRM outcomes from approved agents plus conversational HubSpot requests over Telegram and MCP | `main.ts` ingress and `worker-main.ts` worker | `crm.update` is narrow; `crm.converse` can expose HubSpot writes and is for approved people only |
 | `code/stripe-payment-links-agent` | Conversational Stripe access through Telegram and `ask_stripe` MCP, including Payment Link creation when allowed | `main.ts` ingress and `worker-main.ts` worker | The restricted Stripe key and employee registry grants are the authorization boundary |
 | `code/customer-facing-agent` | Respond.io Reception, Sales, and Customer Support routing and replies | one `main.ts` process containing HTTP ingress and Temporal worker | Human takeover, identity binding, grounded content, and rollout flags are fail-closed safety boundaries |
+| `code/team-messenger-relay-bot` | Team access to CIRQLE's WhatsApp numbers and teachers' Telegram accounts through Matrix (tuwunel + mautrix bridges): the connection page and Directory API for linking accounts, relay mode in each bridged chat, and staff membership | one `main.ts`: Matrix appservice plus the connection page and `/api` on a second port | Staff list decides who sees chats; the relay bot is the only bridge admin; connection links are signed per account; `/api` needs the admin token; bridge encryption stays off so chats can be exported |
 
 Each agent directory owns its own:
 
@@ -125,6 +126,8 @@ Each agent directory owns its own:
   releases with systemd and rollback.
 - `deploy/stripe-payment-links-agent/` deploys Stripe ingress and worker.
 - `deploy/customer-facing-agent/` deploys the combined customer-facing service.
+- `deploy/team-messenger/local/` is a Docker stand (tuwunel, both bridges,
+  Element, Cinny) for developing the relay bot; there is no production deploy yet.
 - `deploy/invoice-email-agent/` deploys Jeff's ingress, worker and scheduler
   into their own release root with systemd and rollback.
 - Other `deploy/<agent>/` directories contain systemd units for their processes.
@@ -263,6 +266,7 @@ Available root workspace suffixes are:
 - `crm-agent`
 - `stripe-payment-links-agent`
 - `customer-facing-agent`
+- `team-messenger-relay-bot`
 
 Run isolated tests when the workspace has them:
 
@@ -271,6 +275,7 @@ npm test --workspace @cirqle/invoice-agent
 npm test --workspace @cirqle/crm-agent
 npm test --workspace @cirqle/stripe-payment-links-agent
 npm test --workspace @cirqle/customer-facing-agent
+npm test --workspace @cirqle/team-messenger-relay-bot
 ```
 
 Important details:

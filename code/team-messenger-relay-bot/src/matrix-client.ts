@@ -1,0 +1,203 @@
+import { randomUUID } from "node:crypto";
+
+import { z } from "zod";
+
+import type { RoomStateEvent } from "./bridged-room-kind.js";
+import type { MatrixRoomId, MatrixUserId } from "./matrix-ids.js";
+import type { RoomMember } from "./staff-membership.js";
+
+/**
+ * Client-server API calls made with the appservice token. `asUser` acts as a
+ * user inside the appservice namespace (an account owner); without it the
+ * call is made as the relay bot itself.
+ */
+export class MatrixAppserviceClient {
+  constructor(
+    private readonly homeserverUrl: string,
+    private readonly appserviceToken: string,
+    private readonly relayBotId: MatrixUserId,
+  ) {}
+
+  /** Creates an appservice-namespace user (an account owner); already existing is fine. */
+  async ensureUser(userId: MatrixUserId): Promise<void> {
+    const localpart = userId.slice(1, userId.indexOf(":"));
+    try {
+      await this.call("POST", "/register", {
+        body: { type: "m.login.application_service", username: localpart, inhibit_login: true },
+      });
+    } catch (error) {
+      if (!(error instanceof Error && error.message.includes("M_USER_IN_USE"))) throw error;
+    }
+  }
+
+  /** Joins as `asUser`, or as the relay bot itself when omitted. */
+  async join(room: MatrixRoomId, asUser?: MatrixUserId): Promise<void> {
+    await this.call("POST", `/join/${encodeURIComponent(room)}`, { asUser, body: {} });
+  }
+
+  async invite(room: MatrixRoomId, userId: MatrixUserId, asUser: MatrixUserId): Promise<void> {
+    await this.call("POST", `/rooms/${encodeURIComponent(room)}/invite`, {
+      asUser,
+      body: { user_id: userId },
+    });
+  }
+
+  async sendText(room: MatrixRoomId, text: string, asUser?: MatrixUserId): Promise<void> {
+    await this.call(
+      "PUT",
+      `/rooms/${encodeURIComponent(room)}/send/m.room.message/${randomUUID()}`,
+      { asUser, body: { msgtype: "m.text", body: text } },
+    );
+  }
+
+  async joinedRooms(asUser: MatrixUserId): Promise<MatrixRoomId[]> {
+    const response = await this.call("GET", "/joined_rooms", { asUser });
+    return joinedRoomsSchema.parse(response).joined_rooms as MatrixRoomId[];
+  }
+
+  /** Rooms the user is invited to, with the user who sent each invite. */
+  async pendingInvites(asUser: MatrixUserId): Promise<Map<MatrixRoomId, MatrixUserId>> {
+    const filter = JSON.stringify({
+      presence: { types: [] },
+      account_data: { types: [] },
+      room: { timeline: { limit: 0 }, state: { types: [] }, ephemeral: { types: [] } },
+    });
+    const response = syncInvitesSchema.parse(
+      await this.call("GET", "/sync", { asUser, query: { timeout: "0", filter } }),
+    );
+    const invites = new Map<MatrixRoomId, MatrixUserId>();
+    for (const [room, invite] of Object.entries(response.rooms?.invite ?? {})) {
+      const memberEvent = invite.invite_state.events.find(
+        event => event.type === "m.room.member" && event.state_key === asUser,
+      );
+      if (memberEvent) invites.set(room as MatrixRoomId, memberEvent.sender as MatrixUserId);
+    }
+    return invites;
+  }
+
+  async roomState(room: MatrixRoomId, asUser: MatrixUserId): Promise<RoomStateEvent[]> {
+    return stateSchema.parse(
+      await this.call("GET", `/rooms/${encodeURIComponent(room)}/state`, { asUser }),
+    );
+  }
+
+  async members(room: MatrixRoomId, asUser: MatrixUserId): Promise<RoomMember[]> {
+    const response = membersSchema.parse(
+      await this.call("GET", `/rooms/${encodeURIComponent(room)}/members`, { asUser }),
+    );
+    return response.chunk.map(event => ({
+      userId: event.state_key as MatrixUserId,
+      membership: event.content.membership,
+    }));
+  }
+
+  /** Per-room account data of `asUser`, or undefined when never written. */
+  async roomAccountData(room: MatrixRoomId, type: string, asUser: MatrixUserId): Promise<JsonValue | undefined> {
+    const path = `/user/${encodeURIComponent(asUser)}/rooms/${encodeURIComponent(room)}/account_data/${type}`;
+    const value = await this.call("GET", path, { asUser, allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
+  async setRoomAccountData(room: MatrixRoomId, type: string, asUser: MatrixUserId, content: JsonObject): Promise<void> {
+    const path = `/user/${encodeURIComponent(asUser)}/rooms/${encodeURIComponent(room)}/account_data/${type}`;
+    await this.call("PUT", path, { asUser, body: content });
+  }
+
+  /** The relay bot's own global account data, or undefined when never written. */
+  async ownAccountData(type: string): Promise<JsonValue | undefined> {
+    const path = `/user/${encodeURIComponent(this.relayBotId)}/account_data/${type}`;
+    const value = await this.call("GET", path, { allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
+  async setOwnAccountData(type: string, content: JsonObject): Promise<void> {
+    const path = `/user/${encodeURIComponent(this.relayBotId)}/account_data/${type}`;
+    await this.call("PUT", path, { body: content });
+  }
+
+  async resolveAlias(alias: string): Promise<MatrixRoomId> {
+    const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, {});
+    return aliasSchema.parse(response).room_id as MatrixRoomId;
+  }
+
+  private async call(
+    method: "GET" | "POST" | "PUT",
+    path: string,
+    options: {
+      asUser?: MatrixUserId | undefined;
+      body?: JsonObject;
+      query?: Record<string, string>;
+      allowNotFound?: boolean;
+    },
+  ): Promise<JsonValue | typeof notFound> {
+    const url = new URL(`${this.homeserverUrl}/_matrix/client/v3${path}`);
+    if (options.asUser) url.searchParams.set("user_id", options.asUser);
+    for (const [key, value] of Object.entries(options.query ?? {})) {
+      url.searchParams.set(key, value);
+    }
+    const response = await fetch(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${this.appserviceToken}`,
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+      },
+      ...(options.body ? { body: JSON.stringify(options.body) } : {}),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (options.allowNotFound && response.status === 404) return notFound;
+    if (!response.ok) {
+      throw new Error(`${method} ${path} failed: ${response.status} ${await response.text()}`);
+    }
+    return (await response.json()) as JsonValue;
+  }
+}
+
+export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
+export interface JsonObject {
+  [key: string]: JsonValue;
+}
+
+const notFound = Symbol("not found");
+
+const joinedRoomsSchema = z.object({ joined_rooms: z.array(z.string()) });
+const aliasSchema = z.object({ room_id: z.string() });
+const stateSchema = z.array(
+  z.object({
+    type: z.string(),
+    state_key: z.string().optional(),
+    content: z.object({
+      type: z.string().optional(),
+      users: z.record(z.string(), z.number()).optional(),
+      users_default: z.number().optional(),
+      events: z.record(z.string(), z.number()).optional(),
+      events_default: z.number().optional(),
+      invite: z.number().optional(),
+    }),
+  }),
+);
+const membersSchema = z.object({
+  chunk: z.array(
+    z.object({
+      state_key: z.string(),
+      content: z.object({ membership: z.enum(["join", "invite", "leave", "ban", "knock"]) }),
+    }),
+  ),
+});
+const syncInvitesSchema = z.object({
+  rooms: z
+    .object({
+      invite: z
+        .record(
+          z.string(),
+          z.object({
+            invite_state: z.object({
+              events: z.array(
+                z.object({ type: z.string(), state_key: z.string().optional(), sender: z.string() }),
+              ),
+            }),
+          }),
+        )
+        .optional(),
+    })
+    .optional(),
+});

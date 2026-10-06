@@ -1,0 +1,122 @@
+import { z } from "zod";
+
+import { bridgedRoomKind } from "./bridged-room-kind.js";
+import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import type { MatrixAppserviceClient } from "./matrix-client.js";
+import {
+  bridgeFor,
+  parseAccountOwnerId,
+  type BridgeName,
+  type ConnectedAccount,
+  type MatrixRoomId,
+  type MatrixUserId,
+} from "./matrix-ids.js";
+import { planStaffMembership } from "./staff-membership.js";
+import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+
+/** Owner's room account data: which bridge login staff messages are relayed through. */
+const relayMarker = "com.cirqle.team_messenger.relay";
+const relayMarkerSchema = z.object({ login: z.string() });
+
+/**
+ * Makes a bridged chat usable by the team:
+ *
+ *   bridge invites owner ──> owner joins ──> portal? owner invites relay bot,
+ *                                        │   relay bot (bridge admin) sends "set-relay <login>"
+ *                                        └─> staff invited by owner, joined by server admin
+ *                                        └─> non-staff people removed by server admin
+ *
+ * The relay bot is the only bridge admin, so connecting a new account needs no
+ * bridge config change. Spaces (one per account) get the same staff membership
+ * so the account shows up in the sidebar. Read-only channels and the owner's
+ * management room are left alone.
+ */
+export class TeamRoomSetup {
+  private readonly roomQueues = new Map<MatrixRoomId, Promise<void>>();
+
+  constructor(
+    private readonly client: MatrixAppserviceClient,
+    private readonly team: { serverName: string; staff: ReadonlySet<MatrixUserId>; relayBotId: MatrixUserId },
+    private readonly adminRoom: MatrixRoomId,
+    private readonly registry: ConnectedAccountRegistry,
+    private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
+  ) {}
+
+  /** The account an invite belongs to, when a bridge bot invites one of our owners. */
+  accountForBridgeInvite(owner: MatrixUserId, inviter: MatrixUserId): ConnectedAccount | undefined {
+    const parsed = parseAccountOwnerId(owner, this.team.serverName);
+    if (!parsed) return undefined;
+    const bridge = bridgeFor(parsed.bridge, this.team.serverName);
+    if (bridge.botId !== inviter) return undefined;
+    return { bridge, accountName: parsed.accountName, displayName: parsed.accountName, ownerId: owner };
+  }
+
+  acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+    return this.inRoomQueue(room, async () => {
+      await this.client.join(room, account.ownerId);
+      await this.setUp(account, room);
+    });
+  }
+
+  async reconcile(): Promise<void> {
+    for (const account of await this.registry.list()) {
+      const invites = await this.client.pendingInvites(account.ownerId);
+      for (const [room, inviter] of invites) {
+        if (inviter === account.bridge.botId) await this.acceptBridgeInvite(account, room);
+      }
+      for (const room of await this.client.joinedRooms(account.ownerId)) {
+        await this.inRoomQueue(room, () => this.setUp(account, room)).catch(error =>
+          console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
+        );
+      }
+    }
+  }
+
+  private async setUp(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+    const kind = bridgedRoomKind(await this.client.roomState(room, account.ownerId), account.ownerId);
+    if (kind === "other" || kind === "read-only-portal") return;
+    if (kind === "portal") await this.ensureRelay(account, room);
+    const plan = planStaffMembership(
+      await this.client.members(room, account.ownerId),
+      this.team.staff,
+      this.team.serverName,
+    );
+    for (const userId of plan.invite) await this.client.invite(room, userId, account.ownerId);
+    for (const userId of plan.forceJoin) {
+      await this.client.sendText(this.adminRoom, `!admin users force-join-room ${userId} ${room}`);
+    }
+    for (const userId of plan.remove) {
+      await this.client.sendText(this.adminRoom, `!admin users force-leave-room ${userId} ${room}`);
+    }
+    if (plan.forceJoin.length || plan.remove.length) {
+      console.log(`${room}: joined ${plan.forceJoin.join(" ") || "-"}, removed ${plan.remove.join(" ") || "-"}`);
+    }
+  }
+
+  /**
+   * Staff messages in this chat go out through the account's login, without a name prefix.
+   * Re-done when the account is reconnected under a different login.
+   */
+  private async ensureRelay(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+    const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
+    if (!login) return;
+    const marker = relayMarkerSchema.safeParse(await this.client.roomAccountData(room, relayMarker, account.ownerId));
+    if (marker.success && marker.data.login === login.id) return;
+    const relayBot = this.team.relayBotId;
+    const members = await this.client.members(room, account.ownerId);
+    if (!members.some(member => member.userId === relayBot && member.membership === "join")) {
+      await this.client.invite(room, relayBot, account.ownerId);
+      await this.client.join(room);
+    }
+    await this.client.sendText(room, `${account.bridge.commandPrefix} set-relay ${login.id}`);
+    await this.client.setRoomAccountData(room, relayMarker, account.ownerId, { login: login.id });
+    console.log(`relay set in ${room} through ${login.name} (${account.ownerId})`);
+  }
+
+  /** Transactions and periodic reconciliation may touch the same room at once. */
+  private inRoomQueue(room: MatrixRoomId, work: () => Promise<void>): Promise<void> {
+    const next = (this.roomQueues.get(room) ?? Promise.resolve()).then(work, work);
+    this.roomQueues.set(room, next.catch(() => undefined));
+    return next;
+  }
+}
