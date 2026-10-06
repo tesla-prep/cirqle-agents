@@ -1,5 +1,5 @@
 # Local Team Messenger stand: Matrix server, WhatsApp and Telegram bridges,
-# and two web clients. Run ./configure.sh once before `docker compose up`.
+# and two web clients. Run ../configure.sh local once before `docker compose up`.
 #
 #   WhatsApp ── mautrix-whatsapp ──┐
 #                                  ├──> tuwunel (Matrix) ──> Element :8080 / Cinny :8081

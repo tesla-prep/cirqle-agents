@@ -15,7 +15,7 @@ Docker, for developing the relay bot without a server.
 ```sh
 # Real Telegram credentials from my.telegram.org; without them the
 # Telegram bridge exits with "api_hash is required".
-TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ./configure.sh
+TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ../configure.sh local
 docker compose up -d
 ```
 

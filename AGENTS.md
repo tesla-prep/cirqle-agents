@@ -126,8 +126,9 @@ Each agent directory owns its own:
   releases with systemd and rollback.
 - `deploy/stripe-payment-links-agent/` deploys Stripe ingress and worker.
 - `deploy/customer-facing-agent/` deploys the combined customer-facing service.
-- `deploy/team-messenger/local/` is a Docker stand (tuwunel, both bridges,
-  Element, Cinny) for developing the relay bot; there is no production deploy yet.
+- `deploy/team-messenger/` holds the shared `configure.sh`, the local Docker stand
+  (`local/`) and the production stack on cirqle-vps-misc (`prod/`, deployed by
+  hand with rsync and docker compose; no GitHub workflow).
 - `deploy/invoice-email-agent/` deploys Jeff's ingress, worker and scheduler
   into their own release root with systemd and rollback.
 - Other `deploy/<agent>/` directories contain systemd units for their processes.

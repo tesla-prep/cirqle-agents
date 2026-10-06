@@ -1,0 +1,92 @@
+# Team Messenger in production
+
+Runs on **cirqle-vps-misc** (87.99.156.47) in `/opt/team-messenger`, next to
+Keycloak, Vaultwarden and Directory. There is no GitHub workflow: changes are
+deployed by hand as described below.
+
+| Address | What | Local port |
+| --- | --- | --- |
+| https://chat.cirqlecirqle.com | Element, where staff read and answer | 127.0.0.1:8085 |
+| https://matrix.cirqlecirqle.com | Matrix client API (tuwunel, server name `matrix.cirqlecirqle.com`, federation off) | 127.0.0.1:8008 |
+| https://connect.cirqlecirqle.com/connect/... | Connection page for teachers and WhatsApp numbers; `/api` is not exposed | 127.0.0.1:9020 |
+| http://relay-bot:9020/api | Directory API, only on the Docker network `team-messenger` | — |
+
+DNS lives in Vercel (team CIRQLE). nginx vhosts are in
+`/etc/nginx/conf.d/team-messenger.conf`, and the certificates come from certbot
+webroot, one per host.
+
+## Layout on the server
+
+```text
+/opt/team-messenger/
+  configure.sh            # same script as deploy/team-messenger/configure.sh
+  prod/
+    compose.yaml, element-config.json, nginx/
+    release/              # build context for the relay bot image
+    data/                 # secrets and state, mode 700: never copy off the box
+      tuwunel.env         # registration switch (+ Keycloak SSO once enabled)
+      relay-bot.env       # tokens, provisioning secrets, staff list, API token
+      accounts.txt        # passwords of the bootstrap Matrix accounts
+      tuwunel/ whatsapp/ telegram/ appservices/
+```
+
+## Update
+
+From the repository root:
+
+```sh
+rsync -a deploy/team-messenger/configure.sh root@87.99.156.47:/opt/team-messenger/
+rsync -a deploy/team-messenger/prod/{compose.yaml,element-config.json,nginx} root@87.99.156.47:/opt/team-messenger/prod/
+rsync -a package.json package-lock.json root@87.99.156.47:/opt/team-messenger/prod/release/
+rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfig.json,src} \
+  root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-relay-bot/
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot && docker compose up -d'
+```
+
+Directory joins the external network `team-messenger`, so this stack must be up
+before `docker compose up` in `/opt/cirqle-sso`.
+
+## First install (done 2026-10-06)
+
+1. A records `chat`, `matrix` and `connect` → 87.99.156.47 in Vercel.
+2. Configure the stack:
+
+   ```sh
+   TELEGRAM_API_ID=... TELEGRAM_API_HASH=... SERVER_NAME=matrix.cirqlecirqle.com \
+   RELAY_BOT_URL=http://relay-bot:9010 BOT_HOMESERVER_URL=http://tuwunel:8008 \
+   CONNECTION_PUBLIC_URL=https://connect.cirqlecirqle.com CONNECTION_LISTEN_HOST=0.0.0.0 \
+   TELEGRAM_PROVISIONING_URL=http://mautrix-telegram:29317 \
+   WHATSAPP_PROVISIONING_URL=http://mautrix-whatsapp:29318 ./configure.sh prod
+   ```
+3. Issue certificates, then install `nginx/team-messenger.conf`.
+4. Bootstrap the server:
+   - with `TUWUNEL_ALLOW_REGISTRATION=true`, register `admin` (the first user becomes server admin), then the staff accounts;
+   - in `#admins:matrix.cirqlecirqle.com`, send `!admin users make-user-admin @relay-bot:matrix.cirqlecirqle.com`;
+   - set registration back to `false`.
+5. Directory: `DIRECTORY_PORTAL_TEAM_MESSENGER_URL=http://relay-bot:9020` and
+   `DIRECTORY_PORTAL_TEAM_MESSENGER_TOKEN` = `TEAM_MESSENGER_ADMIN_API_TOKEN` from
+   `data/relay-bot.env`.
+
+## Staff
+
+`TEAM_MESSENGER_STAFF` in `data/relay-bot.env` lists who sees every connected
+account. After a change, run `docker compose up -d relay-bot`. Removed people
+leave every chat on the next reconcile.
+
+Staff sign in with Matrix passwords until Keycloak SSO is enabled. Turning it on
+needs a Keycloak admin to create a confidential client `team-messenger` in realm
+`CirqleStaff` with redirect URI
+`https://matrix.cirqlecirqle.com/_matrix/client/unstable/login/sso/callback/team-messenger`.
+Then put its secret into `data/tuwunel.env` as `TUWUNEL_IDENTITY_PROVIDER__0__*`
+(brand `keycloak`, issuer `https://id.cirqlecirqle.com/realms/CirqleStaff`, that
+callback URL, `DEFAULT=true`) and run `docker compose up -d tuwunel`.
+
+## Limits worth knowing
+
+- Memory limits: tuwunel 1 GB, Telegram bridge 768 MB, WhatsApp bridge 512 MB,
+  relay bot 256 MB, Element 64 MB. A spike here cannot starve Keycloak.
+- The disk is 40 GB, shared with SSO. Media of every bridged chat lands in
+  `data/tuwunel`, so watch `df -h /`.
+- The Telegram app keys (my.telegram.org app "claude") belong to whichever
+  account created them. Move them to a company account before many teachers
+  connect, because switching keys later may require logging teachers in again.
