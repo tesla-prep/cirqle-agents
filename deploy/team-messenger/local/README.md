@@ -15,15 +15,14 @@ Docker, for developing the relay bot without a server.
 ```sh
 # Real Telegram credentials from my.telegram.org; without them the
 # Telegram bridge exits with "api_hash is required".
-WHATSAPP_ACCOUNTS="main" TELEGRAM_ACCOUNTS="test" \
 TELEGRAM_API_ID=... TELEGRAM_API_HASH=... ./configure.sh
 docker compose up -d
 ```
 
-`configure.sh` sets relay mode without the sender-name prefix, turns
-encryption off (the knowledge-base export needs plaintext) and lists each
-account owner as a bridge admin. Re-run it after changing the account list,
-then `docker compose restart mautrix-whatsapp mautrix-telegram`.
+`configure.sh` sets relay mode without the sender-name prefix, makes
+`@relay-bot` the only bridge admin, turns encryption off (the knowledge-base
+export needs plaintext), raises the media limit to 100 MB, and writes the relay
+bot's environment to `data/relay-bot.env` (secrets included, mode 600).
 
 ## One-time server setup
 
@@ -31,23 +30,28 @@ then `docker compose restart mautrix-whatsapp mautrix-telegram`.
    them in `#admins:messenger.localhost`. Registration token:
    `local-dev-registration`.
 2. In that room send `!admin users make-user-admin @relay-bot:messenger.localhost`.
-3. Register staff users (for example `anna`, `petr`).
+3. Register staff users (for example `anna`) and list them in
+   `TEAM_MESSENGER_STAFF` in `data/relay-bot.env`.
 
 ## Run the relay bot
 
 ```sh
 npm run build:team-messenger-relay-bot
 set -a; . deploy/team-messenger/local/data/relay-bot.env; set +a
-TEAM_MESSENGER_LISTEN_HOST=0.0.0.0 \
-TEAM_MESSENGER_ACCOUNTS=whatsapp:main,telegram:test \
-TEAM_MESSENGER_STAFF=@anna:messenger.localhost,@petr:messenger.localhost \
 node code/team-messenger-relay-bot/dist/main.js
 ```
 
-## Log an account in
+## Connect an account
 
-The owner talks to the bridge bot from a management room. With the appservice
-token (`data/relay-bot.env`) and `user_id=@account_whatsapp_main:messenger.localhost`:
-create a room inviting `@whatsappbot:messenger.localhost`, then send
-`login qr` (or `login phone` for an 8-character pairing code). For Telegram use
-`@telegrambot` and `login phone`.
+Ask for a link the way Directory will, then open it and scan the QR:
+
+```sh
+. deploy/team-messenger/local/data/relay-bot.env
+curl -s -X POST http://127.0.0.1:9020/api/accounts/telegram/anna/invite \
+  -H "Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"displayName": "Анна Иванова"}'
+curl -s http://127.0.0.1:9020/api/accounts -H "Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN"
+```
+
+Use `whatsapp/<name>` for a shared WhatsApp number. The page also offers a
+phone-number flow (pairing code for WhatsApp, login code for Telegram).

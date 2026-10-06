@@ -1,42 +1,67 @@
 # Team Messenger relay bot
 
-Lets the whole team read and answer CIRQLE's WhatsApp number and teachers'
+Lets the whole team read and answer CIRQLE's WhatsApp numbers and teachers'
 Telegram accounts from Element or Cinny, each staff member under their own
-Matrix login.
+Matrix login. It also serves the page where an account gets connected.
 
-## Why it exists
+## Connecting an account
+
+```text
+Directory ── POST /api/accounts/<bridge>/<name>/invite ──> link
+                                                            │
+teacher (Telegram) or admin (WhatsApp) opens the link ──────┘
+   └─> scans a QR, or enters a phone number and a pairing code
+       └─> the bridge logs the account in under @account_<bridge>_<name>
+```
+
+`<name>` is the Directory uid for a teacher, or a short name for a shared
+WhatsApp number. The link is signed, names exactly one account, and expires
+(`validHours`, default 72). Opening it again after success shows "already
+connected".
+
+Directory API, all with `Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN`:
+
+| Request | Result |
+| --- | --- |
+| `POST /api/accounts/{telegram\|whatsapp}/{name}/invite` with `{"displayName": "Анна Иванова", "validHours": 72}` | `{"url", "expiresAt"}`; also adds the account to the list |
+| `GET /api/accounts` | every account with `displayName` and `connectedAs` (null when not connected) |
+| `POST /api/accounts/{telegram\|whatsapp}/{name}/disconnect` | logs the account out of the bridge |
+
+The account list lives in the relay bot's account data on the homeserver
+(`com.cirqle.team_messenger.accounts`), so adding an account changes no config
+and restarts nothing.
+
+## Making chats usable by the team
 
 mautrix bridges are built for one person per account: a bridged chat only
-contains the Matrix user who logged in, and only that user's messages reach
-WhatsApp or Telegram. For every new bridged chat this bot:
+contains the account owner, and only the owner's messages reach WhatsApp or
+Telegram. For every chat a bridge opens, the bot:
 
-1. joins it as the account owner (`@account_<bridge>_<name>`),
-2. turns on relay mode with `!wa set-relay` / `!tg set-relay`, so staff
-   messages go out through the account without a name prefix,
-3. invites every staff member as the owner and joins them through the
-   tuwunel admin room (`force-join-room`), so nobody accepts invites,
+1. joins it as the account owner;
+2. invites itself and sends `!wa set-relay <login>` / `!tg set-relay <login>`.
+   The bot is the only bridge admin, which is what lets it set relay for any
+   account. Staff messages then go out as the account, without a name prefix;
+3. invites every staff member as the owner and joins them through the tuwunel
+   admin room (`force-join-room`), so nobody accepts invites;
 4. removes local people who are no longer staff (`force-leave-room`).
 
-The same staff membership is applied to the per-account spaces, so each
-connected account shows up in the sidebar.
-
-## How it runs
-
-It is a Matrix appservice: tuwunel pushes events to `PUT
-/_matrix/app/v1/transactions/{id}`, and the bot acts as owners through the
-appservice token. It reconciles every account's rooms on start and every
+The per-account spaces get the same staff membership, so each account shows up
+in the sidebar. Read-only channels and the owner's management room are skipped.
+The bot reconciles every account on start and every
 `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`, which also picks up staff changes.
 
-Requirements on the homeserver side:
+## Requirements on the homeserver and bridges
 
-- the registration from `deploy/team-messenger/local/configure.sh`
-  (`relay-bot.yaml`) owns `@account_.*`;
+- the appservice registration `relay-bot.yaml` owns `@account_.*`;
 - `@relay-bot` is a server admin (`!admin users make-user-admin`) and joined
   to `#admins:<server>`;
-- every owner is an `admin` in its bridge's `bridge.permissions`.
+- bridge permissions: `"*": relay`, `<server>: user`, `@relay-bot:<server>: admin`.
+  Any local user may log an account into a bridge; staff only ever reach the
+  bridges through relay.
 
-Configuration is in [`.env.example`](.env.example). Local setup and the
-end-to-end check are in [`deploy/team-messenger/local`](../../deploy/team-messenger/local/README.md).
+`deploy/team-messenger/local/configure.sh` sets all of this up for the stand.
+Configuration is in [`.env.example`](.env.example); the local walkthrough is in
+[`deploy/team-messenger/local`](../../deploy/team-messenger/local/README.md).
 
 ```sh
 npm run check:team-messenger-relay-bot

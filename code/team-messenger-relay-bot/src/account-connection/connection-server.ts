@@ -1,0 +1,224 @@
+import { timingSafeEqual } from "node:crypto";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+
+import QRCode from "qrcode";
+import { z } from "zod";
+
+import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import {
+  accountNamePattern,
+  accountOwnerId,
+  type BridgeName,
+  type MatrixUserId,
+} from "../matrix-ids.js";
+import {
+  BridgeLoginError,
+  type BridgeLoginStep,
+  type BridgeProvisioningClient,
+} from "./bridge-provisioning-client.js";
+import { createConnectionToken, readConnectionToken } from "./connection-link.js";
+import { invalidLinkHtml, connectionPageHtml } from "./connection-page.js";
+import { connectionViewFor, type ConnectionView } from "./connection-view.js";
+
+export interface ConnectionServerOptions {
+  host: string;
+  port: number;
+  serverName: string;
+  publicUrl: string;
+  connectionSecret: string;
+  /** Bearer token Directory uses for `/api`. */
+  adminApiToken: string;
+  provisioning: Record<BridgeName, BridgeProvisioningClient>;
+  registry: ConnectedAccountRegistry;
+}
+
+/**
+ * Two surfaces on one port:
+ *
+ *   /connect/<token>   public page: scan a QR or enter a pairing code; the
+ *                      bridge logs the account in under its owner
+ *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
+ *
+ * Relay and staff access are set up afterwards by the relay bot when the bridge
+ * opens the account's chats.
+ */
+export function startConnectionServer(options: ConnectionServerOptions): Server {
+  const pendingLogins = new Map<MatrixUserId, BridgeLoginStep>();
+  const ownerOf = (bridge: BridgeName, accountName: string) =>
+    accountOwnerId(bridge, accountName, options.serverName);
+
+  async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    const path = new URL(request.url ?? "/", "http://connection").pathname;
+    if (path.startsWith("/api/")) {
+      await handleAdminApi(request, response, path);
+      return;
+    }
+    const route = path.match(/^\/connect\/([A-Za-z0-9_.-]+)(\/start|\/next)?$/);
+    const invite = route?.[1] ? readConnectionToken(route[1], options.connectionSecret) : undefined;
+    if (!invite) {
+      send(response, 404, "text/html; charset=utf-8", invalidLinkHtml);
+      return;
+    }
+    if (request.method === "GET" && !route?.[2]) {
+      send(response, 200, "text/html; charset=utf-8", connectionPageHtml(invite.bridge));
+      return;
+    }
+    if (request.method !== "POST") {
+      sendJson(response, 405, {});
+      return;
+    }
+    const provisioning = options.provisioning[invite.bridge];
+    const owner = ownerOf(invite.bridge, invite.accountName);
+    const body = connectRequestSchema.parse(JSON.parse((await readBody(request)) || "{}"));
+    const view = await (route?.[2] === "/start"
+      ? start(provisioning, owner, body.flow)
+      : next(provisioning, owner, body.fields)
+    ).catch((error: Error) => {
+      pendingLogins.delete(owner);
+      console.error(`connecting ${owner} failed:`, error.message);
+      return {
+        state: "error",
+        message: error instanceof BridgeLoginError ? error.message : "Что-то пошло не так. Попробуйте ещё раз.",
+      } satisfies ConnectionView;
+    });
+    sendJson(response, 200, await toWire(view));
+  }
+
+  async function start(
+    provisioning: BridgeProvisioningClient,
+    owner: MatrixUserId,
+    flow: "qr" | "phone",
+  ): Promise<ConnectionView> {
+    const [login] = await provisioning.logins(owner);
+    if (login) return { state: "connected", accountName: login.name };
+    const previous = pendingLogins.get(owner);
+    if (previous) await provisioning.cancelLogin(owner, previous).catch(() => undefined);
+    return remember(provisioning, owner, await provisioning.startLogin(owner, flow));
+  }
+
+  async function next(
+    provisioning: BridgeProvisioningClient,
+    owner: MatrixUserId,
+    fields?: Record<string, string>,
+  ): Promise<ConnectionView> {
+    const pending = pendingLogins.get(owner);
+    if (!pending) return { state: "error", message: "Вход не начат. Обновите страницу." };
+    return remember(provisioning, owner, await provisioning.continueLogin(owner, pending, fields));
+  }
+
+  async function remember(
+    provisioning: BridgeProvisioningClient,
+    owner: MatrixUserId,
+    step: BridgeLoginStep,
+  ): Promise<ConnectionView> {
+    if (step.type !== "complete") {
+      pendingLogins.set(owner, step);
+      return connectionViewFor(step);
+    }
+    pendingLogins.delete(owner);
+    const [login] = await provisioning.logins(owner);
+    console.log(`${owner} connected as ${login?.name ?? "?"}`);
+    return { state: "connected", accountName: login?.name ?? "" };
+  }
+
+  async function handleAdminApi(request: IncomingMessage, response: ServerResponse, path: string) {
+    if (!bearerMatches(request, options.adminApiToken)) {
+      sendJson(response, 401, { error: "unauthorized" });
+      return;
+    }
+    if (request.method === "GET" && path === "/api/accounts") {
+      const accounts = await options.registry.list();
+      sendJson(response, 200, {
+        accounts: await Promise.all(
+          accounts.map(async account => {
+            const [login] = await options.provisioning[account.bridge.name].logins(account.ownerId);
+            return {
+              bridge: account.bridge.name,
+              accountName: account.accountName,
+              displayName: account.displayName,
+              connectedAs: login?.name ?? null,
+            };
+          }),
+        ),
+      });
+      return;
+    }
+    const action = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)\/(invite|disconnect)$/);
+    const bridge = action?.[1] as BridgeName | undefined;
+    const accountName = action?.[2] ?? "";
+    if (request.method !== "POST" || !bridge || !accountNamePattern.test(accountName)) {
+      sendJson(response, 404, { error: "not found" });
+      return;
+    }
+    if (action?.[3] === "disconnect") {
+      await options.provisioning[bridge].logoutAll(ownerOf(bridge, accountName));
+      sendJson(response, 200, { disconnected: true });
+      return;
+    }
+    const body = inviteRequestSchema.parse(JSON.parse((await readBody(request)) || "{}"));
+    await options.registry.register({ bridge, accountName, displayName: body.displayName });
+    const expiresAt = new Date(Date.now() + body.validHours * 3_600_000);
+    const token = createConnectionToken({ bridge, accountName, expiresAt }, options.connectionSecret);
+    sendJson(response, 200, { url: `${options.publicUrl}/connect/${token}`, expiresAt: expiresAt.toISOString() });
+  }
+
+  return createServer((request, response) => {
+    handle(request, response).catch(error => {
+      console.error("connection request failed", error);
+      sendJson(response, error instanceof z.ZodError ? 400 : 500, {});
+    });
+  }).listen(options.port, options.host);
+}
+
+const connectRequestSchema = z.object({
+  flow: z.enum(["qr", "phone"]).default("qr"),
+  fields: z.record(z.string(), z.string()).optional(),
+});
+
+const inviteRequestSchema = z.object({
+  displayName: z.string().trim().min(1).max(200),
+  validHours: z.number().int().min(1).max(24 * 14).default(72),
+});
+
+/** The browser gets the QR already drawn as SVG instead of the raw login token. */
+type ConnectionWireView = Exclude<ConnectionView, { state: "scan" }> | { state: "scan"; qrSvg: string };
+
+async function toWire(view: ConnectionView): Promise<ConnectionWireView> {
+  if (view.state !== "scan") return view;
+  return { state: "scan", qrSvg: await QRCode.toString(view.qrData, { type: "svg", margin: 1 }) };
+}
+
+function bearerMatches(request: IncomingMessage, token: string): boolean {
+  const received = Buffer.from((request.headers.authorization ?? "").replace(/^Bearer /, ""));
+  const expected = Buffer.from(token);
+  return received.length === expected.length && timingSafeEqual(received, expected);
+}
+
+async function readBody(request: IncomingMessage): Promise<string> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += (chunk as Buffer).length;
+    if (size > 16 * 1024) throw new Error("request body too large");
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+function sendJson(response: ServerResponse, status: number, body: object): void {
+  send(response, status, "application/json", JSON.stringify(body));
+}
+
+function send(response: ServerResponse, status: number, contentType: string, body: string): void {
+  if (response.headersSent) return;
+  response
+    .writeHead(status, {
+      "Content-Type": contentType,
+      "Cache-Control": "no-store",
+      // The link itself is the credential; keep it out of other sites' logs.
+      "Referrer-Policy": "no-referrer",
+      "Content-Security-Policy":
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:",
+    })
+    .end(body);
+}

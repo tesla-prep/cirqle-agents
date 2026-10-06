@@ -15,9 +15,23 @@ export class MatrixAppserviceClient {
   constructor(
     private readonly homeserverUrl: string,
     private readonly appserviceToken: string,
+    private readonly relayBotId: MatrixUserId,
   ) {}
 
-  async join(room: MatrixRoomId, asUser: MatrixUserId): Promise<void> {
+  /** Creates an appservice-namespace user (an account owner); already existing is fine. */
+  async ensureUser(userId: MatrixUserId): Promise<void> {
+    const localpart = userId.slice(1, userId.indexOf(":"));
+    try {
+      await this.call("POST", "/register", {
+        body: { type: "m.login.application_service", username: localpart, inhibit_login: true },
+      });
+    } catch (error) {
+      if (!(error instanceof Error && error.message.includes("M_USER_IN_USE"))) throw error;
+    }
+  }
+
+  /** Joins as `asUser`, or as the relay bot itself when omitted. */
+  async join(room: MatrixRoomId, asUser?: MatrixUserId): Promise<void> {
     await this.call("POST", `/join/${encodeURIComponent(room)}`, { asUser, body: {} });
   }
 
@@ -87,6 +101,18 @@ export class MatrixAppserviceClient {
     await this.call("PUT", path, { asUser, body: { at: new Date().toISOString() } });
   }
 
+  /** The relay bot's own global account data, or undefined when never written. */
+  async ownAccountData(type: string): Promise<JsonValue | undefined> {
+    const path = `/user/${encodeURIComponent(this.relayBotId)}/account_data/${type}`;
+    const value = await this.call("GET", path, { allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
+  async setOwnAccountData(type: string, content: JsonObject): Promise<void> {
+    const path = `/user/${encodeURIComponent(this.relayBotId)}/account_data/${type}`;
+    await this.call("PUT", path, { body: content });
+  }
+
   async resolveAlias(alias: string): Promise<MatrixRoomId> {
     const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, {});
     return aliasSchema.parse(response).room_id as MatrixRoomId;
@@ -124,8 +150,8 @@ export class MatrixAppserviceClient {
   }
 }
 
-type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
-interface JsonObject {
+export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
+export interface JsonObject {
   [key: string]: JsonValue;
 }
 

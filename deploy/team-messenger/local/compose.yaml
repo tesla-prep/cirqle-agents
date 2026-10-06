@@ -23,6 +23,8 @@ services:
       TUWUNEL_APPSERVICE_DIR: /appservices
       # Telegram/WhatsApp media above the 24 MiB default would be dropped.
       TUWUNEL_MAX_REQUEST_SIZE: "104857600"
+      # Bridge containers get new IPs on restart; a cached address breaks delivery.
+      TUWUNEL_DNS_CACHE_ENTRIES: "0"
     volumes:
       - ./data/tuwunel:/var/lib/tuwunel
       - ./data/appservices:/appservices:ro
@@ -37,6 +39,8 @@ services:
     depends_on: [tuwunel]
     volumes:
       - ./data/whatsapp:/data
+    ports:
+      - "127.0.0.1:29318:29318"
 
   mautrix-telegram:
     image: dock.mau.dev/mautrix/telegram:latest
@@ -44,6 +48,8 @@ services:
     depends_on: [tuwunel]
     volumes:
       - ./data/telegram:/data
+    ports:
+      - "127.0.0.1:29317:29317"
 
   element:
     image: ghcr.io/element-hq/element-web:latest

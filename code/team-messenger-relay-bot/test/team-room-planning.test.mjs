@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { accountOwnerInvites } from "../dist/appservice-transaction.js";
-import { loadRelayBotConfiguration } from "../dist/config.js";
 import { isServiceUser, planStaffMembership } from "../dist/staff-membership.js";
 
 const server = "messenger.test";
@@ -94,38 +93,6 @@ test("picks only invites addressed to account owners", () => {
       inviter: `@whatsappbot:${server}`,
     },
   ]);
-});
-
-test("derives account owners and bridges from configuration", () => {
-  const configuration = loadRelayBotConfiguration({
-    TEAM_MESSENGER_HOMESERVER_URL: "http://localhost:8008/",
-    TEAM_MESSENGER_SERVER_NAME: server,
-    TEAM_MESSENGER_AS_TOKEN: "a".repeat(64),
-    TEAM_MESSENGER_HS_TOKEN: "b".repeat(64),
-    TEAM_MESSENGER_ACCOUNTS: "whatsapp:main, telegram:maria",
-    TEAM_MESSENGER_STAFF: `${anna},${petr}`,
-  });
-  assert.equal(configuration.homeserverUrl, "http://localhost:8008");
-  assert.deepEqual(
-    configuration.accounts.map(account => [account.ownerId, account.bridge.botId, account.bridge.commandPrefix]),
-    [
-      [`@account_whatsapp_main:${server}`, `@whatsappbot:${server}`, "!wa"],
-      [`@account_telegram_maria:${server}`, `@telegrambot:${server}`, "!tg"],
-    ],
-  );
-  assert.deepEqual([...configuration.staff], [anna, petr]);
-});
-
-test("rejects malformed account entries", () => {
-  assert.throws(() =>
-    loadRelayBotConfiguration({
-      TEAM_MESSENGER_HOMESERVER_URL: "http://localhost:8008",
-      TEAM_MESSENGER_SERVER_NAME: server,
-      TEAM_MESSENGER_AS_TOKEN: "a".repeat(64),
-      TEAM_MESSENGER_HS_TOKEN: "b".repeat(64),
-      TEAM_MESSENGER_ACCOUNTS: "signal:main",
-    }),
-  );
 });
 
 test("classifies bridged rooms by what the account owner can do there", async () => {
