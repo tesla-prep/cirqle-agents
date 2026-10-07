@@ -4,6 +4,7 @@ import { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
+import { WhatsAppRelink } from "./whatsapp-relink.js";
 import { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import { startConnectionServer } from "./account-connection/connection-server.js";
 
@@ -25,6 +26,7 @@ const provisioning = {
     configuration.bridgeProvisioning.whatsapp.secret,
   ),
 };
+const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
 const setup = new TeamRoomSetup(
   client,
   configuration,
@@ -51,6 +53,7 @@ startConnectionServer({
   provisioning,
   registry,
   staff,
+  relink,
   onStaffChanged: (userId, granted) => {
     const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();
     void ready.then(reconcile, error => console.error(`creating ${userId} failed`, error));
@@ -67,3 +70,7 @@ async function reconcile(): Promise<void> {
 }
 await reconcile();
 setInterval(() => void reconcile(), configuration.reconcileIntervalMs);
+setInterval(
+  () => void relink.check().catch(error => console.error("relink check failed", error)),
+  configuration.relinkCheckIntervalMs,
+);

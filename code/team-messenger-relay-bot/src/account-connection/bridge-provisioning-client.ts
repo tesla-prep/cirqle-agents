@@ -10,6 +10,11 @@ export interface BridgeLogin {
   name: string;
   /** The account's space in Element, which the bridge names "WhatsApp (+7…)" / "Telegram (nick)". */
   spaceRoom?: MatrixRoomId | undefined;
+  /**
+   * The messenger ended the session (WhatsApp unlinked the device, the phone was offline too long).
+   * The bridge keeps such a login, so its id still names the account.
+   */
+  loggedOut: boolean;
 }
 
 /**
@@ -32,6 +37,7 @@ export class BridgeProvisioningClient {
       id: login.id,
       name: login.name || login.id,
       spaceRoom: login.space_room as MatrixRoomId | undefined,
+      loggedOut: login.state?.state_event === "BAD_CREDENTIALS",
     }));
   }
 
@@ -110,7 +116,14 @@ export type BridgeLoginStep = z.infer<typeof loginStepSchema>;
 
 const whoamiSchema = z.object({
   logins: z
-    .array(z.object({ id: z.string(), name: z.string().optional(), space_room: z.string().optional() }))
+    .array(
+      z.object({
+        id: z.string(),
+        name: z.string().optional(),
+        space_room: z.string().optional(),
+        state: z.object({ state_event: z.string() }).optional(),
+      }),
+    )
     .nullish(),
 });
 
