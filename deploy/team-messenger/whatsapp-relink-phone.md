@@ -44,28 +44,33 @@ WhatsApp иногда отвязывает мессенджер CIRQLE от ак
 3. If → `code` `=` `[A-Z0-9]{8}`, с включённым «Enable regular expression
    matching».
 4. Screen On.
-5. Wait Before Next Action → 1 секунда.
+5. Wait Before Next Action → 2 секунды.
 6. Launch Application → WhatsApp, режим Force new.
-7. Wait → 2 секунды.
+7. Wait → 4 секунды.
 8. UI Interaction → Click на вкладку «Вы» внизу экрана.
-9. UI Interaction → Click на «Связанные устройства».
-10. Wait → 2 секунды.
-11. UI Interaction → Click на «Привязка устройства».
-12. Wait → 3 секунды.
-13. UI Interaction → Click на «Связать по номеру телефона» внизу экрана с камерой.
-14. Wait → 2 секунды.
-15. Fill Clipboard → `{lv=code}`.
-16. UI Interaction → Click по координатам на иконку буфера обмена в верхней
+9. Wait → 2 секунды.
+10. UI Interaction → Click на «Связанные устройства».
+11. Wait → 2 секунды.
+12. UI Interaction → Click на «Привязка устройства».
+13. Wait → 3 секунды.
+14. UI Interaction → Click на «Связать по номеру телефона» внизу экрана с камерой.
+15. Wait → 2 секунды.
+16. Fill Clipboard → `{lv=code}`.
+17. UI Interaction → Click по координатам на иконку буфера обмена в верхней
     строке клавиатуры Samsung.
-17. Wait → 1 секунда.
-18. UI Interaction → Click по координатам на первую, самую свежую, плитку буфера.
-19. End If.
+18. Wait → 1 секунда.
+19. UI Interaction → Click по координатам на первую, самую свежую, плитку буфера.
+20. End If.
 
-Кнопки в шагах 8–13 выбирайте через **Identify in app**: MacroDroid откроет
+Паузы не сокращайте. С выключенным экраном телефон просыпается и запускает
+WhatsApp медленнее, и при паузах короче этих макрос нажимает раньше, чем
+появилась кнопка, и уходит не на тот экран.
+
+Кнопки в шагах 8–14 выбирайте через **Identify in app**: MacroDroid откроет
 WhatsApp, и вы нажмёте на нужный элемент. Если так не получается, задайте
 координаты.
 
-Координаты для шагов 16 и 18 снимите на этом телефоне: Developer options →
+Координаты для шагов 17 и 19 снимите на этом телефоне: Developer options →
 Pointer location, затем нажмите на элемент и посмотрите X и Y вверху экрана.
 На Galaxy S23 первая плитка буфера была примерно в точке X 185, Y 1580.
 
