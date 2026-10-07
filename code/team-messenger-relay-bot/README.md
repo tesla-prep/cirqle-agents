@@ -62,6 +62,35 @@ that space; the chats stay and show under Home. Read-only channels and the owner
 The bot reconciles every account on start, after every staff change, and every
 `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
 
+## WhatsApp relinks itself
+
+WhatsApp ends a linked-device session now and then (the phone was offline for
+too long, or someone pressed «Выйти»). The bridge then keeps the login but marks
+it `BAD_CREDENTIALS`. Every `TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS` (default a
+minute) the bot looks for such logins and relinks them:
+
+```text
+login logged out ──> phone-number login for +<login id> ──> 8-character pairing code
+   phone with that number: MacroDroid polls GET /relink/<token> every minute
+   ──> gets the code ──> opens WhatsApp ──> «Связать по номеру телефона» ──> code typed in
+   ──> bridge reports the login complete
+```
+
+- `GET /api/accounts/whatsapp/{name}/relink-link` gives Directory the phone's
+  address. It is signed, names one account and does not expire.
+- `GET /relink/<token>` answers plain text: the code without the dash, or
+  nothing. A code is handed out once every three minutes, so the next poll does
+  not reopen WhatsApp while it is still linking.
+- A failed attempt (the code timed out) is retried after 5, then 15, then every
+  60 minutes. An account an admin disconnected has no login at all and is never
+  relinked.
+- `GET /api/accounts` reports `connectedAs: null` for a logged-out login and
+  `relinking: true` while a code is waiting for the phone.
+
+The phone must be the one that holds the number, with no screen lock: the macro
+can wake the screen but cannot type a PIN. Setup steps are in
+`deploy/team-messenger/whatsapp-relink-phone.md`.
+
 ## Requirements on the homeserver and bridges
 
 - the appservice registration `relay-bot.yaml` owns `@account_.*`;

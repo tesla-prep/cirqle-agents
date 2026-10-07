@@ -6,6 +6,7 @@ import { z } from "zod";
 
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
+import { createRelinkToken, readRelinkToken, type WhatsAppRelink } from "../whatsapp-relink.js";
 import {
   accountNamePattern,
   accountOwnerId,
@@ -34,6 +35,7 @@ export interface ConnectionServerOptions {
   staff: TeamStaffRegistry;
   /** Called after Directory grants or revokes someone, so their chats change right away. */
   onStaffChanged: (userId: MatrixUserId, granted: boolean) => void;
+  relink: WhatsAppRelink;
 }
 
 /**
@@ -43,6 +45,7 @@ export interface ConnectionServerOptions {
  *                      bridge logs the account in under its owner
  *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
  *   /api/staff...      Directory (bearer token): who sees every connected account
+ *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
  *
  * Relay and staff access are set up afterwards by the relay bot when the bridge
  * opens the account's chats.
@@ -56,6 +59,17 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     const path = new URL(request.url ?? "/", "http://connection").pathname;
     if (path.startsWith("/api/")) {
       await handleAdminApi(request, response, path);
+      return;
+    }
+    const relinkToken = path.match(/^\/relink\/([A-Za-z0-9_.-]+)$/)?.[1];
+    if (relinkToken && request.method === "GET") {
+      const accountName = readRelinkToken(relinkToken, options.connectionSecret);
+      if (!accountName) {
+        send(response, 404, "text/plain; charset=utf-8", "");
+        return;
+      }
+      // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
+      send(response, 200, "text/plain; charset=utf-8", options.relink.pendingCode(ownerOf("whatsapp", accountName)) ?? "");
       return;
     }
     const route = path.match(/^\/connect\/([A-Za-z0-9_.-]+)(\/start|\/next)?$/);
@@ -95,7 +109,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     flow: "qr" | "phone",
   ): Promise<ConnectionView> {
     const [login] = await provisioning.logins(owner);
-    if (login) return { state: "connected", accountName: login.name };
+    if (login && !login.loggedOut) return { state: "connected", accountName: login.name };
     const previous = pendingLogins.get(owner);
     if (previous) await provisioning.cancelLogin(owner, previous).catch(() => undefined);
     return remember(provisioning, owner, await provisioning.startLogin(owner, flow));
@@ -141,7 +155,8 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
               bridge: account.bridge.name,
               accountName: account.accountName,
               displayName: account.displayName,
-              connectedAs: login?.name ?? null,
+              connectedAs: login && !login.loggedOut ? login.name : null,
+              relinking: options.relink.isRelinking(account.ownerId),
             };
           }),
         ),
@@ -165,6 +180,11 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       console.log(`${userId} ${granted ? "granted" : "revoked"} by Directory`);
       options.onStaffChanged(userId, granted);
       sendJson(response, 200, { granted });
+      return;
+    }
+    const relinkLink = path.match(/^\/api\/accounts\/whatsapp\/([^/]+)\/relink-link$/)?.[1];
+    if (request.method === "GET" && relinkLink && accountNamePattern.test(relinkLink)) {
+      sendJson(response, 200, { url: `${options.publicUrl}/relink/${createRelinkToken(relinkLink, options.connectionSecret)}` });
       return;
     }
     const action = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)\/(invite|disconnect)$/);

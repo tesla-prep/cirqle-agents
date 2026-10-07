@@ -13,6 +13,7 @@ export interface RelayBotConfiguration {
   initialStaff: Set<MatrixUserId>;
   adminRoomAlias: string;
   reconcileIntervalMs: number;
+  relinkCheckIntervalMs: number;
   bridgeProvisioning: Record<BridgeName, { url: string; secret: string }>;
   connection: {
     secret: string;
@@ -34,6 +35,7 @@ const environmentSchema = z.object({
   TEAM_MESSENGER_LISTEN_PORT: z.coerce.number().int().positive().default(9010),
   TEAM_MESSENGER_STAFF: z.string().default(""),
   TEAM_MESSENGER_RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(600_000),
+  TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
   TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL: baseUrl,
   TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET: z.string().min(16),
   TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL: baseUrl,
@@ -64,6 +66,7 @@ export function loadRelayBotConfiguration(
     initialStaff: new Set(staff),
     adminRoomAlias: `#admins:${serverName}`,
     reconcileIntervalMs: env.TEAM_MESSENGER_RECONCILE_INTERVAL_MS,
+    relinkCheckIntervalMs: env.TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS,
     bridgeProvisioning: {
       telegram: {
         url: env.TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL,
