@@ -29,7 +29,8 @@ export function learningCenterRegistration(input: {
 }): string {
   const users = input.staff
     .filter(userId => !input.serverAdmins.has(userId) && userId.endsWith(`:${input.serverName}`))
-    .map(userId => `    - exclusive: false\n      regex: '^${escapeRegex(userId)}$'\n`);
+    // tuwunel matches namespaces case-insensitively; `(?-i)` keeps `@ANNA` from passing as `@anna`.
+    .map(userId => `    - exclusive: false\n      regex: '(?-i)^${escapeRegex(userId)}$'\n`);
   return [
     `id: ${appserviceId}\n`,
     "url: null\n",

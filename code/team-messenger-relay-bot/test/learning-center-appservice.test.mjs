@@ -24,9 +24,9 @@ test("the namespace names each staff member exactly, never a server admin or ano
       "namespaces:",
       "  users:",
       "    - exclusive: false",
-      "      regex: '^@ivan\\.petrov:matrix\\.example\\.com$'",
+      "      regex: '(?-i)^@ivan\\.petrov:matrix\\.example\\.com$'",
       "    - exclusive: false",
-      "      regex: '^@anna\\-m:matrix\\.example\\.com$'",
+      "      regex: '(?-i)^@anna\\-m:matrix\\.example\\.com$'",
       "",
     ].join("\n"),
   );

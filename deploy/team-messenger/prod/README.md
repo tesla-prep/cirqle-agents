@@ -100,8 +100,8 @@ appservice (re-running `configure.sh` on this box needs every prod variable from
 ssh root@87.99.156.47 'cd /opt/team-messenger/prod && for v in TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN; do grep -q "^$v=" data/relay-bot.env || echo "$v=$(openssl rand -hex 32)" >> data/relay-bot.env; done'
 ```
 
-Learning Center gets `TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN` as its
-`LEARNING_CENTER_TEAM_MESSENGER_AS_TOKEN`, with
+Learning Center reads `TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN` from the
+mode-0400 file named by its `LEARNING_CENTER_TEAM_MESSENGER_AS_TOKEN_PATH`, with
 `LEARNING_CENTER_TEAM_MESSENGER_HOMESERVER_URL=https://matrix.cirqlecirqle.com`.
 Check the registration in `#admins` with `!admin appservices show learning-center`.
 
