@@ -83,6 +83,10 @@ keep_env TEAM_MESSENGER_HOMESERVER_URL "$BOT_HOMESERVER_URL"
 keep_env TEAM_MESSENGER_SERVER_NAME "$SERVER_NAME"
 keep_env TEAM_MESSENGER_AS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_HS_TOKEN "$(openssl rand -hex 32)"
+# Learning Center's appservice: the relay bot registers it with the current staff;
+# the AS token also goes to Learning Center (see prod/README.md).
+keep_env TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN "$(openssl rand -hex 32)"
+keep_env TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_LISTEN_HOST 0.0.0.0
 keep_env TEAM_MESSENGER_STAFF ""
 keep_env TEAM_MESSENGER_CONNECTION_SECRET "$(openssl rand -hex 32)"

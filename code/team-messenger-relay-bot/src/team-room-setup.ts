@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import { bridgedRoomKind, type RoomStateEvent } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { learningCenterReaderId } from "./learning-center-appservice.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import {
   accountSpaceName,
@@ -25,7 +26,8 @@ const relayMarkerSchema = z.object({ login: z.string() });
  *
  *   bridge invites owner ──> owner joins ──> portal? owner invites relay bot,
  *                                        │   relay bot (bridge admin) sends "set-relay <login>"
- *                                        └─> staff invited by owner, joined by server admin
+ *                                        └─> staff and Learning Center's reader invited by owner,
+ *                                            joined by server admin
  *                                        └─> non-staff people removed by server admin
  *
  * The relay bot is the only bridge admin, so connecting a new account needs no
@@ -55,7 +57,7 @@ export class TeamRoomSetup {
   }
 
   async acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
-    const staff = new Set(await this.staff.list());
+    const staff = await this.everyChatMembers();
     await this.inRoomQueue(room, async () => {
       await this.client.join(room, account.ownerId);
       await this.setUp(account, room, staff);
@@ -63,7 +65,7 @@ export class TeamRoomSetup {
   }
 
   async reconcile(): Promise<void> {
-    const staff = new Set(await this.staff.list());
+    const staff = await this.everyChatMembers();
     for (const account of await this.registry.list()) {
       const invites = await this.client.pendingInvites(account.ownerId);
       for (const [room, inviter] of invites) {
@@ -84,6 +86,11 @@ export class TeamRoomSetup {
    */
   async createStaffAccount(userId: MatrixUserId): Promise<void> {
     await this.client.sendText(this.adminRoom, `!admin users create-user ${userId.slice(1, userId.indexOf(":"))}`);
+  }
+
+  /** Staff, plus Learning Center's reader so GBrain indexes every chat staff can see. */
+  private async everyChatMembers(): Promise<Set<MatrixUserId>> {
+    return new Set([...(await this.staff.list()), learningCenterReaderId(this.team.serverName)]);
   }
 
   private async setUp(account: ConnectedAccount, room: MatrixRoomId, staff: ReadonlySet<MatrixUserId>): Promise<void> {
