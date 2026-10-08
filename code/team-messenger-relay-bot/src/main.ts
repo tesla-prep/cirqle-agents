@@ -1,6 +1,7 @@
 import { startAppserviceServer } from "./appservice-server.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
@@ -27,14 +28,8 @@ const provisioning = {
   ),
 };
 const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
-const setup = new TeamRoomSetup(
-  client,
-  configuration,
-  await client.resolveAlias(configuration.adminRoomAlias),
-  registry,
-  staff,
-  provisioning,
-);
+const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
+const setup = new TeamRoomSetup(client, configuration, adminRoom, registry, staff, provisioning);
 
 startAppserviceServer({
   ...configuration.listen,
@@ -56,7 +51,10 @@ startConnectionServer({
   relink,
   onStaffChanged: (userId, granted) => {
     const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();
-    void ready.then(reconcile, error => console.error(`creating ${userId} failed`, error));
+    void ready.then(async () => {
+      await registerLearningCenter().catch(error => console.error("registering Learning Center failed", error));
+      await reconcile();
+    }, error => console.error(`creating ${userId} failed`, error));
   },
 });
 console.log(
@@ -68,6 +66,23 @@ console.log(
 async function reconcile(): Promise<void> {
   await setup.reconcile().catch(error => console.error("reconcile failed", error));
 }
+/**
+ * Lets the company MCP act as exactly the current staff (see learning-center-appservice.ts).
+ * Queued: two interleaved unregister/register pairs would leave a stale list behind.
+ */
+let learningCenterQueue = Promise.resolve();
+function registerLearningCenter(): Promise<void> {
+  const register = async () =>
+    registerLearningCenterAppservice(client, adminRoom, configuration.relayBotId, {
+      serverName: configuration.serverName,
+      ...configuration.learningCenter,
+      staff: await staff.list(),
+    });
+  const next = learningCenterQueue.then(register, register);
+  learningCenterQueue = next.catch(() => undefined);
+  return next;
+}
+await registerLearningCenter();
 await reconcile();
 setInterval(() => void reconcile(), configuration.reconcileIntervalMs);
 setInterval(

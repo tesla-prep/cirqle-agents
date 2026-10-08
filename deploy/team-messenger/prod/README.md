@@ -78,12 +78,32 @@ An administrator grants or revokes access on the employee card in Directory
 2. adds the uid to the relay bot's staff list (`POST /api/staff/<uid>/grant`),
    which creates the Matrix account if missing and joins it to every chat.
 
-Revoking undoes both: the person leaves every chat at once and can no longer
-sign in. An Element tab they already have open stays signed in, but empty.
-Blocking or deleting the employee in Directory revokes as well.
+The staff list also decides Learning Center access: the bot re-registers the
+`learning-center` appservice with exactly these people, so they get the
+`team_messenger__*` tools in the company MCP and the indexed chats in GBrain.
+
+Revoking undoes all of it: the person leaves every chat at once, can no longer
+sign in, and the company MCP can no longer act as them. An Element tab they
+already have open stays signed in, but empty. Blocking or deleting the employee
+in Directory revokes as well.
 
 `TEAM_MESSENGER_STAFF` in `data/relay-bot.env` is only the starting list; once
 Directory changes anything, the list lives on the homeserver.
+
+## Learning Center
+
+One-time, before the first relay bot release that registers Learning Center's
+appservice (re-running `configure.sh` on this box needs every prod variable from
+"First install", so add the two tokens by hand):
+
+```sh
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && for v in TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN; do grep -q "^$v=" data/relay-bot.env || echo "$v=$(openssl rand -hex 32)" >> data/relay-bot.env; done'
+```
+
+Learning Center gets `TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN` as its
+`LEARNING_CENTER_TEAM_MESSENGER_AS_TOKEN`, with
+`LEARNING_CENTER_TEAM_MESSENGER_HOMESERVER_URL=https://matrix.cirqlecirqle.com`.
+Check the registration in `#admins` with `!admin appservices show learning-center`.
 
 ## Sign-in
 

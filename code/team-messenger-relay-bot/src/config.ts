@@ -8,6 +8,8 @@ export interface RelayBotConfiguration {
   relayBotId: MatrixUserId;
   appserviceToken: string;
   homeserverToken: string;
+  /** Tokens of Learning Center's appservice, which the relay bot registers (see learning-center-appservice.ts). */
+  learningCenter: { appserviceToken: string; homeserverToken: string };
   listen: { host: string; port: number };
   /** Staff until Directory first changes the list (see TeamStaffRegistry). */
   initialStaff: Set<MatrixUserId>;
@@ -31,6 +33,8 @@ const environmentSchema = z.object({
   TEAM_MESSENGER_SERVER_NAME: z.string().trim().min(1),
   TEAM_MESSENGER_AS_TOKEN: z.string().min(32),
   TEAM_MESSENGER_HS_TOKEN: z.string().min(32),
+  TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN: z.string().min(32),
+  TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN: z.string().min(32),
   TEAM_MESSENGER_LISTEN_HOST: z.string().default("127.0.0.1"),
   TEAM_MESSENGER_LISTEN_PORT: z.coerce.number().int().positive().default(9010),
   TEAM_MESSENGER_STAFF: z.string().default(""),
@@ -62,6 +66,10 @@ export function loadRelayBotConfiguration(
     relayBotId: relayBotId(serverName),
     appserviceToken: env.TEAM_MESSENGER_AS_TOKEN,
     homeserverToken: env.TEAM_MESSENGER_HS_TOKEN,
+    learningCenter: {
+      appserviceToken: env.TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN,
+      homeserverToken: env.TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN,
+    },
     listen: { host: env.TEAM_MESSENGER_LISTEN_HOST, port: env.TEAM_MESSENGER_LISTEN_PORT },
     initialStaff: new Set(staff),
     adminRoomAlias: `#admins:${serverName}`,

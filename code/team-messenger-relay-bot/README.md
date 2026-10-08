@@ -50,8 +50,9 @@ Telegram. For every chat a bridge opens, the bot:
 2. invites itself and sends `!wa set-relay <login>` / `!tg set-relay <login>`.
    The bot is the only bridge admin, which is what lets it set relay for any
    account. Staff messages then go out as the account, without a name prefix;
-3. invites every staff member as the owner and joins them through the tuwunel
-   admin room (`force-join-room`), so nobody accepts invites;
+3. invites every staff member and Learning Center's reader `@learning-center`
+   as the owner and joins them through the tuwunel admin room
+   (`force-join-room`), so nobody accepts invites;
 4. removes local people who are no longer staff (`force-leave-room`).
 
 The per-account spaces get the same staff membership, so each account shows up
@@ -61,6 +62,26 @@ as `space_room`) from "WhatsApp (+7…)" / "Telegram (nick)" to
 that space; the chats stay and show under Home. Read-only channels and the owner's management room are skipped.
 The bot reconciles every account on start, after every staff change, and every
 `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
+
+## Learning Center: GBrain and the company MCP
+
+Learning Center indexes every chat into GBrain and serves `team_messenger__*`
+tools in the company MCP. Both go through one appservice, `learning-center`,
+that the bot registers in the admin room:
+
+```text
+@learning-center ──── joined to every chat ─────────────> GBrain indexing reads them
+?user_id=@<staff> ─── the employee who called the MCP ───> reads and sends as that person
+```
+
+Its user namespace lists exactly the current staff, without server admins
+(members of `#admins`). The bot replaces the registration on start and after
+every staff change, so revoking someone in Directory stops the MCP from acting
+as them at once. A wider namespace would be unsafe: tuwunel lets an appservice
+act as anyone it matches, including `@admin`, `@relay-bot` and other
+appservices' users. The registration has `url: null`, so the homeserver pushes
+it nothing; Learning Center pulls with its AS token
+(`TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN`).
 
 ## WhatsApp relinks itself
 
