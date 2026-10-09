@@ -135,8 +135,23 @@ export class MatrixAppserviceClient {
   }
 
   async resolveAlias(alias: string): Promise<MatrixRoomId> {
-    const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, {});
-    return aliasSchema.parse(response).room_id as MatrixRoomId;
+    const room = await this.findRoomByAlias(alias);
+    if (!room) throw new Error(`${alias} does not exist`);
+    return room;
+  }
+
+  /** The room an alias points to, or undefined when no room has it. */
+  async findRoomByAlias(alias: string): Promise<MatrixRoomId | undefined> {
+    const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, { allowNotFound: true });
+    return response === notFound ? undefined : (roomIdSchema.parse(response).room_id as MatrixRoomId);
+  }
+
+  /** A new room only the relay bot is in, reachable as `#<aliasLocalpart>:<server>`. */
+  async createPrivateRoom(aliasLocalpart: string): Promise<MatrixRoomId> {
+    const response = await this.call("POST", "/createRoom", {
+      body: { preset: "private_chat", room_alias_name: aliasLocalpart },
+    });
+    return roomIdSchema.parse(response).room_id as MatrixRoomId;
   }
 
   private async call(
@@ -185,7 +200,7 @@ export interface JsonObject {
 const notFound = Symbol("not found");
 
 const joinedRoomsSchema = z.object({ joined_rooms: z.array(z.string()) });
-const aliasSchema = z.object({ room_id: z.string() });
+const roomIdSchema = z.object({ room_id: z.string() });
 const stateSchema = z.array(
   z.object({
     type: z.string(),

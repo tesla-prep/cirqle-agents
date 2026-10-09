@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { startAppserviceServer } from "./appservice-server.js";
+import { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { registerLearningCenterAppservice } from "./learning-center-appservice.js";
@@ -34,7 +35,15 @@ const provisioning = {
 };
 const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
-const setup = new TeamRoomSetup(client, configuration, adminRoom, registry, staff, provisioning);
+const setup = new TeamRoomSetup(
+  client,
+  configuration,
+  adminRoom,
+  registry,
+  staff,
+  provisioning,
+  new BridgeCommandRooms(client, configuration),
+);
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
   accounts: registry,

@@ -54,6 +54,36 @@ ssh root@87.99.156.47 'cp /opt/team-messenger/prod/nginx/team-messenger.conf /et
 Directory joins the external network `team-messenger`, so this stack must be up
 before `docker compose up` in `/opt/cirqle-sso`.
 
+## Old relay messages (one-time, after the 2026-10-09 release)
+
+Before that release the relay bot set relay inside each chat, so 124 chats got
+`!wa set-relay <login>` and the bridge's «Messages sent by users who haven't
+logged in will now be relayed…» as their latest messages. Once the release is
+up, redact them as each bridge's bot. The bridges ignore their own bot's
+events, so nothing is posted back, and a second run finds nothing:
+
+```sh
+ssh root@87.99.156.47 'bash -s' <<'EOF'
+cd /opt/team-messenger/prod
+server=matrix.cirqlecirqle.com B=http://127.0.0.1:8008/_matrix/client/v3
+for bridge in whatsapp telegram; do
+  bot="@${bridge}bot:$server"
+  H="Authorization: Bearer $(sed -nE 's/^as_token: *"?([^"]+)"?$/\1/p' data/$bridge/registration.yaml)"
+  filter="{\"types\":[\"m.room.message\"],\"senders\":[\"@relay-bot:$server\",\"$bot\"]}"
+  for room in $(curl -s -H "$H" "$B/joined_rooms?user_id=$bot" | jq -r '.joined_rooms[]'); do
+    curl -s -G -H "$H" "$B/rooms/$room/messages" --data-urlencode "user_id=$bot" \
+      --data-urlencode dir=b --data-urlencode limit=100 --data-urlencode "filter=$filter" |
+      jq -r '.chunk[] | select((.content.body // "") | test("^!(wa|tg) set-relay |will now be relayed through")) | .event_id' |
+      while read -r event; do
+        curl -sf -X PUT -H "$H" -H "Content-Type: application/json" -d '{}' \
+          "$B/rooms/$room/redact/$(jq -rn --arg e "$event" '$e|@uri')/relay-cleanup-$(date +%s%N)?user_id=$(jq -rn --arg u "$bot" '$u|@uri')" >/dev/null &&
+          echo "redacted $event in $room"
+      done
+  done
+done
+EOF
+```
+
 ## First install (done 2026-10-06)
 
 1. A records `chat`, `matrix` and `connect` → 87.99.156.47 in Vercel.
@@ -160,11 +190,20 @@ an emergency login as `admin`, set it to `true`, run
 
 After editing `data/tuwunel.env`, run `docker compose up -d tuwunel`.
 
-Encryption is off: bridged chats are not encrypted, so they can be exported.
-nginx serves `/.well-known/matrix/client` with `io.element.e2ee.force_disable`,
-so Element never creates encryption keys and never asks to verify a device.
-Accounts that created keys before this (only `vchizhov`) still see «Confirm
-your digital identity» on a new device; the close button skips it.
+Bridged chats are unencrypted, so they can be exported. nginx serves
+`/.well-known/matrix/client` with `io.element.e2ee.default: false`, so rooms
+staff create start unencrypted too.
+
+Element (v1.12) shows «Verify this device» on every device the account's own
+cross-signing keys have not signed, encrypted rooms or not. On a person's first
+sign-in Element creates those keys and signs that device by itself; tuwunel
+accepts the first key upload without asking to sign in again. A second device
+of the same person opens with «Confirm your digital identity»: confirm it from
+the first device. Until 2026-10-09 the well-known also had `force_disable`,
+which made Element skip creating the keys, so no device could be verified and
+the prompt came back every two days. An account still without keys (on
+2026-10-09: `adubrovsky`) gets them, and a verified device, after one sign-out
+and sign-in.
 
 ## Limits worth knowing
 

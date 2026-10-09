@@ -92,9 +92,12 @@ contains the account owner, and only the owner's messages reach WhatsApp or
 Telegram. For every chat a bridge opens, the bot:
 
 1. joins it as the account owner;
-2. invites itself and sends `!wa set-relay <login>` / `!tg set-relay <login>`.
-   The bot is the only bridge admin, which is what lets it set relay for any
-   account. Staff messages then go out as the account, without a name prefix;
+2. sends `!wa doin <chat> set-relay <login>` / `!tg doin …` in its own room
+   with the bridge bot (`#relay-bot-whatsapp`, `#relay-bot-telegram`), so
+   neither the command nor the bridge's reply shows up in the chat. The bot is
+   the only bridge admin, which is what lets it set relay for any account in a
+   chat it is not in. Staff messages then go out as the account, without a
+   name prefix;
 3. invites every staff member and Learning Center's reader `@learning-center`
    as the owner and joins them through the tuwunel admin room
    (`force-join-room`), so nobody accepts invites;

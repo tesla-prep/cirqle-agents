@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { bridgedRoomKind, type RoomStateEvent } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
@@ -24,16 +25,17 @@ const relayMarkerSchema = z.object({ login: z.string() });
 /**
  * Makes a bridged chat usable by the team:
  *
- *   bridge invites owner ──> owner joins ──> portal? owner invites relay bot,
- *                                        │   relay bot (bridge admin) sends "set-relay <login>"
+ *   bridge invites owner ──> owner joins ──> portal? relay bot (bridge admin) has the bridge
+ *                                        │   "set-relay <login>" from its own command room
  *                                        └─> staff and Learning Center's reader invited by owner,
  *                                            joined by server admin
  *                                        └─> non-staff people removed by server admin
  *
  * The relay bot is the only bridge admin, so connecting a new account needs no
- * bridge config change. Spaces (one per account) get the same staff membership
- * so the account shows up in the sidebar. Read-only channels and the owner's
- * management room are left alone. A Telegram account's chat with Telegram
+ * bridge config change, and nothing about relay shows up in the chat itself.
+ * Spaces (one per account) get the same staff membership so the account shows
+ * up in the sidebar. Read-only channels and the owner's management room are
+ * left alone. A Telegram account's chat with Telegram
  * itself carries login codes, so everyone but the owner is removed from it.
  */
 export class TeamRoomSetup {
@@ -41,11 +43,12 @@ export class TeamRoomSetup {
 
   constructor(
     private readonly client: MatrixAppserviceClient,
-    private readonly team: { serverName: string; relayBotId: MatrixUserId },
+    private readonly team: { serverName: string },
     private readonly adminRoom: MatrixRoomId,
     private readonly registry: ConnectedAccountRegistry,
     private readonly staff: TeamStaffRegistry,
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
+    private readonly bridgeCommands: BridgeCommandRooms,
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -126,13 +129,7 @@ export class TeamRoomSetup {
     if (!login) return;
     const marker = relayMarkerSchema.safeParse(await this.client.roomAccountData(room, relayMarker, account.ownerId));
     if (marker.success && marker.data.login === login.id) return;
-    const relayBot = this.team.relayBotId;
-    const members = await this.client.members(room, account.ownerId);
-    if (!members.some(member => member.userId === relayBot && member.membership === "join")) {
-      await this.client.invite(room, relayBot, account.ownerId);
-      await this.client.join(room);
-    }
-    await this.client.sendText(room, `${account.bridge.commandPrefix} set-relay ${login.id}`);
+    await this.bridgeCommands.runIn(account.bridge, room, `set-relay ${login.id}`);
     await this.client.setRoomAccountData(room, relayMarker, account.ownerId, { login: login.id });
     console.log(`relay set in ${room} through ${login.name} (${account.ownerId})`);
   }
