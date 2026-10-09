@@ -33,6 +33,7 @@ const uidPattern = /^[a-z][a-z0-9._-]{2,31}$/;
  *   GET  /api/telegram/numbers                          every number with its status
  *   POST /api/telegram/numbers {phone, cloudPassword?}  adds a number, returns the QR link that connects it
  *   POST /api/telegram/numbers/<name>/connect-link      a new QR link, for a number that lost its connection
+ *   POST /api/telegram/numbers/<name>/cloud-password    the number's current cloud password, for an administrator
  *   GET  /api/telegram/teachers/<uid>                   the teacher's number, or null
  *   POST /api/telegram/teachers/<uid>/issue             gives a free number, returns the teacher's link
  *   POST /api/telegram/teachers/<uid>/link              a new link for the teacher
@@ -55,9 +56,16 @@ export async function handleTelegramNumberApi(
       sendJson(response, 200, { accountName, ...connectLink(accountName, options) });
       return;
     }
-    const numberLink = path.match(/^\/api\/telegram\/numbers\/(tg-\d{6,15})\/connect-link$/)?.[1];
-    if (numberLink && request.method === "POST") {
-      sendJson(response, 200, connectLink(telegramNumberAccountName(numberLink), options));
+    const numberAction = path.match(/^\/api\/telegram\/numbers\/(tg-\d{6,15})\/(connect-link|cloud-password)$/);
+    if (numberAction?.[1] && request.method === "POST") {
+      const accountName = telegramNumberAccountName(numberAction[1]);
+      sendJson(
+        response,
+        200,
+        numberAction[2] === "connect-link"
+          ? connectLink(accountName, options)
+          : { cloudPassword: await options.pool.cloudPasswordOf(accountName) },
+      );
       return;
     }
     const teacher = path.match(/^\/api\/telegram\/teachers\/([^/]+)(?:\/(issue|link|take-back))?$/);

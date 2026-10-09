@@ -47,7 +47,7 @@ registered once by hand, issued to one teacher at a time and taken back when
 they leave. Directory drives it (section «Telegram» and the teacher's card):
 
 ```text
-admin registers the number in the official Telegram app (any phone)
+admin registers the number in the official Telegram app (any phone, login email subscriptions@cirqleacademy.com)
    └─> Directory «Добавить номер» ──> QR link ──> bridge session (chats in Element)
          └─> service session signs in with a code from the bridge's "Telegram" chat (777000),
              sets a cloud password only the server knows, hides the number, school name and logo
@@ -80,6 +80,7 @@ Directory API for the pool, with the same bearer token:
 | `GET /api/telegram/numbers` | every number with `status`, `teacher`, `username`, `devices`, `endsDevicesAt`, `problem` |
 | `POST /api/telegram/numbers` with `{"phone": "+447700900123", "cloudPassword": "…"}` | adds the number (`tg-<digits>`); returns the QR link `{url, expiresAt}`. The password only if the account already has one |
 | `POST /api/telegram/numbers/tg-<digits>/connect-link` | a new QR link |
+| `POST /api/telegram/numbers/tg-<digits>/cloud-password` | `{"cloudPassword": "…"}`, the current one (null before setup); Directory shows it to administrators and logs who looked |
 | `GET /api/telegram/teachers/{uid}` | `{"number": … or null}` |
 | `POST /api/telegram/teachers/{uid}/issue` with `{"firstName", "lastName", "photoJpegBase64"}` | a free number under the teacher's name; `{number, url, expiresAt}`; 409 with the reason when none is free |
 | `POST /api/telegram/teachers/{uid}/link` | a new link for the teacher (expired, signed out, another device) |
