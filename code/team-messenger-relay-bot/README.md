@@ -40,6 +40,51 @@ Directory also gives the person the Keycloak realm role `team-messenger`,
 which is what lets them sign in to Element; this bot only decides which chats
 they are in.
 
+## Teacher Telegram numbers
+
+Teachers work from Telegram accounts the school owns: numbers from SMSPool,
+registered once by hand, issued to one teacher at a time and taken back when
+they leave. Directory drives it (section «Telegram» and the teacher's card):
+
+```text
+admin registers the number in the official Telegram app (any phone)
+   └─> Directory «Добавить номер» ──> QR link ──> bridge session (chats in Element)
+         └─> service session signs in with a code from the bridge's "Telegram" chat (777000),
+             sets a cloud password only the server knows, hides the number, school name and logo
+Directory «Выдать номер» ──> teacher's name, bio, Directory photo, username `anna_cirqle`; link for the teacher
+teacher opens /teacher/<link> ──> Start ──> password off (an hour at most) ──> number and login code on the page
+   └─> teacher's device appears ──> device confirmed, password back
+Directory «Забрать номер» ──> school profile; the teacher's devices ended once the service session is a day old
+```
+
+- Telegram lets a session end other sessions only 24 hours after it signed in.
+  Taking a number back that soon shows `taking-back` until the periodic check
+  (`TEAM_MESSENGER_TELEGRAM_CHECK_INTERVAL_MS`, 5 minutes) can end the devices.
+- After 24 hours the teacher's own session could end ours too; Telegram has no
+  way to forbid it. The number then shows `disconnected`. If only the service
+  session went, it signs in again by itself; if the bridge went too, a new QR
+  link has to be scanned on a device where the account is open, and the
+  connection page fills in the cloud password itself.
+- The service session and the cloud password are stored in the relay bot's
+  account data (`com.cirqle.team_messenger.telegram_numbers`), sealed with
+  `TEAM_MESSENGER_TELEGRAM_SECRETS_KEY`. Losing that key means signing every
+  number in again with its cloud password, which nobody knows: keep it.
+- The account's chat with Telegram itself carries login codes. Staff and
+  Learning Center's reader are kept out of it, so codes reach neither Element
+  nor GBrain; the teacher's page reads them as the account owner.
+
+Directory API for the pool, with the same bearer token:
+
+| Request | Result |
+| --- | --- |
+| `GET /api/telegram/numbers` | every number with `status`, `teacher`, `username`, `devices`, `endsDevicesAt`, `problem` |
+| `POST /api/telegram/numbers` with `{"phone": "+447700900123", "cloudPassword": "…"}` | adds the number (`tg-<digits>`); returns the QR link `{url, expiresAt}`. The password only if the account already has one |
+| `POST /api/telegram/numbers/tg-<digits>/connect-link` | a new QR link |
+| `GET /api/telegram/teachers/{uid}` | `{"number": … or null}` |
+| `POST /api/telegram/teachers/{uid}/issue` with `{"firstName", "lastName", "photoJpegBase64"}` | a free number under the teacher's name; `{number, url, expiresAt}`; 409 with the reason when none is free |
+| `POST /api/telegram/teachers/{uid}/link` | a new link for the teacher (expired, signed out, another device) |
+| `POST /api/telegram/teachers/{uid}/take-back` | `{"takenBack": true}` |
+
 ## Making chats usable by the team
 
 mautrix bridges are built for one person per account: a bridged chat only

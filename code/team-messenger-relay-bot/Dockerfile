@@ -16,5 +16,6 @@ ENV NODE_ENV=production
 COPY --from=build /repo/node_modules node_modules
 COPY --from=build /repo/code/team-messenger-relay-bot/package.json ./
 COPY --from=build /repo/code/team-messenger-relay-bot/dist dist
+COPY code/team-messenger-relay-bot/assets assets
 USER node
 CMD ["node", "dist/main.js"]

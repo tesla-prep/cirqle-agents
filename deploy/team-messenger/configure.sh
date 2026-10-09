@@ -98,6 +98,11 @@ keep_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL "$WHATSAPP_PROVISIONING_URL"
 # Bridges generate their provisioning secrets; keep the bot in sync with them.
 set_env TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET "$(yq '.provisioning.shared_secret' telegram/config.yaml)"
 set_env TEAM_MESSENGER_WHATSAPP_PROVISIONING_SECRET "$(yq '.provisioning.shared_secret' whatsapp/config.yaml)"
+# Teacher number pool: service sessions sign in with the bridge's Telegram app;
+# the key seals their sessions and cloud passwords on the homeserver.
+set_env TEAM_MESSENGER_TELEGRAM_API_ID "$(yq '.network.api_id' telegram/config.yaml)"
+set_env TEAM_MESSENGER_TELEGRAM_API_HASH "$(yq '.network.api_hash' telegram/config.yaml)"
+keep_env TEAM_MESSENGER_TELEGRAM_SECRETS_KEY "$(openssl rand -hex 32)"
 chmod 600 data/relay-bot.env
 # shellcheck disable=SC1091
 . data/relay-bot.env

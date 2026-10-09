@@ -135,4 +135,6 @@ test("classifies bridged rooms by what the account owner can do there", async ()
     "other",
   );
   assert.equal(bridgedRoomKind([create], owner), "other");
+  const telegram = { type: "m.room.member", state_key: `@telegram_777000:${server}`, content: {} };
+  assert.equal(bridgedRoomKind([create, bridge, telegram], owner), "telegram-service-chat");
 });
