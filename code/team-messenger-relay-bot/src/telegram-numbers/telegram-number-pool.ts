@@ -282,6 +282,13 @@ export class TelegramNumberPool {
     return (record && this.open(record).cloudPassword) ?? undefined;
   }
 
+  /** The number's current cloud password, for Directory's «Показать облачный пароль»; null until the server set one. */
+  async cloudPasswordOf(accountName: TelegramNumberAccountName): Promise<string | null> {
+    const record = await this.options.records.get(accountName);
+    if (!record) throw new TelegramNumberPoolError("Номер не найден.");
+    return this.open(record).cloudPassword;
+  }
+
   /** The bridge logged an account in: if it is a pool number, its service session signs in right away. */
   accountConnected(owner: MatrixUserId): void {
     const parsed = parseAccountOwnerId(owner, this.options.serverName);
