@@ -70,7 +70,11 @@ for bridge in whatsapp telegram; do
   bot="@${bridge}bot:$server"
   H="Authorization: Bearer $(sed -nE 's/^as_token: *"?([^"]+)"?$/\1/p' data/$bridge/registration.yaml)"
   filter="{\"types\":[\"m.room.message\"],\"senders\":[\"@relay-bot:$server\",\"$bot\"]}"
+  # the relay bot's own command room for this bridge keeps its replies
+  skip=$(curl -s -H "Authorization: Bearer $(sed -n 's/^TEAM_MESSENGER_AS_TOKEN=//p' data/relay-bot.env)" \
+    "$B/user/@relay-bot:$server/account_data/com.cirqle.team_messenger.bridge_command_room.$bridge" | jq -r '.roomId // empty')
   for room in $(curl -s -H "$H" "$B/joined_rooms?user_id=$bot" | jq -r '.joined_rooms[]'); do
+    [ "$room" = "$skip" ] && continue
     curl -s -G -H "$H" "$B/rooms/$room/messages" --data-urlencode "user_id=$bot" \
       --data-urlencode dir=b --data-urlencode limit=100 --data-urlencode "filter=$filter" |
       jq -r '.chunk[] | select((.content.body // "") | test("^!(wa|tg) set-relay |will now be relayed through")) | .event_id' |
