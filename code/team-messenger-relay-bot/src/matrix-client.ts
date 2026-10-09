@@ -135,22 +135,16 @@ export class MatrixAppserviceClient {
   }
 
   async resolveAlias(alias: string): Promise<MatrixRoomId> {
-    const room = await this.findRoomByAlias(alias);
-    if (!room) throw new Error(`${alias} does not exist`);
-    return room;
+    const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, {});
+    return roomIdSchema.parse(response).room_id as MatrixRoomId;
   }
 
-  /** The room an alias points to, or undefined when no room has it. */
-  async findRoomByAlias(alias: string): Promise<MatrixRoomId | undefined> {
-    const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, { allowNotFound: true });
-    return response === notFound ? undefined : (roomIdSchema.parse(response).room_id as MatrixRoomId);
-  }
-
-  /** A new room only the relay bot is in, reachable as `#<aliasLocalpart>:<server>`. */
-  async createPrivateRoom(aliasLocalpart: string): Promise<MatrixRoomId> {
-    const response = await this.call("POST", "/createRoom", {
-      body: { preset: "private_chat", room_alias_name: aliasLocalpart },
-    });
+  /**
+   * A new room only the relay bot is in. No alias: tuwunel lets an appservice
+   * create aliases only in its own alias namespace, and the relay bot has none.
+   */
+  async createPrivateRoom(name: string): Promise<MatrixRoomId> {
+    const response = await this.call("POST", "/createRoom", { body: { preset: "private_chat", name } });
     return roomIdSchema.parse(response).room_id as MatrixRoomId;
   }
 

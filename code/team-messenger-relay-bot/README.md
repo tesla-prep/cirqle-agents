@@ -93,8 +93,9 @@ Telegram. For every chat a bridge opens, the bot:
 
 1. joins it as the account owner;
 2. sends `!wa doin <chat> set-relay <login>` / `!tg doin …` in its own room
-   with the bridge bot (`#relay-bot-whatsapp`, `#relay-bot-telegram`), so
-   neither the command nor the bridge's reply shows up in the chat. The bot is
+   with the bridge bot (account data
+   `com.cirqle.team_messenger.bridge_command_room.<bridge>`), so neither the
+   command nor the bridge's reply shows up in the chat. The bot is
    the only bridge admin, which is what lets it set relay for any account in a
    chat it is not in. Staff messages then go out as the account, without a
    name prefix;

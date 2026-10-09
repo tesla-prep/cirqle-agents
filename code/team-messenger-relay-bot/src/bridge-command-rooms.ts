@@ -1,14 +1,20 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { z } from "zod";
+
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import type { Bridge, BridgeName, MatrixRoomId, MatrixUserId } from "./matrix-ids.js";
+
+/** Relay bot's account data, one type per bridge: the room it gives that bridge commands in. */
+const commandRoomType = (bridge: BridgeName) => `com.cirqle.team_messenger.bridge_command_room.${bridge}`;
+const commandRoomSchema = z.object({ roomId: z.string() });
 
 /**
  * One private room per bridge where the relay bot gives the bridge bot
  * commands, so neither the command nor the bridge's reply lands in a chat
  * staff read:
  *
- *   relay bot ── "!wa doin <chat> set-relay <login>" ──> #relay-bot-whatsapp:<server>
+ *   relay bot ── "!wa doin <chat> set-relay <login>" ──> its WhatsApp command room
  *                       bridge bot runs it for <chat> and replies here <──┘
  *
  * The relay bot is a bridge admin, so `doin` works without it being in <chat>.
@@ -18,7 +24,7 @@ export class BridgeCommandRooms {
 
   constructor(
     private readonly client: MatrixAppserviceClient,
-    private readonly team: { serverName: string; relayBotId: MatrixUserId },
+    private readonly team: { relayBotId: MatrixUserId },
   ) {}
 
   async runIn(bridge: Bridge, chat: MatrixRoomId, command: string): Promise<void> {
@@ -36,10 +42,12 @@ export class BridgeCommandRooms {
   }
 
   private async openCommandRoom(bridge: Bridge): Promise<MatrixRoomId> {
-    const aliasLocalpart = `relay-bot-${bridge.name}`;
-    const room =
-      (await this.client.findRoomByAlias(`#${aliasLocalpart}:${this.team.serverName}`)) ??
-      (await this.client.createPrivateRoom(aliasLocalpart));
+    const known = commandRoomSchema.safeParse(await this.client.ownAccountData(commandRoomType(bridge.name)));
+    let room = known.success ? (known.data.roomId as MatrixRoomId) : undefined;
+    if (!room) {
+      room = await this.client.createPrivateRoom(`${bridge.name} bridge commands`);
+      await this.client.setOwnAccountData(commandRoomType(bridge.name), { roomId: room });
+    }
     // The bridge bot joins on its own when invited; a command sent before that never reaches the bridge.
     for (let attempt = 0; attempt < 30; attempt++) {
       const members = await this.client.members(room, this.team.relayBotId);
