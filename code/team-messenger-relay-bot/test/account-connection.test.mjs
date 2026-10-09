@@ -130,6 +130,9 @@ const environment = {
   TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET: "t".repeat(32),
   TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL: "http://127.0.0.1:29318/",
   TEAM_MESSENGER_WHATSAPP_PROVISIONING_SECRET: "w".repeat(32),
+  TEAM_MESSENGER_TELEGRAM_API_ID: "35531642",
+  TEAM_MESSENGER_TELEGRAM_API_HASH: "0123456789abcdef0123456789abcdef",
+  TEAM_MESSENGER_TELEGRAM_SECRETS_KEY: "ab".repeat(32),
   TEAM_MESSENGER_CONNECTION_SECRET: secret,
   TEAM_MESSENGER_CONNECTION_PUBLIC_URL: "https://connect.example.com/",
   TEAM_MESSENGER_ADMIN_API_TOKEN: "d".repeat(40),
@@ -143,9 +146,13 @@ test("configuration covers both bridges, the connection page and the staff list"
   assert.equal(configuration.connection.publicUrl, "https://connect.example.com");
   assert.equal(configuration.connection.listen.port, 9020);
   assert.deepEqual([...configuration.initialStaff], ["@anna:messenger.test", "@petr:messenger.test"]);
+  assert.deepEqual(configuration.telegramNumbers.app, { apiId: 35531642, apiHash: "0123456789abcdef0123456789abcdef" });
+  assert.equal(configuration.telegramNumbers.secretsKey.length, 32);
+  assert.equal(configuration.telegramNumbers.checkIntervalMs, 300_000);
 });
 
 test("configuration refuses a short admin API token or a malformed staff id", () => {
   assert.throws(() => loadRelayBotConfiguration({ ...environment, TEAM_MESSENGER_ADMIN_API_TOKEN: "short" }));
   assert.throws(() => loadRelayBotConfiguration({ ...environment, TEAM_MESSENGER_STAFF: "anna" }));
+  assert.throws(() => loadRelayBotConfiguration({ ...environment, TEAM_MESSENGER_TELEGRAM_SECRETS_KEY: "ab".repeat(16) }));
 });

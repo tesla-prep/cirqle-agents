@@ -1,10 +1,10 @@
-import { timingSafeEqual } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 
 import QRCode from "qrcode";
 import { z } from "zod";
 
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import { createRelinkToken, readRelinkToken, type WhatsAppRelink } from "../whatsapp-relink.js";
 import {
@@ -21,6 +21,8 @@ import {
 import { createConnectionToken, readConnectionToken } from "./connection-link.js";
 import { invalidLinkHtml, connectionPageHtml } from "./connection-page.js";
 import { connectionViewFor, type ConnectionView } from "./connection-view.js";
+import { bearerMatches, readBody, send, sendJson } from "./http-exchange.js";
+import { handleTeacherSignIn, handleTelegramNumberApi } from "./telegram-number-routes.js";
 
 export interface ConnectionServerOptions {
   host: string;
@@ -35,7 +37,10 @@ export interface ConnectionServerOptions {
   staff: TeamStaffRegistry;
   /** Called after Directory grants or revokes someone, so their chats change right away. */
   onStaffChanged: (userId: MatrixUserId, granted: boolean) => void;
+  /** Called when the bridge logs an account in through the page. */
+  onConnected: (owner: MatrixUserId) => void;
   relink: WhatsAppRelink;
+  telegramNumbers: TelegramNumberPool;
 }
 
 /**
@@ -46,12 +51,19 @@ export interface ConnectionServerOptions {
  *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
  *   /api/staff...      Directory (bearer token): who sees every connected account
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
+ *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
+ *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
  *
  * Relay and staff access are set up afterwards by the relay bot when the bridge
  * opens the account's chats.
  */
 export function startConnectionServer(options: ConnectionServerOptions): Server {
   const pendingLogins = new Map<MatrixUserId, BridgeLoginStep>();
+  const telegramNumberRoutes = {
+    pool: options.telegramNumbers,
+    publicUrl: options.publicUrl,
+    connectionSecret: options.connectionSecret,
+  };
   const ownerOf = (bridge: BridgeName, accountName: string) =>
     accountOwnerId(bridge, accountName, options.serverName);
 
@@ -70,6 +82,11 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       }
       // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
       send(response, 200, "text/plain; charset=utf-8", options.relink.pendingCode(ownerOf("whatsapp", accountName)) ?? "");
+      return;
+    }
+    const teacherRoute = path.match(/^\/teacher\/([A-Za-z0-9_.-]+)(\/status|\/start)?$/);
+    if (teacherRoute?.[1]) {
+      await handleTeacherSignIn(request, response, teacherRoute[1], teacherRoute[2], telegramNumberRoutes);
       return;
     }
     const route = path.match(/^\/connect\/([A-Za-z0-9_.-]+)(\/start|\/next)?$/);
@@ -129,7 +146,15 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     provisioning: BridgeProvisioningClient,
     owner: MatrixUserId,
     step: BridgeLoginStep,
+    passwordFilled = false,
   ): Promise<ConnectionView> {
+    // Once only: if the bridge asks again, the stored password is wrong and the person sees the field.
+    const passwordField = passwordFilled ? undefined : step.user_input?.fields.find(field => field.type === "password");
+    const password = passwordField && (await options.telegramNumbers.cloudPasswordFor(owner));
+    if (passwordField && password) {
+      const next = await provisioning.continueLogin(owner, step, { [passwordField.id]: password });
+      return remember(provisioning, owner, next, true);
+    }
     if (step.type !== "complete") {
       pendingLogins.set(owner, step);
       return connectionViewFor(step);
@@ -137,12 +162,17 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     pendingLogins.delete(owner);
     const [login] = await provisioning.logins(owner);
     console.log(`${owner} connected as ${login?.name ?? "?"}`);
+    options.onConnected(owner);
     return { state: "connected", accountName: login?.name ?? "" };
   }
 
   async function handleAdminApi(request: IncomingMessage, response: ServerResponse, path: string) {
     if (!bearerMatches(request, options.adminApiToken)) {
       sendJson(response, 401, { error: "unauthorized" });
+      return;
+    }
+    if (path.startsWith("/api/telegram/")) {
+      await handleTelegramNumberApi(request, response, path, telegramNumberRoutes);
       return;
     }
     if (request.method === "GET" && path === "/api/accounts") {
@@ -230,39 +260,4 @@ type ConnectionWireView = Exclude<ConnectionView, { state: "scan" }> | { state: 
 async function toWire(view: ConnectionView): Promise<ConnectionWireView> {
   if (view.state !== "scan") return view;
   return { state: "scan", qrSvg: await QRCode.toString(view.qrData, { type: "svg", margin: 1 }) };
-}
-
-function bearerMatches(request: IncomingMessage, token: string): boolean {
-  const received = Buffer.from((request.headers.authorization ?? "").replace(/^Bearer /, ""));
-  const expected = Buffer.from(token);
-  return received.length === expected.length && timingSafeEqual(received, expected);
-}
-
-async function readBody(request: IncomingMessage): Promise<string> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of request) {
-    size += (chunk as Buffer).length;
-    if (size > 16 * 1024) throw new Error("request body too large");
-    chunks.push(chunk as Buffer);
-  }
-  return Buffer.concat(chunks).toString("utf8");
-}
-
-function sendJson(response: ServerResponse, status: number, body: object): void {
-  send(response, status, "application/json", JSON.stringify(body));
-}
-
-function send(response: ServerResponse, status: number, contentType: string, body: string): void {
-  if (response.headersSent) return;
-  response
-    .writeHead(status, {
-      "Content-Type": contentType,
-      "Cache-Control": "no-store",
-      // The link itself is the credential; keep it out of other sites' logs.
-      "Referrer-Policy": "no-referrer",
-      "Content-Security-Policy":
-        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:",
-    })
-    .end(body);
 }

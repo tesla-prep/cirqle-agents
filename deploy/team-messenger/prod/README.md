@@ -39,7 +39,7 @@ From the repository root:
 rsync -a deploy/team-messenger/configure.sh root@87.99.156.47:/opt/team-messenger/
 rsync -a deploy/team-messenger/prod/{compose.yaml,element-config.json,nginx} root@87.99.156.47:/opt/team-messenger/prod/
 rsync -a package.json package-lock.json root@87.99.156.47:/opt/team-messenger/prod/release/
-rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfig.json,src} \
+rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfig.json,src,assets} \
   root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-relay-bot/
 ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot && docker compose up -d'
 ```
@@ -104,6 +104,29 @@ Learning Center reads `TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN` from the
 mode-0400 file named by its `LEARNING_CENTER_TEAM_MESSENGER_AS_TOKEN_PATH`, with
 `LEARNING_CENTER_TEAM_MESSENGER_HOMESERVER_URL=https://matrix.cirqlecirqle.com`.
 Check the registration in `#admins` with `!admin appservices show learning-center`.
+
+## Teacher Telegram numbers
+
+One-time, before the first relay bot release with the number pool: the service
+sessions sign in with the bridge's Telegram app, and their secrets are sealed
+with a key of the relay bot's own (added by hand for the same reason as above):
+
+```sh
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && f=data/relay-bot.env
+  id=$(grep -oE "api_id: *[0-9]+" data/telegram/config.yaml | grep -oE "[0-9]+")
+  hash=$(grep -oE "api_hash: *\"?[0-9a-f]{32}" data/telegram/config.yaml | grep -oE "[0-9a-f]{32}")
+  grep -q ^TEAM_MESSENGER_TELEGRAM_API_ID= $f || echo TEAM_MESSENGER_TELEGRAM_API_ID=$id >> $f
+  grep -q ^TEAM_MESSENGER_TELEGRAM_API_HASH= $f || echo TEAM_MESSENGER_TELEGRAM_API_HASH=$hash >> $f
+  grep -q ^TEAM_MESSENGER_TELEGRAM_SECRETS_KEY= $f || echo TEAM_MESSENGER_TELEGRAM_SECRETS_KEY=$(openssl rand -hex 32) >> $f'
+```
+
+`TEAM_MESSENGER_TELEGRAM_SECRETS_KEY` opens every number's service session and
+cloud password; nobody else knows those passwords, so losing the key means
+re-registering the numbers. Keep a copy of it in Vaultwarden.
+
+After the release, add the numbers already connected (the first one is
++447877300139) in Directory → «Telegram» → «Добавить номер»: the bridge is
+connected, so the service session signs in within a minute.
 
 ## Sign-in
 

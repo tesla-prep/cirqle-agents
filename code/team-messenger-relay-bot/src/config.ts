@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import { relayBotId, type BridgeName, type MatrixUserId } from "./matrix-ids.js";
+import type { TelegramApp } from "./telegram-numbers/telegram-service-session.js";
 
 export interface RelayBotConfiguration {
   homeserverUrl: string;
@@ -17,6 +18,8 @@ export interface RelayBotConfiguration {
   reconcileIntervalMs: number;
   relinkCheckIntervalMs: number;
   bridgeProvisioning: Record<BridgeName, { url: string; secret: string }>;
+  /** The teacher number pool: the bridge's Telegram app, the key sealing service sessions, the check interval. */
+  telegramNumbers: { app: TelegramApp; secretsKey: Buffer; checkIntervalMs: number };
   connection: {
     secret: string;
     publicUrl: string;
@@ -44,6 +47,10 @@ const environmentSchema = z.object({
   TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET: z.string().min(16),
   TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL: baseUrl,
   TEAM_MESSENGER_WHATSAPP_PROVISIONING_SECRET: z.string().min(16),
+  TEAM_MESSENGER_TELEGRAM_API_ID: z.coerce.number().int().positive(),
+  TEAM_MESSENGER_TELEGRAM_API_HASH: z.string().regex(/^[0-9a-f]{32}$/),
+  TEAM_MESSENGER_TELEGRAM_SECRETS_KEY: z.string().regex(/^[0-9a-f]{64}$/),
+  TEAM_MESSENGER_TELEGRAM_CHECK_INTERVAL_MS: z.coerce.number().int().positive().default(300_000),
   TEAM_MESSENGER_CONNECTION_SECRET: z.string().min(32),
   TEAM_MESSENGER_CONNECTION_PUBLIC_URL: baseUrl,
   TEAM_MESSENGER_ADMIN_API_TOKEN: z.string().min(32),
@@ -84,6 +91,11 @@ export function loadRelayBotConfiguration(
         url: env.TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL,
         secret: env.TEAM_MESSENGER_WHATSAPP_PROVISIONING_SECRET,
       },
+    },
+    telegramNumbers: {
+      app: { apiId: env.TEAM_MESSENGER_TELEGRAM_API_ID, apiHash: env.TEAM_MESSENGER_TELEGRAM_API_HASH },
+      secretsKey: Buffer.from(env.TEAM_MESSENGER_TELEGRAM_SECRETS_KEY, "hex"),
+      checkIntervalMs: env.TEAM_MESSENGER_TELEGRAM_CHECK_INTERVAL_MS,
     },
     connection: {
       secret: env.TEAM_MESSENGER_CONNECTION_SECRET,

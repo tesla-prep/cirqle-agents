@@ -33,7 +33,8 @@ const relayMarkerSchema = z.object({ login: z.string() });
  * The relay bot is the only bridge admin, so connecting a new account needs no
  * bridge config change. Spaces (one per account) get the same staff membership
  * so the account shows up in the sidebar. Read-only channels and the owner's
- * management room are left alone.
+ * management room are left alone. A Telegram account's chat with Telegram
+ * itself carries login codes, so everyone but the owner is removed from it.
  */
 export class TeamRoomSetup {
   private readonly roomQueues = new Map<MatrixRoomId, Promise<void>>();
@@ -100,7 +101,7 @@ export class TeamRoomSetup {
     if (kind === "portal") await this.ensureRelay(account, room);
     const plan = planStaffMembership(
       await this.client.members(room, account.ownerId),
-      staff,
+      kind === "telegram-service-chat" ? new Set() : staff,
       this.team.serverName,
     );
     for (const userId of plan.invite) await this.client.invite(room, userId, account.ownerId);

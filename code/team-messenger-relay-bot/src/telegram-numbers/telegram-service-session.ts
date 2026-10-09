@@ -1,0 +1,223 @@
+import { Long, MemoryStorage, tl } from "@mtcute/core";
+import { TelegramClient } from "@mtcute/node";
+
+/** The bridge's Telegram app (my.telegram.org); the service session signs in with the same one. */
+export interface TelegramApp {
+  apiId: number;
+  apiHash: string;
+}
+
+/** A device signed in to the account, as Telegram lists it, without our own service session. */
+export interface TelegramDevice {
+  hash: string;
+  /** "Samsung Galaxy S23 · Telegram Android" */
+  name: string;
+  /** Signed in with our app: the bridge. Everything else is a phone or computer of a person. */
+  ours: boolean;
+  createdAt: Date;
+}
+
+/** Whether the cloud password is the one the server stored, missing, or someone else's. */
+export type CloudPasswordState = "ours" | "none" | "foreign";
+
+/** Telegram ended the service session: the teacher terminated it, or the account was deleted or banned. */
+export class TelegramSessionRevokedError extends Error {}
+
+/** A session younger than 24 hours may not end other sessions. */
+export class TelegramSessionTooFreshError extends Error {}
+
+/** The account has a cloud password the server does not know, so the service session cannot sign in. */
+export class CloudPasswordUnknownError extends Error {}
+
+/** How the service session shows up in the account's device list. */
+const serviceDeviceModel = "CIRQLE Directory";
+
+function newClient(app: TelegramApp): TelegramClient {
+  return new TelegramClient({
+    apiId: app.apiId,
+    apiHash: app.apiHash,
+    storage: new MemoryStorage(),
+    disableUpdates: true,
+    logLevel: 1,
+    initConnectionOptions: { deviceModel: serviceDeviceModel, appVersion: "1.0", systemVersion: "server" },
+  });
+}
+
+/**
+ * Signs a new service session in. Telegram sends the code to the account's
+ * other sessions, so `readCode` finds it in the bridge's "Telegram" chat:
+ *
+ *   sendCode ──> Telegram ──> bridge session ──> chat 777000 in Matrix ──> readCode ──> signIn [──> cloud password]
+ */
+export async function signInServiceSession(
+  app: TelegramApp,
+  phone: string,
+  readCode: (since: Date) => Promise<string | undefined>,
+  cloudPassword: string | null,
+): Promise<string> {
+  const client = newClient(app);
+  try {
+    const since = new Date(Date.now() - 5_000);
+    const sent = await client.sendCode({ phone });
+    if (!("phoneCodeHash" in sent)) throw new Error("sendCode returned a user for a fresh session");
+    let code: string | undefined;
+    for (let attempt = 0; attempt < 40 && !code; attempt++) {
+      await new Promise(resolve => setTimeout(resolve, 3_000));
+      code = await readCode(since);
+    }
+    if (!code) throw new Error("the login code did not reach the bridge's Telegram chat within 2 minutes");
+    try {
+      await client.signIn({ phone, phoneCodeHash: sent.phoneCodeHash, phoneCode: code });
+    } catch (error) {
+      if (!tl.RpcError.is(error, "SESSION_PASSWORD_NEEDED")) throw error;
+      if (!cloudPassword) throw new CloudPasswordUnknownError("the account has a cloud password");
+      await client.checkPassword(cloudPassword);
+    }
+    return await client.exportSession();
+  } finally {
+    await client.destroy();
+  }
+}
+
+/** One connection to a pool account as its service session; close it when done. */
+export class TelegramServiceConnection {
+  private constructor(
+    private readonly client: TelegramClient,
+    private readonly app: TelegramApp,
+  ) {}
+
+  static async open(app: TelegramApp, session: string): Promise<TelegramServiceConnection> {
+    const client = newClient(app);
+    await client.importSession(session);
+    return new TelegramServiceConnection(client, app);
+  }
+
+  async close(): Promise<void> {
+    await this.client.destroy();
+  }
+
+  async devices(): Promise<TelegramDevice[]> {
+    const { authorizations } = await this.call(() => this.client.call({ _: "account.getAuthorizations" }));
+    return authorizations
+      .filter(authorization => !authorization.current)
+      .map(authorization => ({
+        hash: authorization.hash.toString(),
+        name: [authorization.deviceModel, authorization.appName].filter(Boolean).join(" · "),
+        ours: authorization.apiId === this.app.apiId,
+        createdAt: new Date(authorization.dateCreated * 1000),
+      }));
+  }
+
+  async endDevice(device: TelegramDevice): Promise<void> {
+    try {
+      await this.call(() => this.client.call({ _: "account.resetAuthorization", hash: Long.fromString(device.hash) }));
+    } catch (error) {
+      if (tl.RpcError.is(error, "FRESH_RESET_AUTHORISATION_FORBIDDEN")) throw new TelegramSessionTooFreshError();
+      throw error;
+    }
+  }
+
+  /** Answers Telegram's "is this you?" for a teacher's new sign-in, so it is not left half-trusted. */
+  async confirmDevice(device: TelegramDevice): Promise<void> {
+    await this.call(() =>
+      this.client.call({ _: "account.changeAuthorizationSettings", hash: Long.fromString(device.hash), confirmed: true }),
+    );
+  }
+
+  async cloudPasswordState(stored: string | null): Promise<CloudPasswordState> {
+    const password = await this.call(() => this.client.call({ _: "account.getPassword" }));
+    if (!password.hasPassword) return "none";
+    if (!stored) return "foreign";
+    try {
+      const check = await this.client.computeSrpParams(password, stored);
+      await this.call(() => this.client.call({ _: "account.getPasswordSettings", password: check }));
+      return "ours";
+    } catch (error) {
+      if (tl.RpcError.is(error, "PASSWORD_HASH_INVALID")) return "foreign";
+      throw error;
+    }
+  }
+
+  async enableCloudPassword(password: string): Promise<void> {
+    // An empty hint, not a missing one: mtcute serializes `undefined` as a broken string.
+    await this.call(() => this.client.enableCloudPassword({ password, hint: "" }));
+  }
+
+  async removeCloudPassword(password: string): Promise<void> {
+    await this.call(() => this.client.removeCloudPassword(password));
+  }
+
+  /** Telegram's 2025 account freeze shows up as `freeze_since_date` in the app config. */
+  async isFrozen(): Promise<boolean> {
+    const appConfig = await this.call(() => this.client.call({ _: "help.getAppConfig", hash: 0 }));
+    if (appConfig._ !== "help.appConfig" || appConfig.config._ !== "jsonObject") return false;
+    return appConfig.config.value.some(entry => entry.key === "freeze_since_date");
+  }
+
+  async username(): Promise<string | null> {
+    const me = await this.call(() => this.client.getMe());
+    return me.username;
+  }
+
+  async setProfile(profile: { firstName: string; lastName: string; bio: string }): Promise<void> {
+    await this.call(() => this.client.updateProfile(profile));
+  }
+
+  /**
+   * Takes the first free username of the candidates. When none is free the
+   * account is left without one, so a former teacher's username never stays on it.
+   */
+  async setUsername(candidates: string[]): Promise<string | null> {
+    for (const username of candidates) {
+      try {
+        await this.call(() => this.client.setMyUsername(username));
+        return username;
+      } catch (error) {
+        if (tl.RpcError.is(error, "USERNAME_NOT_MODIFIED")) return username;
+        const taken = ["USERNAME_OCCUPIED", "USERNAME_INVALID", "USERNAME_PURCHASE_AVAILABLE"];
+        if (!(error instanceof tl.RpcError && taken.includes(error.text))) throw error;
+      }
+    }
+    await this.call(() => this.client.setMyUsername(null)).catch(error => {
+      if (!tl.RpcError.is(error, "USERNAME_NOT_MODIFIED")) throw error;
+    });
+    return null;
+  }
+
+  /** Deletes every profile photo and sets this one. */
+  async replacePhoto(jpeg: Uint8Array): Promise<void> {
+    const photos = await this.call(() => this.client.getProfilePhotos("me"));
+    if (photos.length) await this.call(() => this.client.deleteProfilePhotos(photos.map(photo => photo.inputPhoto)));
+    const file = await this.call(() => this.client.uploadFile({ file: jpeg, fileName: "photo.jpg", fileMime: "image/jpeg" }));
+    await this.call(() => this.client.call({ _: "photos.uploadProfilePhoto", file: file.inputFile }));
+  }
+
+  /** Parents see the teacher's name and username, never the pool number. */
+  async hidePhoneNumber(): Promise<void> {
+    await this.call(() =>
+      this.client.call({
+        _: "account.setPrivacy",
+        key: { _: "inputPrivacyKeyPhoneNumber" },
+        rules: [{ _: "inputPrivacyValueDisallowAll" }],
+      }),
+    );
+    await this.call(() =>
+      this.client.call({
+        _: "account.setPrivacy",
+        key: { _: "inputPrivacyKeyAddedByPhone" },
+        rules: [{ _: "inputPrivacyValueAllowContacts" }],
+      }),
+    );
+  }
+
+  private async call<Response>(request: () => Promise<Response>): Promise<Response> {
+    try {
+      return await request();
+    } catch (error) {
+      if (error instanceof tl.RpcError && error.code === tl.RpcError.UNAUTHORIZED) {
+        throw new TelegramSessionRevokedError(error.text);
+      }
+      throw error;
+    }
+  }
+}

@@ -95,6 +95,21 @@ export class MatrixAppserviceClient {
     }));
   }
 
+  /** The room's latest text messages, newest first. */
+  async recentMessages(room: MatrixRoomId, asUser: MatrixUserId, limit: number): Promise<RoomTextMessage[]> {
+    const response = messagesSchema.parse(
+      await this.call("GET", `/rooms/${encodeURIComponent(room)}/messages`, {
+        asUser,
+        query: { dir: "b", limit: String(limit) },
+      }),
+    );
+    return response.chunk.flatMap(event =>
+      event.type === "m.room.message" && typeof event.content.body === "string"
+        ? [{ sender: event.sender as MatrixUserId, sentAt: new Date(event.origin_server_ts), body: event.content.body }]
+        : [],
+    );
+  }
+
   /** Per-room account data of `asUser`, or undefined when never written. */
   async roomAccountData(room: MatrixRoomId, type: string, asUser: MatrixUserId): Promise<JsonValue | undefined> {
     const path = `/user/${encodeURIComponent(asUser)}/rooms/${encodeURIComponent(room)}/account_data/${type}`;
@@ -156,6 +171,12 @@ export class MatrixAppserviceClient {
   }
 }
 
+export interface RoomTextMessage {
+  sender: MatrixUserId;
+  sentAt: Date;
+  body: string;
+}
+
 export type JsonValue = string | number | boolean | null | JsonValue[] | JsonObject;
 export interface JsonObject {
   [key: string]: JsonValue;
@@ -180,6 +201,16 @@ const stateSchema = z.array(
     }),
   }),
 );
+const messagesSchema = z.object({
+  chunk: z.array(
+    z.object({
+      type: z.string(),
+      sender: z.string(),
+      origin_server_ts: z.number(),
+      content: z.object({ body: z.string().optional() }).loose(),
+    }),
+  ),
+});
 const membersSchema = z.object({
   chunk: z.array(
     z.object({

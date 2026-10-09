@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+
 import { startAppserviceServer } from "./appservice-server.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
@@ -6,6 +8,9 @@ import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
+import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
+import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
+import { TelegramNumberRecords } from "./telegram-numbers/telegram-number-records.js";
 import { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import { startConnectionServer } from "./account-connection/connection-server.js";
 
@@ -30,6 +35,17 @@ const provisioning = {
 const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
 const setup = new TeamRoomSetup(client, configuration, adminRoom, registry, staff, provisioning);
+const telegramNumbers = new TelegramNumberPool({
+  records: new TelegramNumberRecords(client),
+  accounts: registry,
+  provisioning: provisioning.telegram,
+  loginCodes: new TelegramLoginCodes(client),
+  app: configuration.telegramNumbers.app,
+  secretsKey: configuration.telegramNumbers.secretsKey,
+  serverName: configuration.serverName,
+  logo: readFileSync(new URL("../assets/cirqle-logo.jpg", import.meta.url)),
+  onAccountsChanged: () => void reconcile(),
+});
 
 startAppserviceServer({
   ...configuration.listen,
@@ -49,6 +65,8 @@ startConnectionServer({
   registry,
   staff,
   relink,
+  telegramNumbers,
+  onConnected: owner => telegramNumbers.accountConnected(owner),
   onStaffChanged: (userId, granted) => {
     const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();
     void ready.then(async () => {
@@ -89,3 +107,7 @@ setInterval(
   () => void relink.check().catch(error => console.error("relink check failed", error)),
   configuration.relinkCheckIntervalMs,
 );
+const checkTelegramNumbers = () =>
+  void telegramNumbers.check().catch(error => console.error("telegram number check failed", error));
+checkTelegramNumbers();
+setInterval(checkTelegramNumbers, configuration.telegramNumbers.checkIntervalMs);
