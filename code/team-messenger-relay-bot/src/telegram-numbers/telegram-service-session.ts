@@ -117,24 +117,40 @@ export class TelegramServiceConnection {
     }
   }
 
-  /** Answers Telegram's "is this you?" for a teacher's new sign-in, so it is not left half-trusted. */
+  /**
+   * Answers Telegram's "is this you?" for a teacher's new sign-in, so it is not
+   * left half-trusted. A service session younger than a day may not; Telegram
+   * then confirms the device by itself after a while.
+   */
   async confirmDevice(device: TelegramDevice): Promise<void> {
-    await this.call(() =>
-      this.client.call({ _: "account.changeAuthorizationSettings", hash: Long.fromString(device.hash), confirmed: true }),
-    );
+    try {
+      await this.call(() =>
+        this.client.call({ _: "account.changeAuthorizationSettings", hash: Long.fromString(device.hash), confirmed: true }),
+      );
+    } catch (error) {
+      if (!tl.RpcError.is(error, "FRESH_RESET_AUTHORISATION_FORBIDDEN")) throw error;
+    }
   }
 
+  /**
+   * Checks the stored password against the account. A check is built from the
+   * account's latest getPassword answer; when another call asks for it in
+   * between, Telegram rejects a correct password, so a rejection is only
+   * believed when a fresh second check agrees.
+   */
   async cloudPasswordState(stored: string | null): Promise<CloudPasswordState> {
-    const password = await this.call(() => this.client.call({ _: "account.getPassword" }));
-    if (!password.hasPassword) return "none";
-    if (!stored) return "foreign";
-    try {
-      const check = await this.client.computeSrpParams(password, stored);
-      await this.call(() => this.client.call({ _: "account.getPasswordSettings", password: check }));
-      return "ours";
-    } catch (error) {
-      if (tl.RpcError.is(error, "PASSWORD_HASH_INVALID")) return "foreign";
-      throw error;
+    for (let attempt = 1; ; attempt++) {
+      const password = await this.call(() => this.client.call({ _: "account.getPassword" }));
+      if (!password.hasPassword) return "none";
+      if (!stored) return "foreign";
+      try {
+        const check = await this.client.computeSrpParams(password, stored);
+        await this.call(() => this.client.call({ _: "account.getPasswordSettings", password: check }));
+        return "ours";
+      } catch (error) {
+        if (!tl.RpcError.is(error, "PASSWORD_HASH_INVALID")) throw error;
+        if (attempt === 2) return "foreign";
+      }
     }
   }
 
