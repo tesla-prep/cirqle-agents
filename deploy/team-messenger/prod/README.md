@@ -10,6 +10,7 @@ deployed by hand as described below.
 | https://matrix.cirqlecirqle.com | Matrix client API (tuwunel, server name `matrix.cirqlecirqle.com`, federation off) | 127.0.0.1:8008 |
 | https://connect.cirqlecirqle.com/connect/... | Connection page for teachers and WhatsApp numbers; `/api` is not exposed | 127.0.0.1:9020 |
 | https://connect.cirqlecirqle.com/relink/... | Where each WhatsApp phone's macro picks up a pairing code ([setup](../whatsapp-relink-phone.md)) | 127.0.0.1:9020 |
+| https://connect.cirqlecirqle.com/teacher/... | Where a teacher signs in to the Telegram number issued to them | 127.0.0.1:9020 |
 | http://relay-bot:9020/api | Directory API, only on the Docker network `team-messenger` | — |
 
 DNS lives in Vercel (team CIRQLE). nginx vhosts are in
@@ -42,6 +43,12 @@ rsync -a package.json package-lock.json root@87.99.156.47:/opt/team-messenger/pr
 rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfig.json,src,assets} \
   root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-relay-bot/
 ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot && docker compose up -d'
+```
+
+When `nginx/team-messenger.conf` changed, install it too:
+
+```sh
+ssh root@87.99.156.47 'cp /opt/team-messenger/prod/nginx/team-messenger.conf /etc/nginx/conf.d/ && nginx -t && systemctl reload nginx'
 ```
 
 Directory joins the external network `team-messenger`, so this stack must be up
