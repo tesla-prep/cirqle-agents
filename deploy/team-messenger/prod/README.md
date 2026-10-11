@@ -189,8 +189,13 @@ an emergency login as `admin`, set it to `true`, run
   `DEFAULT=true` and `TRUSTED=true`. `TRUSTED` lets a Keycloak login take over
   the Matrix account with the same username, so `vchizhov` in Keycloak is
   `@vchizhov:matrix.cirqlecirqle.com`.
-- `TUWUNEL_OIDC_REGISTRATION_ALLOWED_REDIRECT_HOSTS=["chat.cirqlecirqle.com"]`
-  in the same file skips tuwunel's "Authorize application" page for Element.
+- `TUWUNEL_OIDC_REGISTRATION_ALLOWED_REDIRECT_HOSTS=["chat.cirqlecirqle.com","element.io","io.element.android"]`
+  in the same file lists the apps that may sign in, and skips tuwunel's
+  "Authorize application" page for them: Element Web, Element X on iPhone
+  (returns to `https://element.io/oauth/ios/…`) and on Android
+  (`io.element.android:/`). Any other app's registration is refused, so an app
+  missing here fails with "Something went wrong" (2026-10-11: Element X's QR
+  sign-in did, until the two mobile entries were added).
 
 After editing `data/tuwunel.env`, run `docker compose up -d tuwunel`.
 
