@@ -3,12 +3,14 @@ import { z } from "zod";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
 import type { BridgeName, ConnectedAccount, MatrixRoomId } from "../matrix-ids.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
-import { newChatHelp, parseNewChatCommand } from "./new-chat-commands.js";
+import { newChatHelp, newChatTopic, parseNewChatCommand } from "./new-chat-commands.js";
 import { newChatWidget, newChatWidgetId, widgetEventType, widgetLayoutEventType } from "./new-chat-widget.js";
 
-/** Owner's account data: its «➕ Новый чат» room. */
+/** Owner's account data: its «➕ Новый чат» room and which instructions are pinned there. */
 const newChatRoomType = "com.cirqle.team_messenger.new_chat_room";
-const newChatRoomSchema = z.object({ roomId: z.string() });
+const newChatRoomSchema = z.object({ roomId: z.string(), instructions: z.number().optional() });
+/** Raise when newChatTopic or newChatHelp changes, so existing rooms get the new text. */
+const instructionsVersion = 2;
 const widgetUrlSchema = z.object({ url: z.string() });
 
 const networkNames: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
@@ -42,11 +44,13 @@ export class NewChatRooms {
     const stored = newChatRoomSchema.safeParse(await this.client.userAccountData(account.ownerId, newChatRoomType));
     let room = stored.success ? (stored.data.roomId as MatrixRoomId) : undefined;
     if (!room) {
-      const help = newChatHelp(account.bridge.name);
-      room = await this.client.createRoomAs(account.ownerId, { name: "➕ Новый чат", topic: help, invite: [] });
+      room = await this.client.createRoomAs(account.ownerId, { name: "➕ Новый чат", topic: newChatTopic, invite: [] });
       await this.client.setUserAccountData(account.ownerId, newChatRoomType, { roomId: room });
-      await this.client.sendNotice(room, help, account.ownerId);
       console.log(`${account.ownerId}: new chat room ${room}`);
+    }
+    if (stored.data?.instructions !== instructionsVersion) {
+      await this.pinInstructions(account, room);
+      await this.client.setUserAccountData(account.ownerId, newChatRoomType, { roomId: room, instructions: instructionsVersion });
     }
     this.accountsByRoom.set(room, account);
     if (space) {
@@ -57,6 +61,14 @@ export class NewChatRooms {
     }
     await this.pinForm(account, room);
     return room;
+  }
+
+  /** Sets the topic and pins the instructions, which Element X shows at the top of the room. */
+  private async pinInstructions(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+    await this.client.sendState(room, "m.room.topic", "", { topic: newChatTopic }, account.ownerId);
+    const instructions = await this.client.sendNotice(room, newChatHelp(account.bridge.name), account.ownerId);
+    await this.client.sendState(room, "m.room.pinned_events", "", { pinned: [instructions] }, account.ownerId);
+    console.log(`${room}: instructions pinned`);
   }
 
   /**

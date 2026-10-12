@@ -97,7 +97,10 @@ Directory API for the pool, with the same bearer token:
 Staff write through relay, which only lets them answer chats an account
 already has. Each account therefore gets a room «➕ Новый чат» in its space
 (owner's account data `com.cirqle.team_messenger.new_chat_room`), with the staff
-and without Learning Center's reader. A staff member writes there:
+and without Learning Center's reader. Step-by-step instructions for phones are a
+pinned message (Element X shows it at the top); `instructionsVersion` in
+`new-chat-rooms.ts` re-pins them in existing rooms when the text changes. A staff
+member writes there:
 
 | Message | What happens |
 | --- | --- |

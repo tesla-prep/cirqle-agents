@@ -184,11 +184,13 @@ export class MatrixAppserviceClient {
   }
 
   /** A bot-style message: clients show it greyed and bridges never relay it. */
-  async sendNotice(room: MatrixRoomId, text: string, asUser: MatrixUserId): Promise<void> {
-    await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/${randomUUID()}`, {
+  /** Returns the notice's event ID. */
+  async sendNotice(room: MatrixRoomId, text: string, asUser: MatrixUserId): Promise<string> {
+    const response = await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/${randomUUID()}`, {
       asUser,
       body: { msgtype: "m.notice", body: text },
     });
+    return eventIdSchema.parse(response).event_id;
   }
 
   /**
@@ -247,6 +249,7 @@ const notFound = Symbol("not found");
 
 const joinedRoomsSchema = z.object({ joined_rooms: z.array(z.string()) });
 const roomIdSchema = z.object({ room_id: z.string() });
+const eventIdSchema = z.object({ event_id: z.string() });
 const stateSchema = z.array(
   z.object({
     type: z.string(),
