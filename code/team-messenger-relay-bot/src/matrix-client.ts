@@ -168,16 +168,20 @@ export class MatrixAppserviceClient {
     });
   }
 
+  /** Sets these people's power levels and keeps the rest of the room's power levels as they are. */
+  async setUserPowerLevels(room: MatrixRoomId, levels: Record<MatrixUserId, number>, asUser: MatrixUserId): Promise<void> {
+    const path = `/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`;
+    const current = await this.call("GET", path, { asUser });
+    const { users } = powerLevelUsersSchema.parse(current);
+    await this.call("PUT", path, { asUser, body: { ...(current as JsonObject), users: { ...users, ...levels } } });
+  }
+
   /** A bot-style message: clients show it greyed and bridges never relay it. */
   async sendNotice(room: MatrixRoomId, text: string, asUser: MatrixUserId): Promise<void> {
     await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/${randomUUID()}`, {
       asUser,
       body: { msgtype: "m.notice", body: text },
     });
-  }
-
-  async kick(room: MatrixRoomId, userId: MatrixUserId, asUser: MatrixUserId): Promise<void> {
-    await this.call("POST", `/rooms/${encodeURIComponent(room)}/kick`, { asUser, body: { user_id: userId } });
   }
 
   /**
@@ -247,10 +251,14 @@ const stateSchema = z.array(
       events: z.record(z.string(), z.number()).optional(),
       events_default: z.number().optional(),
       invite: z.number().optional(),
+      kick: z.number().optional(),
+      state_default: z.number().optional(),
       name: z.string().optional(),
+      "com.beeper.room_type": z.string().optional(),
     }),
   }),
 );
+const powerLevelUsersSchema = z.object({ users: z.record(z.string(), z.number()).optional() });
 const messagesSchema = z.object({
   chunk: z.array(
     z.object({

@@ -10,7 +10,10 @@ export interface RoomStateEvent {
     events?: Record<string, number> | undefined;
     events_default?: number | undefined;
     invite?: number | undefined;
+    kick?: number | undefined;
+    state_default?: number | undefined;
     name?: string | undefined;
+    "com.beeper.room_type"?: string | undefined;
   };
 }
 
@@ -41,4 +44,26 @@ export function bridgedRoomKind(state: RoomStateEvent[], owner: MatrixUserId): B
   if (!state.some(event => event.type === "m.bridge")) return "other";
   if (isTelegramServiceChat(state)) return "telegram-service-chat";
   return canInvite && ownerLevel >= messageLevel ? "portal" : "read-only-portal";
+}
+
+/**
+ * Staff remove people from a group with Element's «Удалить из чата», which
+ * needs the room's kick level; the bridge then removes them through the
+ * account. Returns the staff to raise and the level, or nothing in private
+ * chats and in groups where the account is not an admin.
+ */
+export function staffToRaiseForRemoval(
+  state: RoomStateEvent[],
+  owner: MatrixUserId,
+  staff: Iterable<MatrixUserId>,
+): { level: number; staff: MatrixUserId[] } | undefined {
+  const powerLevels = state.find(event => event.type === "m.room.power_levels")?.content;
+  const bridge = state.find(event => event.type === "m.bridge")?.content;
+  if (!powerLevels || bridge?.["com.beeper.room_type"] === "dm") return undefined;
+  const levelOf = (userId: MatrixUserId): number => powerLevels.users?.[userId] ?? powerLevels.users_default ?? 0;
+  const kickLevel = powerLevels.kick ?? 50;
+  const changeLevel = powerLevels.events?.["m.room.power_levels"] ?? powerLevels.state_default ?? 50;
+  if (levelOf(owner) < Math.max(kickLevel, changeLevel)) return undefined;
+  const raise = [...staff].filter(userId => levelOf(userId) < kickLevel);
+  return raise.length ? { level: kickLevel, staff: raise } : undefined;
 }

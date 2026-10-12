@@ -107,10 +107,11 @@ and without Learning Center's reader. A staff member writes there:
 
 Replies are notices from the owner, so nothing in this room reaches WhatsApp or
 Telegram. In a group, staff add and remove people with Element's own «Пригласить»
-and «Удалить из чата»: the bridge reverts a relay user's membership change, then
-the owner makes the same change and the bridge carries it out
-(`group-membership-relay.ts`). Someone the account never talked to is first
-opened as a chat here, then invited.
+and «Удалить из чата»; the bridge carries out a relay user's invite or removal
+through the account. Removing needs the room's kick level, so in a group the
+account administers the bot raises staff to it (the bridges ignore Matrix power
+levels, so this changes nothing on WhatsApp or Telegram). Someone the account
+never talked to is first opened as a chat here, then invited.
 
 ## Making chats usable by the team
 

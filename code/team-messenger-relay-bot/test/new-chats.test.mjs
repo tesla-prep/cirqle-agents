@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { staffTextMessage } from "../dist/appservice-transaction.js";
-import { ghostMembershipChange } from "../dist/group-membership-relay.js";
 import { newChatHelp, parseNewChatCommand, personIdentifier } from "../dist/new-chat-room/new-chat-commands.js";
 
 const server = "messenger.test";
@@ -41,36 +40,6 @@ test("a message is a chat, a group or a request for help", () => {
 test("the help names a username only where the network has them", () => {
   assert.match(newChatHelp("telegram"), /@anna/);
   assert.doesNotMatch(newChatHelp("whatsapp"), /username/);
-});
-
-const member = (sender, target, membership) => ({
-  type: "m.room.member",
-  room_id: "!group:messenger.test",
-  sender,
-  state_key: target,
-  content: { membership },
-});
-
-test("staff inviting or removing a WhatsApp or Telegram person is repeated by the owner", () => {
-  assert.deepEqual(ghostMembershipChange(member("@anna:messenger.test", "@whatsapp_lid-123:messenger.test", "invite"), server), {
-    room: "!group:messenger.test",
-    ghost: "@whatsapp_lid-123:messenger.test",
-    bridge: "whatsapp",
-    change: "add",
-  });
-  assert.equal(
-    ghostMembershipChange(member("@anna:messenger.test", "@telegram_42:messenger.test", "leave"), server)?.change,
-    "remove",
-  );
-});
-
-test("the owner's own changes, the bridge's reverts, people leaving and staff changes are left alone", () => {
-  const ghost = "@whatsapp_lid-123:messenger.test";
-  assert.equal(ghostMembershipChange(member("@account_whatsapp_main:messenger.test", ghost, "invite"), server), undefined);
-  assert.equal(ghostMembershipChange(member("@whatsappbot:messenger.test", ghost, "leave"), server), undefined);
-  assert.equal(ghostMembershipChange(member(ghost, ghost, "leave"), server), undefined);
-  assert.equal(ghostMembershipChange(member("@anna:messenger.test", "@petr:messenger.test", "invite"), server), undefined);
-  assert.equal(ghostMembershipChange(member("@anna:elsewhere.test", ghost, "invite"), server), undefined);
 });
 
 test("only people's plain text reaches the new chat room handler", () => {

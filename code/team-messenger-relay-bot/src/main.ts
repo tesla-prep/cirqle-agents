@@ -10,7 +10,6 @@ import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
-import { GroupMembershipRelay, ghostMembershipChange } from "./group-membership-relay.js";
 import { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
@@ -54,7 +53,6 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
   new BridgeCommandRooms(client, configuration),
   newChatRooms,
 );
-const groupMembership = new GroupMembershipRelay(client, registry);
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
   accounts: registry,
@@ -77,10 +75,6 @@ startAppserviceServer({
   onEvent: event => {
     const message = staffTextMessage(event, configuration.serverName);
     if (message && newChatRooms.isNewChatRoom(message.room)) void newChatRooms.handle(message.room, message.text);
-    const membership = ghostMembershipChange(event, configuration.serverName);
-    if (membership) {
-      void groupMembership.repeatAsOwner(membership).catch(error => console.error("group membership failed", membership, error));
-    }
   },
 });
 startConnectionServer({

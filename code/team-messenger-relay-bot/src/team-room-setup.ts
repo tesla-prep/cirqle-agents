@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
-import { bridgedRoomKind, type RoomStateEvent } from "./bridged-room-kind.js";
+import { bridgedRoomKind, staffToRaiseForRemoval, type RoomStateEvent } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
@@ -31,6 +31,7 @@ const relayMarkerSchema = z.object({ login: z.string() });
  *                                        └─> staff and Learning Center's reader invited by owner,
  *                                            joined by server admin
  *                                        └─> non-staff people removed by server admin
+ *                                        └─> group the account administers? staff get the kick level
  *
  * The relay bot is the only bridge admin, so connecting a new account needs no
  * bridge config change, and nothing about relay shows up in the chat itself.
@@ -118,7 +119,22 @@ export class TeamRoomSetup {
     if (kind === "other" || kind === "read-only-portal") return;
     if (kind === "portal") await this.ensureRelay(account, room);
     await this.applyMembership(room, account.ownerId, kind === "telegram-service-chat" ? new Set() : staff);
+    if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, staff);
     if (kind === "space") await this.nameAccountSpace(account, room, state);
+  }
+
+  /** In a group the account administers, staff get the kick level, so «Удалить из чата» works in Element. */
+  private async letStaffRemovePeople(
+    room: MatrixRoomId,
+    owner: MatrixUserId,
+    state: RoomStateEvent[],
+    staff: ReadonlySet<MatrixUserId>,
+  ): Promise<void> {
+    const reader = learningCenterReaderId(this.team.serverName);
+    const raise = staffToRaiseForRemoval(state, owner, [...staff].filter(userId => userId !== reader));
+    if (!raise) return;
+    await this.client.setUserPowerLevels(room, Object.fromEntries(raise.staff.map(userId => [userId, raise.level])), owner);
+    console.log(`${room}: staff can remove people: ${raise.staff.join(" ")}`);
   }
 
   /** Invites and force-joins `people`, and removes every other local person. */
