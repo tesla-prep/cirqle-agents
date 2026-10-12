@@ -20,7 +20,7 @@ export function newChatWidget(publicUrl: string, bridge: BridgeName, owner: Matr
       id: newChatWidgetId,
       creatorUserId: owner,
     },
-    layout: { widgets: { [newChatWidgetId]: { container: "top", index: 0, width: 100, height: 25 } } },
+    layout: { widgets: { [newChatWidgetId]: { container: "top", index: 0, width: 100, height: 40 } } },
   };
 }
 
