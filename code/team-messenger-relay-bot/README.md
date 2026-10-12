@@ -105,6 +105,13 @@ and without Learning Center's reader. A staff member writes there:
 | `группа Parents 7B: +14695551234, @anna` | each person is resolved, the bridge creates the group as the account (`create_group/group`), the link comes back |
 | anything else | the instructions |
 
+In Element on computers the room also has a form pinned above the timeline
+(`new-chat-widget.ts`, served at `/widget/new-chat`): «Открыть чат» and «Создать
+группу» write the same text into the room as the staff member, through Element's
+widget API. Element asks each person once to trust the widget and to let it send
+text messages as them. Element X shows no custom widgets, so on phones staff type
+the commands.
+
 Replies are notices from the owner, so nothing in this room reaches WhatsApp or
 Telegram. In a group, staff add and remove people with Element's own «Пригласить»
 and «Удалить из чата»; the bridge carries out a relay user's invite or removal

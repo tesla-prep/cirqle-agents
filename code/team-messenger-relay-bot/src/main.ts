@@ -40,6 +40,7 @@ const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
 const newChatRooms: NewChatRooms = new NewChatRooms(
   client,
   configuration.serverName,
+  configuration.connection.publicUrl,
   provisioning,
   (account, room): Promise<void> => setup.acceptBridgeInvite(account, room),
 );

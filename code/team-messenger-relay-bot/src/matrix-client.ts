@@ -161,6 +161,13 @@ export class MatrixAppserviceClient {
     return roomIdSchema.parse(response).room_id as MatrixRoomId;
   }
 
+  /** A state event's content, or undefined when the room has none. */
+  async stateEvent(room: MatrixRoomId, type: string, stateKey: string, asUser: MatrixUserId): Promise<JsonValue | undefined> {
+    const path = `/rooms/${encodeURIComponent(room)}/state/${type}/${encodeURIComponent(stateKey)}`;
+    const value = await this.call("GET", path, { asUser, allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
   async sendState(room: MatrixRoomId, type: string, stateKey: string, content: JsonObject, asUser: MatrixUserId): Promise<void> {
     await this.call("PUT", `/rooms/${encodeURIComponent(room)}/state/${type}/${encodeURIComponent(stateKey)}`, {
       asUser,

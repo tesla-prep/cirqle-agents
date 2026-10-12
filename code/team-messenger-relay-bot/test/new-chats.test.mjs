@@ -54,3 +54,11 @@ test("only people's plain text reaches the new chat room handler", () => {
   assert.equal(staffTextMessage(message("@anna:messenger.test", "m.notice"), server), undefined);
   assert.equal(staffTextMessage(message("@whatsapp_lid-1:messenger.test"), server), undefined);
 });
+
+test("the form is pinned on top and knows the network and Element's theme", async () => {
+  const { newChatWidget } = await import("../dist/new-chat-room/new-chat-widget.js");
+  const { widget, layout } = newChatWidget("https://connect.messenger.test", "telegram", "@account_telegram_maria:messenger.test");
+  assert.equal(widget.url, "https://connect.messenger.test/widget/new-chat?bridge=telegram&theme=$org.matrix.msc2873.client_theme");
+  assert.equal(widget.creatorUserId, "@account_telegram_maria:messenger.test");
+  assert.deepEqual(layout.widgets[widget.id], { container: "top", index: 0, width: 100, height: 25 });
+});

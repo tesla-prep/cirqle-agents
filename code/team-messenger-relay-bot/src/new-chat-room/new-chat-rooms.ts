@@ -4,10 +4,12 @@ import type { MatrixAppserviceClient } from "../matrix-client.js";
 import type { BridgeName, ConnectedAccount, MatrixRoomId } from "../matrix-ids.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import { newChatHelp, parseNewChatCommand } from "./new-chat-commands.js";
+import { newChatWidget, newChatWidgetId, widgetEventType, widgetLayoutEventType } from "./new-chat-widget.js";
 
 /** Owner's account data: its «➕ Новый чат» room. */
 const newChatRoomType = "com.cirqle.team_messenger.new_chat_room";
 const newChatRoomSchema = z.object({ roomId: z.string() });
+const widgetUrlSchema = z.object({ url: z.string() });
 
 const networkNames: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
 
@@ -20,6 +22,7 @@ const networkNames: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegra
  *   staff: "группа Name: +1…, @anna" ──> resolve each person ──> bridge create_group ──> link back
  *
  * Replies are notices from the owner, so nothing here ever reaches WhatsApp or Telegram.
+ * In Element on computers a form pinned above the room writes the same text (new-chat-widget.ts).
  */
 export class NewChatRooms {
   private readonly accountsByRoom = new Map<MatrixRoomId, ConnectedAccount>();
@@ -27,6 +30,8 @@ export class NewChatRooms {
   constructor(
     private readonly client: MatrixAppserviceClient,
     private readonly serverName: string,
+    /** Where the relay bot serves the form, e.g. https://connect.example.com. */
+    private readonly publicUrl: string,
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
     /** Joins the owner to a chat the bridge just opened and gives it relay and staff. */
     private readonly prepareChat: (account: ConnectedAccount, room: MatrixRoomId) => Promise<void>,
@@ -50,7 +55,23 @@ export class NewChatRooms {
         await this.client.sendState(space, "m.space.child", room, { via: [this.serverName], suggested: true }, account.ownerId);
       }
     }
+    await this.pinForm(account, room);
     return room;
+  }
+
+  /**
+   * Adds the form and pins it above the timeline. Element asks each person to
+   * trust a widget event once, so the event is only rewritten when its URL changes.
+   */
+  private async pinForm(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
+    const { widget, layout } = newChatWidget(this.publicUrl, account.bridge.name, account.ownerId);
+    const current = widgetUrlSchema.safeParse(await this.client.stateEvent(room, widgetEventType, newChatWidgetId, account.ownerId));
+    if (current.data?.url !== widget.url) {
+      await this.client.sendState(room, widgetEventType, newChatWidgetId, widget, account.ownerId);
+    }
+    if (!(await this.client.stateEvent(room, widgetLayoutEventType, "", account.ownerId))) {
+      await this.client.sendState(room, widgetLayoutEventType, "", layout, account.ownerId);
+    }
   }
 
   isNewChatRoom(room: MatrixRoomId): boolean {
