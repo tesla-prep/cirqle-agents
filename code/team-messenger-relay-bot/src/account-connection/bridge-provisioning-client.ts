@@ -1,6 +1,6 @@
 import { z } from "zod";
 
-import type { JsonValue } from "../matrix-client.js";
+import type { JsonObject, JsonValue } from "../matrix-client.js";
 import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
 
 export type BridgeLoginFlow = "qr" | "phone";
@@ -64,11 +64,33 @@ export class BridgeProvisioningClient {
     await this.call("POST", "/logout/all", owner);
   }
 
+  /**
+   * Finds a person on the network by phone number (or Telegram username) as the
+   * owner's account, and with `openChat` creates or finds the private chat with
+   * them. Undefined when the network has no such person.
+   */
+  async resolvePerson(owner: MatrixUserId, identifier: string, openChat: boolean): Promise<ResolvedPerson | undefined> {
+    const path = `/${openChat ? "create_dm" : "resolve_identifier"}/${encodeURIComponent(identifier)}`;
+    try {
+      return resolvedPersonSchema.parse(await this.call(openChat ? "POST" : "GET", path, owner));
+    } catch (error) {
+      if (error instanceof BridgeLoginError && error.notFound) return undefined;
+      throw error;
+    }
+  }
+
+  /** Creates a group on the network as the owner's account; participants are network ids or ghost Matrix ids. */
+  async createGroup(owner: MatrixUserId, group: { name: string; participants: string[] }): Promise<CreatedGroup> {
+    return createdGroupSchema.parse(
+      await this.call("POST", "/create_group/group", owner, { name: { name: group.name }, participants: group.participants }),
+    );
+  }
+
   private async call(
     method: "GET" | "POST",
     path: string,
     owner: MatrixUserId,
-    body?: Record<string, string>,
+    body?: JsonObject,
   ): Promise<JsonValue> {
     const url = new URL(`${this.provisioningUrl}/_matrix/provision/v3${path}`);
     url.searchParams.set("user_id", owner);
@@ -84,13 +106,38 @@ export class BridgeProvisioningClient {
     const json = (await response.json()) as JsonValue;
     if (!response.ok) {
       const error = bridgeErrorSchema.safeParse(json);
-      throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`);
+      throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`, response.status === 404);
     }
     return json;
   }
 }
 
-export class BridgeLoginError extends Error {}
+/** The bridge refused a request; its message is meant for people. */
+export class BridgeLoginError extends Error {
+  constructor(
+    message: string,
+    readonly notFound = false,
+  ) {
+    super(message);
+  }
+}
+
+const resolvedPersonSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  mxid: z.string().optional(),
+  dm_room_mxid: z.string().optional(),
+});
+
+export type ResolvedPerson = z.infer<typeof resolvedPersonSchema>;
+
+const createdGroupSchema = z.object({
+  id: z.string(),
+  mxid: z.string(),
+  failed_participants: z.record(z.string(), z.object({ reason: z.string().optional() }).loose()).optional(),
+});
+
+export type CreatedGroup = z.infer<typeof createdGroupSchema>;
 
 const loginStepSchema = z.object({
   login_id: z.string(),

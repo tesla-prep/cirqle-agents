@@ -17,6 +17,7 @@ import {
 import { planStaffMembership } from "./staff-membership.js";
 import type { TeamStaffRegistry } from "./team-staff-registry.js";
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import type { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
 
 /** Owner's room account data: which bridge login staff messages are relayed through. */
 const relayMarker = "com.cirqle.team_messenger.relay";
@@ -37,6 +38,7 @@ const relayMarkerSchema = z.object({ login: z.string() });
  * up in the sidebar. Read-only channels and the owner's management room are
  * left alone. A Telegram account's chat with Telegram
  * itself carries login codes, so everyone but the owner is removed from it.
+ * Each account also gets a «➕ Новый чат» room (new-chat-rooms.ts) with the staff.
  */
 export class TeamRoomSetup {
   private readonly roomQueues = new Map<MatrixRoomId, Promise<void>>();
@@ -49,6 +51,7 @@ export class TeamRoomSetup {
     private readonly staff: TeamStaffRegistry,
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
     private readonly bridgeCommands: BridgeCommandRooms,
+    private readonly newChatRooms: NewChatRooms,
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -80,7 +83,19 @@ export class TeamRoomSetup {
           console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
         );
       }
+      await this.setUpNewChatRoom(account).catch(error =>
+        console.error(`${account.ownerId}: new chat room setup failed`, error instanceof Error ? error.message : error),
+      );
     }
+  }
+
+  /** The account's «➕ Новый чат» room, in its space, with exactly the staff (it is not indexed). */
+  private async setUpNewChatRoom(account: ConnectedAccount): Promise<void> {
+    const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
+    if (!login) return;
+    const room = await this.newChatRooms.ensure(account, login.spaceRoom);
+    const staff = new Set(await this.staff.list());
+    await this.inRoomQueue(room, () => this.applyMembership(room, account.ownerId, staff));
   }
 
   /**
@@ -102,12 +117,14 @@ export class TeamRoomSetup {
     const kind = bridgedRoomKind(state, account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return;
     if (kind === "portal") await this.ensureRelay(account, room);
-    const plan = planStaffMembership(
-      await this.client.members(room, account.ownerId),
-      kind === "telegram-service-chat" ? new Set() : staff,
-      this.team.serverName,
-    );
-    for (const userId of plan.invite) await this.client.invite(room, userId, account.ownerId);
+    await this.applyMembership(room, account.ownerId, kind === "telegram-service-chat" ? new Set() : staff);
+    if (kind === "space") await this.nameAccountSpace(account, room, state);
+  }
+
+  /** Invites and force-joins `people`, and removes every other local person. */
+  private async applyMembership(room: MatrixRoomId, owner: MatrixUserId, people: ReadonlySet<MatrixUserId>): Promise<void> {
+    const plan = planStaffMembership(await this.client.members(room, owner), people, this.team.serverName);
+    for (const userId of plan.invite) await this.client.invite(room, userId, owner);
     for (const userId of plan.forceJoin) {
       await this.client.sendText(this.adminRoom, `!admin users force-join-room ${userId} ${room}`);
     }
@@ -117,7 +134,6 @@ export class TeamRoomSetup {
     if (plan.forceJoin.length || plan.remove.length) {
       console.log(`${room}: joined ${plan.forceJoin.join(" ") || "-"}, removed ${plan.remove.join(" ") || "-"}`);
     }
-    if (kind === "space") await this.nameAccountSpace(account, room, state);
   }
 
   /**

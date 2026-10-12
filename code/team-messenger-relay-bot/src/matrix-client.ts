@@ -122,6 +122,16 @@ export class MatrixAppserviceClient {
     await this.call("PUT", path, { asUser, body: content });
   }
 
+  /** Global account data of `asUser` (an account owner), or undefined when never written. */
+  async userAccountData(asUser: MatrixUserId, type: string): Promise<JsonValue | undefined> {
+    const value = await this.call("GET", `/user/${encodeURIComponent(asUser)}/account_data/${type}`, { asUser, allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
+  async setUserAccountData(asUser: MatrixUserId, type: string, content: JsonObject): Promise<void> {
+    await this.call("PUT", `/user/${encodeURIComponent(asUser)}/account_data/${type}`, { asUser, body: content });
+  }
+
   /** The relay bot's own global account data, or undefined when never written. */
   async ownAccountData(type: string): Promise<JsonValue | undefined> {
     const path = `/user/${encodeURIComponent(this.relayBotId)}/account_data/${type}`;
@@ -137,6 +147,37 @@ export class MatrixAppserviceClient {
   async resolveAlias(alias: string): Promise<MatrixRoomId> {
     const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, {});
     return roomIdSchema.parse(response).room_id as MatrixRoomId;
+  }
+
+  /** A private room created by `asUser` (an account owner), with the given people invited. */
+  async createRoomAs(
+    asUser: MatrixUserId,
+    room: { name: string; topic: string; invite: MatrixUserId[] },
+  ): Promise<MatrixRoomId> {
+    const response = await this.call("POST", "/createRoom", {
+      asUser,
+      body: { preset: "private_chat", name: room.name, topic: room.topic, invite: room.invite },
+    });
+    return roomIdSchema.parse(response).room_id as MatrixRoomId;
+  }
+
+  async sendState(room: MatrixRoomId, type: string, stateKey: string, content: JsonObject, asUser: MatrixUserId): Promise<void> {
+    await this.call("PUT", `/rooms/${encodeURIComponent(room)}/state/${type}/${encodeURIComponent(stateKey)}`, {
+      asUser,
+      body: content,
+    });
+  }
+
+  /** A bot-style message: clients show it greyed and bridges never relay it. */
+  async sendNotice(room: MatrixRoomId, text: string, asUser: MatrixUserId): Promise<void> {
+    await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/${randomUUID()}`, {
+      asUser,
+      body: { msgtype: "m.notice", body: text },
+    });
+  }
+
+  async kick(room: MatrixRoomId, userId: MatrixUserId, asUser: MatrixUserId): Promise<void> {
+    await this.call("POST", `/rooms/${encodeURIComponent(room)}/kick`, { asUser, body: { user_id: userId } });
   }
 
   /**

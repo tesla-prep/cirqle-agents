@@ -4,19 +4,23 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import {
   accountOwnerInvites,
   appserviceTransactionSchema,
+  type AppserviceEvent,
   type MembershipInvite,
 } from "./appservice-transaction.js";
 
 /**
  * Receives events from the homeserver (Matrix Application Service API) and
- * hands invites for account owners to `onInvite`. Failures are logged and the
- * transaction is still acknowledged; periodic reconciliation repairs misses.
+ * hands invites for account owners to `onInvite`, then every event to
+ * `onEvent` without waiting for it, so slow work never holds the transaction.
+ * Failures are logged and the transaction is still acknowledged; periodic
+ * reconciliation repairs misses.
  */
 export function startAppserviceServer(options: {
   host: string;
   port: number;
   homeserverToken: string;
   onInvite: (invite: MembershipInvite) => Promise<void>;
+  onEvent: (event: AppserviceEvent) => void;
 }): Server {
   const handledTransactions = new Set<string>();
   const server = createServer((request, response) => {
@@ -40,6 +44,7 @@ export function startAppserviceServer(options: {
         for (const invite of accountOwnerInvites(body)) {
           await options.onInvite(invite).catch(error => console.error("invite failed", invite, error));
         }
+        for (const event of body.events) options.onEvent(event);
         handledTransactions.add(transactionId);
         if (handledTransactions.size > 1000) handledTransactions.clear();
       }

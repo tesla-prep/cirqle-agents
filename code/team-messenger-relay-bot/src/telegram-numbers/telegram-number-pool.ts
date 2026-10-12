@@ -98,6 +98,7 @@ interface SetupAttempt {
 export class TelegramNumberPool {
   private readonly observations = new Map<TelegramNumberAccountName, TelegramNumberObservation>();
   private readonly setupAttempts = new Map<TelegramNumberAccountName, SetupAttempt>();
+  private readonly bridgeAttempts = new Map<TelegramNumberAccountName, SetupAttempt>();
   private readonly signInWatchers = new Set<TelegramNumberAccountName>();
   private readonly numberQueues = new Map<TelegramNumberAccountName, Promise<void>>();
 
@@ -322,6 +323,10 @@ export class TelegramNumberPool {
     }
     const observation = await this.observe(record);
     if (!record.serviceSessionSince || !observation.serviceSessionAlive) return;
+    if (!observation.bridgeConnected) {
+      await this.reconnectBridge(record);
+      return;
+    }
     const teacher = record.teacher;
     if (teacher?.signInOpenedAt && !teacher.signedInAt) {
       this.watchTeacherSignIn(accountName);
@@ -387,6 +392,66 @@ export class TelegramNumberPool {
     } finally {
       current.inProgress = false;
     }
+  }
+
+  /**
+   * Logs the bridge back in when Telegram ended its session, with no QR code
+   * and no person: the code goes to the service session, which reads it, and
+   * the cloud password is the stored one.
+   *
+   *   bridge phone login ──> number ──> Telegram sends a code to the account's sessions
+   *        ──> service session reads it (chat 777000) ──> code ──> cloud password ──> logged in
+   *
+   * Needed because a session that signed in by scanning a QR code ends together
+   * with the device that showed it: ending the registration phone ends the bridge.
+   * Failures back off 5, 15, then 60 minutes.
+   */
+  private async reconnectBridge(record: TelegramNumberRecord): Promise<void> {
+    const attempt = this.bridgeAttempts.get(record.accountName);
+    if (attempt && (attempt.inProgress || attempt.nextTryAt > Date.now())) return;
+    const current: SetupAttempt = { inProgress: true, failures: attempt?.failures ?? 0, nextTryAt: 0 };
+    this.bridgeAttempts.set(record.accountName, current);
+    const owner = this.ownerOf(record.accountName);
+    const provisioning = this.options.provisioning;
+    try {
+      const secrets = this.open(record);
+      const since = new Date(Date.now() - 5_000);
+      let step = await provisioning.startLogin(owner, "phone");
+      for (let round = 0; round < 5 && step.type !== "complete"; round++) {
+        if (step.type !== "user_input" || !step.user_input) throw new Error(`unexpected login step ${step.type}`);
+        const values: Record<string, string> = {};
+        for (const field of step.user_input.fields) {
+          if (field.type === "phone_number") values[field.id] = record.phone;
+          else if (field.type === "password" && secrets.cloudPassword) values[field.id] = secrets.cloudPassword;
+          else if (/code/.test(field.type) || /code/.test(field.id)) values[field.id] = await this.waitForLoginCode(record, since);
+          else throw new Error(`unexpected login field ${field.type}`);
+        }
+        step = await provisioning.continueLogin(owner, step, values);
+      }
+      if (step.type !== "complete") throw new Error(`login did not complete, last step ${step.type}`);
+      this.bridgeAttempts.delete(record.accountName);
+      console.log(`${record.phone}: bridge logged back in`);
+      this.accountConnected(owner);
+    } catch (error) {
+      current.failures += 1;
+      current.nextTryAt = Date.now() + [5, 15, 60][Math.min(current.failures, 3) - 1]! * 60_000;
+      current.error = `Мост не переподключился: ${describe(error)}`;
+      console.error(`${record.phone}: bridge reconnect failed`, describe(error));
+    } finally {
+      current.inProgress = false;
+    }
+  }
+
+  /** The login code Telegram sent after `since`, read by the service session; two minutes at most. */
+  private async waitForLoginCode(record: TelegramNumberRecord, since: Date): Promise<string> {
+    return this.withService(record, async connection => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 3_000));
+        const code = await connection.latestLoginCode(since);
+        if (code) return code;
+      }
+      throw new Error("the login code did not reach the service session within 2 minutes");
+    });
   }
 
   /**
@@ -546,7 +611,7 @@ export class TelegramNumberPool {
         status === "taking-back" && record.serviceSessionSince
           ? new Date(Date.parse(record.serviceSessionSince) + day).toISOString()
           : null,
-      problem: this.setupAttempts.get(record.accountName)?.error ?? null,
+      problem: this.setupAttempts.get(record.accountName)?.error ?? this.bridgeAttempts.get(record.accountName)?.error ?? null,
     };
   }
 
