@@ -32,6 +32,16 @@ test("a message is a chat, a group or a request for help", () => {
     name: "SAT club",
     people: ["@anna_k", "+447877300139"],
   });
+  assert.deepEqual(parseNewChatCommand("группа Демо: родители 7B: @anna", "telegram"), {
+    kind: "group",
+    name: "Демо: родители 7B",
+    people: ["@anna"],
+  });
+  assert.deepEqual(parseNewChatCommand("группа SAT club: https://t.me/anna_k, +14695551234", "telegram"), {
+    kind: "group",
+    name: "SAT club",
+    people: ["@anna_k", "+14695551234"],
+  });
   assert.deepEqual(parseNewChatCommand("привет", "whatsapp"), { kind: "help" });
   assert.equal(parseNewChatCommand("группа Parents: +1469, кто-то", "whatsapp").kind, "help");
   assert.match(parseNewChatCommand("группа Parents: кто-то", "whatsapp").problem ?? "", /кто-то/);

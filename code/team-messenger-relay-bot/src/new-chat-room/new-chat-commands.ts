@@ -23,9 +23,12 @@ export function personIdentifier(text: string, bridge: BridgeName): string | und
  *   +14695551234                        → private chat with that number
  *   @anna (Telegram)                    → private chat with that username
  *   группа Parents 7B: +1469…, @anna    → new group with these people
+ *
+ * The name runs to the last colon before the people, so "группа 7B: parents: @anna"
+ * names the group "7B: parents"; the colon of a t.me link never ends the name.
  */
 export function parseNewChatCommand(text: string, bridge: BridgeName): NewChatCommand {
-  const group = text.trim().match(/^(?:группа|group)\s+([^:]+):(.+)$/is);
+  const group = text.trim().match(/^(?:группа|group)\s+(.+):(?!\/\/)(.+)$/is);
   if (group?.[1] && group[2]) {
     const name = group[1].trim();
     const entries = group[2].split(/[,;\n]+/).map(entry => entry.trim()).filter(Boolean);

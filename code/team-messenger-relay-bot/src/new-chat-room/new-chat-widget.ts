@@ -144,8 +144,7 @@ document.getElementById("chat").onsubmit = event => {
 
 document.getElementById("group").onsubmit = event => {
   event.preventDefault();
-  // The command reads the name up to the first colon.
-  const title = name.value.replace(/:/g, " ").replace(/\\s+/g, " ").trim();
+  const title = name.value.trim();
   if (!title || !people.value.trim()) {
     show("Укажите название группы и участников.", true);
     return;
