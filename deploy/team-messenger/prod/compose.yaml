@@ -60,6 +60,11 @@ services:
     mem_limit: 256m
     depends_on: [tuwunel, mautrix-whatsapp, mautrix-telegram]
     env_file: data/relay-bot.env
+    environment:
+      # Read-only: the relay bot reads the LID → number pairs, the bridge owns the file.
+      TEAM_MESSENGER_WHATSAPP_BRIDGE_DB: /whatsapp-bridge/bridge.db
+    volumes:
+      - ./data/whatsapp:/whatsapp-bridge:ro
     ports:
       - "127.0.0.1:9020:9020"
 

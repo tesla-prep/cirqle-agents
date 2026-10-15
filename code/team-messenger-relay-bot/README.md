@@ -30,6 +30,14 @@ Directory API, all with `Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN`:
 | `POST /api/staff/{uid}/grant` | adds the person, creates their Matrix account if missing, and joins them to every chat right away |
 | `POST /api/staff/{uid}/revoke` | removes the person from every chat right away |
 
+Learning Center reads one more route with its own token,
+`Authorization: Bearer $TEAM_MESSENGER_LID_PHONES_TOKEN` (the admin token does
+not open it):
+
+| Request | Result |
+| --- | --- |
+| `GET /api/whatsapp/lid-phones` | `{"pairs": [{"lid": "…", "phone": "+1…"}]}`: the LID → number pairs the WhatsApp bridge has learned, read from its database (`TEAM_MESSENGER_WHATSAPP_BRIDGE_DB`, mounted read-only). WhatsApp shows many senders only by a hidden id; Learning Center uses the number to find the client. 404 unless both variables are set. nginx opens this exact path to the Learning Center server only. |
+
 The account list and the staff list live in the relay bot's account data on
 the homeserver (`com.cirqle.team_messenger.accounts` and
 `com.cirqle.team_messenger.staff`), so neither changes config or restarts

@@ -75,6 +75,8 @@ startConnectionServer({
   staff,
   relink,
   telegramNumbers,
+  whatsappBridgeDatabase: configuration.connection.whatsappBridgeDatabase,
+  lidPhonesApiToken: configuration.connection.lidPhonesApiToken,
   onConnected: owner => telegramNumbers.accountConnected(owner),
   onStaffChanged: (userId, granted) => {
     const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();

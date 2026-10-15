@@ -6,6 +6,7 @@ import { z } from "zod";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
+import { readWhatsAppLidPhones } from "../whatsapp-lid-phones.js";
 import { createRelinkToken, readRelinkToken, type WhatsAppRelink } from "../whatsapp-relink.js";
 import {
   accountNamePattern,
@@ -41,6 +42,10 @@ export interface ConnectionServerOptions {
   onConnected: (owner: MatrixUserId) => void;
   relink: WhatsAppRelink;
   telegramNumbers: TelegramNumberPool;
+  /** The WhatsApp bridge database (read-only); `/api/whatsapp/lid-phones` is off without it. */
+  whatsappBridgeDatabase: string | null;
+  /** Learning Center's token for `/api/whatsapp/lid-phones`, which the admin token does not open. */
+  lidPhonesApiToken: string | null;
 }
 
 /**
@@ -167,6 +172,19 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
   }
 
   async function handleAdminApi(request: IncomingMessage, response: ServerResponse, path: string) {
+    // Learning Center reads only the WhatsApp LID → number pairs, with its own token.
+    if (request.method === "GET" && path === "/api/whatsapp/lid-phones") {
+      if (options.whatsappBridgeDatabase === null || options.lidPhonesApiToken === null) {
+        sendJson(response, 404, { error: "not found" });
+        return;
+      }
+      if (!bearerMatches(request, options.lidPhonesApiToken)) {
+        sendJson(response, 401, { error: "unauthorized" });
+        return;
+      }
+      sendJson(response, 200, { pairs: readWhatsAppLidPhones(options.whatsappBridgeDatabase) });
+      return;
+    }
     if (!bearerMatches(request, options.adminApiToken)) {
       sendJson(response, 401, { error: "unauthorized" });
       return;
