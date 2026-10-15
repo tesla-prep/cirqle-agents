@@ -25,6 +25,10 @@ export interface RelayBotConfiguration {
     publicUrl: string;
     adminApiToken: string;
     listen: { host: string; port: number };
+    /** The WhatsApp bridge database, mounted read-only, for `/api/whatsapp/lid-phones`. */
+    whatsappBridgeDatabase: string | null;
+    /** Bearer token Learning Center uses for `/api/whatsapp/lid-phones` only. */
+    lidPhonesApiToken: string | null;
   };
 }
 
@@ -56,6 +60,8 @@ const environmentSchema = z.object({
   TEAM_MESSENGER_ADMIN_API_TOKEN: z.string().min(32),
   TEAM_MESSENGER_CONNECTION_LISTEN_HOST: z.string().default("127.0.0.1"),
   TEAM_MESSENGER_CONNECTION_LISTEN_PORT: z.coerce.number().int().positive().default(9020),
+  TEAM_MESSENGER_WHATSAPP_BRIDGE_DB: z.string().min(1).optional(),
+  TEAM_MESSENGER_LID_PHONES_TOKEN: z.string().min(32).optional(),
 });
 
 export function loadRelayBotConfiguration(
@@ -105,6 +111,8 @@ export function loadRelayBotConfiguration(
         host: env.TEAM_MESSENGER_CONNECTION_LISTEN_HOST,
         port: env.TEAM_MESSENGER_CONNECTION_LISTEN_PORT,
       },
+      whatsappBridgeDatabase: env.TEAM_MESSENGER_WHATSAPP_BRIDGE_DB ?? null,
+      lidPhonesApiToken: env.TEAM_MESSENGER_LID_PHONES_TOKEN ?? null,
     },
   };
 }
