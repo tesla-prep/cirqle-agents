@@ -24,6 +24,7 @@ import { invalidLinkHtml, connectionPageHtml } from "./connection-page.js";
 import { connectionViewFor, type ConnectionView } from "./connection-view.js";
 import { bearerMatches, readBody, send, sendJson } from "./http-exchange.js";
 import { handleTeacherSignIn, handleTelegramNumberApi } from "./telegram-number-routes.js";
+import { newChatWidgetPageHtml } from "../new-chat-room/new-chat-widget.js";
 
 export interface ConnectionServerOptions {
   host: string;
@@ -57,6 +58,7 @@ export interface ConnectionServerOptions {
  *   /api/staff...      Directory (bearer token): who sees every connected account
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
+ *   /widget/new-chat   the form Element pins above «➕ Новый чат» (new-chat-widget.ts)
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
  *
  * Relay and staff access are set up afterwards by the relay bot when the bridge
@@ -87,6 +89,10 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       }
       // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
       send(response, 200, "text/plain; charset=utf-8", options.relink.pendingCode(ownerOf("whatsapp", accountName)) ?? "");
+      return;
+    }
+    if (path === "/widget/new-chat" && request.method === "GET") {
+      send(response, 200, "text/html; charset=utf-8", newChatWidgetPageHtml);
       return;
     }
     const teacherRoute = path.match(/^\/teacher\/([A-Za-z0-9_.-]+)(\/status|\/start)?$/);

@@ -1,6 +1,8 @@
 import { Long, MemoryStorage, tl } from "@mtcute/core";
 import { TelegramClient } from "@mtcute/node";
 
+import { loginCodeIn } from "./telegram-login-codes.js";
+
 /** The bridge's Telegram app (my.telegram.org); the service session signs in with the same one. */
 export interface TelegramApp {
   apiId: number;
@@ -28,6 +30,9 @@ export class TelegramSessionTooFreshError extends Error {}
 
 /** The account has a cloud password the server does not know, so the service session cannot sign in. */
 export class CloudPasswordUnknownError extends Error {}
+
+/** Telegram's own account, which sends login codes. */
+const telegramServiceUserId = 777000;
 
 /** How the service session shows up in the account's device list. */
 const serviceDeviceModel = "CIRQLE Directory";
@@ -161,6 +166,32 @@ export class TelegramServiceConnection {
 
   async removeCloudPassword(password: string): Promise<void> {
     await this.call(() => this.client.removeCloudPassword(password));
+  }
+
+  /**
+   * The newest login code Telegram sent the account after `since`. Codes come
+   * as messages from Telegram's service user 777000, whose last message the
+   * dialog list already carries, so no peer lookup is needed.
+   */
+  async latestLoginCode(since: Date): Promise<string | undefined> {
+    const dialogs = await this.call(() =>
+      this.client.call({
+        _: "messages.getDialogs",
+        offsetDate: 0,
+        offsetId: 0,
+        offsetPeer: { _: "inputPeerEmpty" },
+        limit: 20,
+        hash: Long.ZERO,
+      }),
+    );
+    if (dialogs._ === "messages.dialogsNotModified") return undefined;
+    for (const message of dialogs.messages) {
+      if (message._ !== "message" || message.peerId._ !== "peerUser" || message.peerId.userId !== telegramServiceUserId) continue;
+      if (message.date * 1000 < since.getTime()) continue;
+      const code = loginCodeIn(message.message);
+      if (code) return code;
+    }
+    return undefined;
   }
 
   /** Telegram's 2025 account freeze shows up as `freeze_since_date` in the app config. */

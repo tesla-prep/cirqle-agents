@@ -70,9 +70,15 @@ Directory «Забрать номер» ──> school profile; the teacher's de
   (`TEAM_MESSENGER_TELEGRAM_CHECK_INTERVAL_MS`, 5 minutes) can end the devices.
 - After 24 hours the teacher's own session could end ours too; Telegram has no
   way to forbid it. The number then shows `disconnected`. If only the service
-  session went, it signs in again by itself; if the bridge went too, a new QR
-  link has to be scanned on a device where the account is open, and the
-  connection page fills in the cloud password itself.
+  session went, it signs in again by itself through the bridge; if only the
+  bridge went, it logs back in by phone with the code the service session reads
+  and the stored cloud password. If both went, a new QR link has to be scanned
+  on a device where the account is open, and the connection page fills in the
+  cloud password itself.
+- A session that signed in by scanning a QR code ends together with the device
+  that showed it. The bridge connected that way therefore drops when the
+  registration phone is ended a day after setup, and the bridge relogin above
+  brings it back within the check interval.
 - The service session and the cloud password are stored in the relay bot's
   account data (`com.cirqle.team_messenger.telegram_numbers`), sealed with
   `TEAM_MESSENGER_TELEGRAM_SECRETS_KEY`. Losing that key means signing every
@@ -93,6 +99,37 @@ Directory API for the pool, with the same bearer token:
 | `POST /api/telegram/teachers/{uid}/issue` with `{"firstName", "lastName", "photoJpegBase64"}` | a free number under the teacher's name; `{number, url, expiresAt}`; 409 with the reason when none is free |
 | `POST /api/telegram/teachers/{uid}/link` | a new link for the teacher (expired, signed out, another device) |
 | `POST /api/telegram/teachers/{uid}/take-back` | `{"takenBack": true}` |
+
+## New chats and groups
+
+Staff write through relay, which only lets them answer chats an account
+already has. Each account therefore gets a room «➕ Новый чат» in its space
+(owner's account data `com.cirqle.team_messenger.new_chat_room`), with the staff
+and without Learning Center's reader. Step-by-step instructions for phones are a
+pinned message (Element X shows it at the top); `instructionsVersion` in
+`new-chat-rooms.ts` re-pins them in existing rooms when the text changes. A staff
+member writes there:
+
+| Message | What happens |
+| --- | --- |
+| `+14695551234` (any spacing) or, on Telegram, `@anna` | the bridge opens the private chat as the account (`create_dm`), staff are joined, the link comes back |
+| `группа Parents 7B: +14695551234, @anna` | each person is resolved, the bridge creates the group as the account (`create_group/group`), the link comes back |
+| anything else | the instructions |
+
+In Element on computers the room also has a form pinned above the timeline
+(`new-chat-widget.ts`, served at `/widget/new-chat`): «Открыть чат» and «Создать
+группу» write the same text into the room as the staff member, through Element's
+widget API. Element asks each person once to trust the widget and to let it send
+text messages as them. Element X shows no custom widgets, so on phones staff type
+the commands.
+
+Replies are notices from the owner, so nothing in this room reaches WhatsApp or
+Telegram. In a group, staff add and remove people with Element's own «Пригласить»
+and «Удалить из чата»; the bridge carries out a relay user's invite or removal
+through the account. Removing needs the room's kick level, so in a group the
+account administers the bot raises staff to it (the bridges ignore Matrix power
+levels, so this changes nothing on WhatsApp or Telegram). Someone the account
+never talked to is first opened as a chat here, then invited.
 
 ## Making chats usable by the team
 

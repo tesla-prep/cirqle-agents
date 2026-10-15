@@ -122,6 +122,16 @@ export class MatrixAppserviceClient {
     await this.call("PUT", path, { asUser, body: content });
   }
 
+  /** Global account data of `asUser` (an account owner), or undefined when never written. */
+  async userAccountData(asUser: MatrixUserId, type: string): Promise<JsonValue | undefined> {
+    const value = await this.call("GET", `/user/${encodeURIComponent(asUser)}/account_data/${type}`, { asUser, allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
+  async setUserAccountData(asUser: MatrixUserId, type: string, content: JsonObject): Promise<void> {
+    await this.call("PUT", `/user/${encodeURIComponent(asUser)}/account_data/${type}`, { asUser, body: content });
+  }
+
   /** The relay bot's own global account data, or undefined when never written. */
   async ownAccountData(type: string): Promise<JsonValue | undefined> {
     const path = `/user/${encodeURIComponent(this.relayBotId)}/account_data/${type}`;
@@ -137,6 +147,50 @@ export class MatrixAppserviceClient {
   async resolveAlias(alias: string): Promise<MatrixRoomId> {
     const response = await this.call("GET", `/directory/room/${encodeURIComponent(alias)}`, {});
     return roomIdSchema.parse(response).room_id as MatrixRoomId;
+  }
+
+  /** A private room created by `asUser` (an account owner), with the given people invited. */
+  async createRoomAs(
+    asUser: MatrixUserId,
+    room: { name: string; topic: string; invite: MatrixUserId[] },
+  ): Promise<MatrixRoomId> {
+    const response = await this.call("POST", "/createRoom", {
+      asUser,
+      body: { preset: "private_chat", name: room.name, topic: room.topic, invite: room.invite },
+    });
+    return roomIdSchema.parse(response).room_id as MatrixRoomId;
+  }
+
+  /** A state event's content, or undefined when the room has none. */
+  async stateEvent(room: MatrixRoomId, type: string, stateKey: string, asUser: MatrixUserId): Promise<JsonValue | undefined> {
+    const path = `/rooms/${encodeURIComponent(room)}/state/${type}/${encodeURIComponent(stateKey)}`;
+    const value = await this.call("GET", path, { asUser, allowNotFound: true });
+    return value === notFound ? undefined : value;
+  }
+
+  async sendState(room: MatrixRoomId, type: string, stateKey: string, content: JsonObject, asUser: MatrixUserId): Promise<void> {
+    await this.call("PUT", `/rooms/${encodeURIComponent(room)}/state/${type}/${encodeURIComponent(stateKey)}`, {
+      asUser,
+      body: content,
+    });
+  }
+
+  /** Sets these people's power levels and keeps the rest of the room's power levels as they are. */
+  async setUserPowerLevels(room: MatrixRoomId, levels: Record<MatrixUserId, number>, asUser: MatrixUserId): Promise<void> {
+    const path = `/rooms/${encodeURIComponent(room)}/state/m.room.power_levels/`;
+    const current = await this.call("GET", path, { asUser });
+    const { users } = powerLevelUsersSchema.parse(current);
+    await this.call("PUT", path, { asUser, body: { ...(current as JsonObject), users: { ...users, ...levels } } });
+  }
+
+  /** A bot-style message: clients show it greyed and bridges never relay it. */
+  /** Returns the notice's event ID. */
+  async sendNotice(room: MatrixRoomId, text: string, asUser: MatrixUserId): Promise<string> {
+    const response = await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/m.room.message/${randomUUID()}`, {
+      asUser,
+      body: { msgtype: "m.notice", body: text },
+    });
+    return eventIdSchema.parse(response).event_id;
   }
 
   /**
@@ -195,6 +249,7 @@ const notFound = Symbol("not found");
 
 const joinedRoomsSchema = z.object({ joined_rooms: z.array(z.string()) });
 const roomIdSchema = z.object({ room_id: z.string() });
+const eventIdSchema = z.object({ event_id: z.string() });
 const stateSchema = z.array(
   z.object({
     type: z.string(),
@@ -206,10 +261,14 @@ const stateSchema = z.array(
       events: z.record(z.string(), z.number()).optional(),
       events_default: z.number().optional(),
       invite: z.number().optional(),
+      kick: z.number().optional(),
+      state_default: z.number().optional(),
       name: z.string().optional(),
+      "com.beeper.room_type": z.string().optional(),
     }),
   }),
 );
+const powerLevelUsersSchema = z.object({ users: z.record(z.string(), z.number()).optional() });
 const messagesSchema = z.object({
   chunk: z.array(
     z.object({

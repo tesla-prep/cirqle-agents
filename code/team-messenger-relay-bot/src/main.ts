@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 
 import { startAppserviceServer } from "./appservice-server.js";
+import { staffTextMessage } from "./appservice-transaction.js";
 import { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
@@ -9,6 +10,7 @@ import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
+import { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
 import { TelegramNumberRecords } from "./telegram-numbers/telegram-number-records.js";
@@ -35,7 +37,14 @@ const provisioning = {
 };
 const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
-const setup = new TeamRoomSetup(
+const newChatRooms: NewChatRooms = new NewChatRooms(
+  client,
+  configuration.serverName,
+  configuration.connection.publicUrl,
+  provisioning,
+  (account, room): Promise<void> => setup.acceptBridgeInvite(account, room),
+);
+const setup: TeamRoomSetup = new TeamRoomSetup(
   client,
   configuration,
   adminRoom,
@@ -43,6 +52,7 @@ const setup = new TeamRoomSetup(
   staff,
   provisioning,
   new BridgeCommandRooms(client, configuration),
+  newChatRooms,
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
@@ -62,6 +72,10 @@ startAppserviceServer({
   onInvite: async invite => {
     const account = setup.accountForBridgeInvite(invite.invitee, invite.inviter);
     if (account) await setup.acceptBridgeInvite(account, invite.room);
+  },
+  onEvent: event => {
+    const message = staffTextMessage(event, configuration.serverName);
+    if (message && newChatRooms.isNewChatRoom(message.room)) void newChatRooms.handle(message.room, message.text);
   },
 });
 startConnectionServer({
