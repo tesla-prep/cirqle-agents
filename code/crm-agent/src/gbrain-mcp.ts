@@ -49,8 +49,10 @@ function parseTextPayload(
     ReturnType<MCPServerStreamableHttp["callToolResult"]>
   >["content"],
 ) {
+  // The tool's JSON body is always the first block. Newer GBrain releases
+  // append notice blocks after it (for example when a listing is truncated),
+  // so extra blocks are expected and ignored.
   if (
-    content.length !== 1 ||
     content[0]?.type !== "text" ||
     typeof content[0].text !== "string"
   ) {
