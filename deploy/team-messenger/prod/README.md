@@ -117,7 +117,12 @@ An administrator grants or revokes access on the employee card in Directory
 1. gives the Keycloak realm role `team-messenger`, without which Keycloak
    refuses the sign-in to Element;
 2. adds the uid to the relay bot's staff list (`POST /api/staff/<uid>/grant`),
-   which creates the Matrix account if missing and joins it to every chat.
+   which creates the Matrix account if missing and joins it to the chats of
+   every inbox the person reads.
+
+Which inboxes (WhatsApp numbers, teachers' Telegram accounts) a person reads is
+a separate list per inbox (`/api/inboxes`, see the relay bot's README). An
+inbox Directory has not set is read by all staff.
 
 The staff list also decides Learning Center access: the bot re-registers the
 `learning-center` appservice with exactly these people, so they get the

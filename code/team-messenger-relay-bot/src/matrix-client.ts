@@ -264,6 +264,7 @@ const stateSchema = z.array(
       kick: z.number().optional(),
       state_default: z.number().optional(),
       name: z.string().optional(),
+      membership: z.string().optional(),
       "com.beeper.room_type": z.string().optional(),
     }),
   }),

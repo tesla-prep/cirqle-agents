@@ -1,7 +1,9 @@
 import { MtArgumentError, tl } from "@mtcute/core";
 
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import { accountOwnerId, parseAccountOwnerId, type MatrixUserId } from "../matrix-ids.js";
+import { staffUserId } from "../team-staff-registry.js";
 import type { BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import type { TelegramLoginCodes } from "./telegram-login-codes.js";
 import {
@@ -89,9 +91,9 @@ interface SetupAttempt {
  * does what the bridge cannot (profile, cloud password, other people's devices):
  *
  *   admin adds number ──QR──> bridge session ──code via chat 777000──> service session, cloud password set: free
- *   Directory "issue"  ──> profile, username, photo of the teacher; link for the teacher
+ *   Directory "issue"  ──> profile, username, photo of the teacher; teacher reads the number's chats; link for the teacher
  *   teacher "Start"    ──> password off ──> code shown on the page ──> teacher signs in ──> password back
- *   Directory "take back" ──> school profile; the teacher's devices ended (24 h after the service session signed in)
+ *   Directory "take back" ──> school profile; teacher no longer reads its chats; devices ended (24 h after the service session signed in)
  *
  * Telegram calls for one number run one at a time; the list itself is in TelegramNumberRecords.
  */
@@ -106,6 +108,7 @@ export class TelegramNumberPool {
     private readonly options: {
       records: TelegramNumberRecords;
       accounts: ConnectedAccountRegistry;
+      readers: InboxReaderRegistry;
       provisioning: BridgeProvisioningClient;
       loginCodes: TelegramLoginCodes;
       app: TelegramApp;
@@ -180,6 +183,7 @@ export class TelegramNumberPool {
           takenBackAt: undefined,
         });
         await this.options.accounts.register({ bridge: "telegram", accountName: record.accountName, displayName: teacherName(teacher) });
+        await this.setTeacherReads(record.accountName, uid, true);
         this.options.onAccountsChanged();
         console.log(`${record.phone} issued to ${uid}`);
         return { accountName: record.accountName, issuedAt: issuedAt.toISOString(), expiresAt };
@@ -220,6 +224,7 @@ export class TelegramNumberPool {
       );
       if (!record) return;
       await this.options.accounts.register({ bridge: "telegram", accountName: record.accountName, displayName: freeNumberDisplayName(record.phone) });
+      await this.setTeacherReads(record.accountName, uid, false);
       this.options.onAccountsChanged();
       console.log(`${record.phone} taken back from ${uid}`);
       // The number is taken back in the list even if Telegram fails now; the periodic check ends the devices.
@@ -617,6 +622,12 @@ export class TelegramNumberPool {
 
   private statusOf(record: TelegramNumberRecord, observation: TelegramNumberObservation): TelegramNumberStatus {
     return telegramNumberStatus(record, observation, Boolean(this.setupAttempts.get(record.accountName)?.error));
+  }
+
+  /** The teacher reads their number's chats; admins choose its other readers in Directory. */
+  private async setTeacherReads(accountName: TelegramNumberAccountName, uid: string, reads: boolean): Promise<void> {
+    const teacher = staffUserId(uid, this.options.serverName);
+    if (teacher) await this.options.readers.setReader(inboxIdOf("telegram", accountName), teacher, reads);
   }
 
   private ownerOf(accountName: string): MatrixUserId {

@@ -5,6 +5,7 @@ import { staffTextMessage } from "./appservice-transaction.js";
 import { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { InboxReaderRegistry } from "./inbox-readers.js";
 import { registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
@@ -25,6 +26,7 @@ const client = new MatrixAppserviceClient(
 );
 const registry = new ConnectedAccountRegistry(client, configuration.serverName);
 const staff = new TeamStaffRegistry(client, configuration.initialStaff);
+const readers = new InboxReaderRegistry(client, staff);
 const provisioning = {
   telegram: new BridgeProvisioningClient(
     configuration.bridgeProvisioning.telegram.url,
@@ -50,6 +52,7 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
   adminRoom,
   registry,
   staff,
+  readers,
   provisioning,
   new BridgeCommandRooms(client, configuration),
   newChatRooms,
@@ -57,6 +60,7 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
   accounts: registry,
+  readers,
   provisioning: provisioning.telegram,
   loginCodes: new TelegramLoginCodes(client),
   app: configuration.telegramNumbers.app,
@@ -87,6 +91,8 @@ startConnectionServer({
   provisioning,
   registry,
   staff,
+  readers,
+  onReadersChanged: () => void reconcile(),
   relink,
   telegramNumbers,
   whatsappBridgeDatabase: configuration.connection.whatsappBridgeDatabase,

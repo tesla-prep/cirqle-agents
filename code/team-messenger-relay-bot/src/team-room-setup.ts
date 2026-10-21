@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { bridgedRoomKind, staffToRaiseForRemoval, type RoomStateEvent } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { inboxIdOf, type InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import {
@@ -14,7 +15,7 @@ import {
   type MatrixRoomId,
   type MatrixUserId,
 } from "./matrix-ids.js";
-import { planStaffMembership } from "./staff-membership.js";
+import { chatReaders, planStaffMembership } from "./staff-membership.js";
 import type { TeamStaffRegistry } from "./team-staff-registry.js";
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
@@ -28,18 +29,19 @@ const relayMarkerSchema = z.object({ login: z.string() });
  *
  *   bridge invites owner ──> owner joins ──> portal? relay bot (bridge admin) has the bridge
  *                                        │   "set-relay <login>" from its own command room
- *                                        └─> staff and Learning Center's reader invited by owner,
- *                                            joined by server admin
- *                                        └─> non-staff people removed by server admin
- *                                        └─> group the account administers? staff get the kick level
+ *                                        └─> the account's readers who are staff, and Learning
+ *                                            Center's reader, invited by owner, joined by server admin
+ *                                        └─> every other local person removed by server admin
+ *                                        └─> group the account administers? readers get the kick level
  *
  * The relay bot is the only bridge admin, so connecting a new account needs no
  * bridge config change, and nothing about relay shows up in the chat itself.
- * Spaces (one per account) get the same staff membership so the account shows
- * up in the sidebar. Read-only channels and the owner's management room are
- * left alone. A Telegram account's chat with Telegram
+ * Readers are per account (inbox-readers.ts); a chat two accounts share is for
+ * both accounts' readers. Spaces (one per account) get the same membership so
+ * the account shows up in the sidebar. Read-only channels and the owner's
+ * management room are left alone. A Telegram account's chat with Telegram
  * itself carries login codes, so everyone but the owner is removed from it.
- * Each account also gets a «➕ Новый чат» room (new-chat-rooms.ts) with the staff.
+ * Each account also gets a «➕ Новый чат» room (new-chat-rooms.ts) with its readers.
  */
 export class TeamRoomSetup {
   private readonly roomQueues = new Map<MatrixRoomId, Promise<void>>();
@@ -50,6 +52,7 @@ export class TeamRoomSetup {
     private readonly adminRoom: MatrixRoomId,
     private readonly registry: ConnectedAccountRegistry,
     private readonly staff: TeamStaffRegistry,
+    private readonly readers: InboxReaderRegistry,
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
     private readonly bridgeCommands: BridgeCommandRooms,
     private readonly newChatRooms: NewChatRooms,
@@ -65,38 +68,37 @@ export class TeamRoomSetup {
   }
 
   async acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
-    const staff = await this.everyChatMembers();
+    const readers = await this.readersByOwner();
     await this.inRoomQueue(room, async () => {
       await this.client.join(room, account.ownerId);
-      await this.setUp(account, room, staff);
+      await this.setUp(account, room, readers);
     });
   }
 
   async reconcile(): Promise<void> {
-    const staff = await this.everyChatMembers();
+    const readers = await this.readersByOwner();
     for (const account of await this.registry.list()) {
       const invites = await this.client.pendingInvites(account.ownerId);
       for (const [room, inviter] of invites) {
         if (inviter === account.bridge.botId) await this.acceptBridgeInvite(account, room);
       }
       for (const room of await this.client.joinedRooms(account.ownerId)) {
-        await this.inRoomQueue(room, () => this.setUp(account, room, staff)).catch(error =>
+        await this.inRoomQueue(room, () => this.setUp(account, room, readers)).catch(error =>
           console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
         );
       }
-      await this.setUpNewChatRoom(account).catch(error =>
+      await this.setUpNewChatRoom(account, readers.get(account.ownerId) ?? new Set()).catch(error =>
         console.error(`${account.ownerId}: new chat room setup failed`, error instanceof Error ? error.message : error),
       );
     }
   }
 
-  /** The account's «➕ Новый чат» room, in its space, with exactly the staff (it is not indexed). */
-  private async setUpNewChatRoom(account: ConnectedAccount): Promise<void> {
+  /** The account's «➕ Новый чат» room, in its space, with exactly its readers (it is not indexed). */
+  private async setUpNewChatRoom(account: ConnectedAccount, readers: ReadonlySet<MatrixUserId>): Promise<void> {
     const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
     if (!login) return;
     const room = await this.newChatRooms.ensure(account, login.spaceRoom);
-    const staff = new Set(await this.staff.list());
-    await this.inRoomQueue(room, () => this.applyMembership(room, account.ownerId, staff));
+    await this.inRoomQueue(room, () => this.applyMembership(room, account.ownerId, readers));
   }
 
   /**
@@ -108,18 +110,35 @@ export class TeamRoomSetup {
     await this.client.sendText(this.adminRoom, `!admin users create-user ${userId.slice(1, userId.indexOf(":"))}`);
   }
 
-  /** Staff, plus Learning Center's reader so GBrain indexes every chat staff can see. */
-  private async everyChatMembers(): Promise<Set<MatrixUserId>> {
-    return new Set([...(await this.staff.list()), learningCenterReaderId(this.team.serverName)]);
+  /** Each account owner's readers who are staff: the people its chats are for. */
+  private async readersByOwner(): Promise<Map<MatrixUserId, Set<MatrixUserId>>> {
+    const accounts = await this.registry.list();
+    const staff = new Set(await this.staff.list());
+    const readers = await this.readers.readers(accounts.map(account => inboxIdOf(account.bridge.name, account.accountName)));
+    return new Map(
+      accounts.map(account => [
+        account.ownerId,
+        new Set((readers.get(inboxIdOf(account.bridge.name, account.accountName)) ?? []).filter(userId => staff.has(userId))),
+      ]),
+    );
   }
 
-  private async setUp(account: ConnectedAccount, room: MatrixRoomId, staff: ReadonlySet<MatrixUserId>): Promise<void> {
+  private async setUp(
+    account: ConnectedAccount,
+    room: MatrixRoomId,
+    readersByOwner: ReadonlyMap<MatrixUserId, ReadonlySet<MatrixUserId>>,
+  ): Promise<void> {
     const state = await this.client.roomState(room, account.ownerId);
     const kind = bridgedRoomKind(state, account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return;
     if (kind === "portal") await this.ensureRelay(account, room);
-    await this.applyMembership(room, account.ownerId, kind === "telegram-service-chat" ? new Set() : staff);
-    if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, staff);
+    // Learning Center's reader is in every chat a reader can see, so GBrain indexes it.
+    const people =
+      kind === "telegram-service-chat"
+        ? new Set<MatrixUserId>()
+        : new Set([...chatReaders(state, account.ownerId, readersByOwner), learningCenterReaderId(this.team.serverName)]);
+    await this.applyMembership(room, account.ownerId, people);
+    if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, people);
     if (kind === "space") await this.nameAccountSpace(account, room, state);
   }
 

@@ -26,9 +26,12 @@ Directory API, all with `Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN`:
 | `POST /api/accounts/{telegram\|whatsapp}/{name}/invite` with `{"displayName": "Анна Иванова", "validHours": 72}` | `{"url", "expiresAt"}`; also adds the account to the list |
 | `GET /api/accounts` | every account with `displayName` and `connectedAs` (null when not connected) |
 | `POST /api/accounts/{telegram\|whatsapp}/{name}/disconnect` | logs the account out of the bridge |
-| `GET /api/staff` | `{"staff": ["ivan.petrov", ...]}`, the Directory uids who see every account |
-| `POST /api/staff/{uid}/grant` | adds the person, creates their Matrix account if missing, and joins them to every chat right away |
+| `GET /api/staff` | `{"staff": ["ivan.petrov", ...]}`, the Directory uids who may use the messenger |
+| `POST /api/staff/{uid}/grant` | adds the person, creates their Matrix account if missing, and joins them right away to the chats of every inbox they read |
 | `POST /api/staff/{uid}/revoke` | removes the person from every chat right away |
+| `GET /api/inboxes` | `{"inboxes": [{"bridge", "accountName", "displayName", "readers": ["ivan.petrov", ...]}]}` |
+| `PUT /api/staff/{uid}/inboxes` with `{"inboxes": ["whatsapp/wa-01d17870", "telegram/tg-447877300139"]}` | the person reads exactly these inboxes; returns `{"inboxes"}`, the resulting list; 404 for an inbox not in the account list |
+| `PUT /api/inboxes/{telegram\|whatsapp}/{name}/readers` with `{"readers": ["ivan.petrov"]}` | exactly these people read the inbox; returns `{"readers"}`; 404 for an unknown inbox, 400 for a malformed uid |
 
 Learning Center reads one more route with its own token,
 `Authorization: Bearer $TEAM_MESSENGER_LID_PHONES_TOKEN` (the admin token does
@@ -43,6 +46,32 @@ the homeserver (`com.cirqle.team_messenger.accounts` and
 `com.cirqle.team_messenger.staff`), so neither changes config or restarts
 anything. Until Directory first changes the staff list, it is
 `TEAM_MESSENGER_STAFF` from the environment.
+
+## Who reads which inbox
+
+An inbox is one WhatsApp number or one Telegram account, named
+`<bridge>/<accountName>`. Each has its own reader list, in the relay bot's
+account data `com.cirqle.team_messenger.readers`
+(`{"inboxes": {"telegram/tg-447877300139": ["@anna:<server>", ...]}}`):
+
+```text
+inbox chats and space  = (readers ∩ staff) + Learning Center's reader + service users
+inbox «➕ Новый чат»    = readers ∩ staff
+```
+
+- Both `PUT` routes take the whole list and can be repeated. Setting a
+  person's inboxes writes out the list of every inbox, so from then on that
+  person's access to each one is explicit.
+- Readers who are not staff are kept but get no chats until they are granted.
+  Revoking someone leaves their reader lists alone; they simply leave every chat.
+- An inbox Directory has not set yet is read by all staff, the way every inbox
+  was read before reader lists existed. That covers the first start (nothing
+  stored, so everyone keeps their chats) and every newly added inbox, until
+  Directory sets otherwise.
+- Issuing a Telegram number makes the teacher a reader of its inbox; taking it
+  back removes them. Directory still grants the teacher the messenger itself.
+- A chat two inboxes share (a group both accounts are in) is for both inboxes'
+  readers, so neither account's pass removes the other's.
 
 Directory also gives the person the Keycloak realm role `team-messenger`,
 which is what lets them sign in to Element; this bot only decides which chats
@@ -59,10 +88,10 @@ admin registers the number in the official Telegram app (any phone, login email 
    └─> Directory «Добавить номер» ──> QR link ──> bridge session (chats in Element)
          └─> service session signs in with a code from the bridge's "Telegram" chat (777000),
              sets a cloud password only the server knows, hides the number, school name and logo
-Directory «Выдать номер» ──> teacher's name, bio, Directory photo, username `anna_cirqle`; link for the teacher
+Directory «Выдать номер» ──> teacher's name, bio, Directory photo, username `anna_cirqle`; teacher reads the inbox; link for the teacher
 teacher opens /teacher/<link> ──> Start ──> password off (an hour at most) ──> number and login code on the page
    └─> teacher's device appears ──> device confirmed, password back
-Directory «Забрать номер» ──> school profile; the teacher's devices ended once the service session is a day old
+Directory «Забрать номер» ──> school profile; teacher no longer reads the inbox; devices ended once the service session is a day old
 ```
 
 - Telegram lets a session end other sessions only 24 hours after it signed in.
@@ -104,15 +133,15 @@ Directory API for the pool, with the same bearer token:
 
 Staff write through relay, which only lets them answer chats an account
 already has. Each account therefore gets a room «➕ Новый чат» in its space
-(owner's account data `com.cirqle.team_messenger.new_chat_room`), with the staff
-and without Learning Center's reader. Step-by-step instructions for phones are a
+(owner's account data `com.cirqle.team_messenger.new_chat_room`), with the
+inbox's readers and without Learning Center's reader. Step-by-step instructions for phones are a
 pinned message (Element X shows it at the top); `instructionsVersion` in
 `new-chat-rooms.ts` re-pins them in existing rooms when the text changes. A staff
 member writes there:
 
 | Message | What happens |
 | --- | --- |
-| `+14695551234` (any spacing) or, on Telegram, `@anna` | the bridge opens the private chat as the account (`create_dm`), staff are joined, the link comes back |
+| `+14695551234` (any spacing) or, on Telegram, `@anna` | the bridge opens the private chat as the account (`create_dm`), its readers are joined, the link comes back |
 | `группа Parents 7B: +14695551234, @anna` | each person is resolved, the bridge creates the group as the account (`create_group/group`), the link comes back |
 | anything else | the instructions |
 
@@ -145,18 +174,19 @@ Telegram. For every chat a bridge opens, the bot:
    the only bridge admin, which is what lets it set relay for any account in a
    chat it is not in. Staff messages then go out as the account, without a
    name prefix;
-3. invites every staff member and Learning Center's reader `@learning-center`
-   as the owner and joins them through the tuwunel admin room
-   (`force-join-room`), so nobody accepts invites;
-4. removes local people who are no longer staff (`force-leave-room`).
+3. invites the inbox's readers who are staff and Learning Center's reader
+   `@learning-center` as the owner and joins them through the tuwunel admin
+   room (`force-join-room`), so nobody accepts invites;
+4. removes every other local person (`force-leave-room`): no longer staff, or
+   no longer a reader of this inbox.
 
-The per-account spaces get the same staff membership, so each account shows up
+The per-account spaces get the same membership, so each account shows up
 in the sidebar. The bot renames each account's space (the one the bridge reports
 as `space_room`) from "WhatsApp (+7…)" / "Telegram (nick)" to
 "WhatsApp · <name from Directory>". Logging an account out makes the bridge delete
 that space; the chats stay and show under Home. Read-only channels and the owner's management room are skipped.
-The bot reconciles every account on start, after every staff change, and every
-`TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
+The bot reconciles every account on start, after every staff or reader change,
+and every `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
 
 ## Learning Center: GBrain and the company MCP
 

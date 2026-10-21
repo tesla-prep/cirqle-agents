@@ -1,3 +1,4 @@
+import type { RoomStateEvent } from "./bridged-room-kind.js";
 import type { MatrixUserId } from "./matrix-ids.js";
 
 type Membership = "join" | "invite" | "leave" | "ban" | "knock";
@@ -21,6 +22,22 @@ const serviceLocalparts = /^@(account_|whatsapp_|telegram_|relay-bot:|whatsappbo
 /** Bridge bots, puppets of WhatsApp/Telegram contacts, account owners, this bot. */
 export function isServiceUser(userId: MatrixUserId): boolean {
   return serviceLocalparts.test(userId);
+}
+
+/**
+ * Who a bridged chat is for: the readers of every account joined to it. A
+ * group two accounts share gets both lists, so neither account's pass removes
+ * the other's readers. `readersByOwner` holds only readers who are staff.
+ */
+export function chatReaders(
+  state: RoomStateEvent[],
+  owner: MatrixUserId,
+  readersByOwner: ReadonlyMap<MatrixUserId, ReadonlySet<MatrixUserId>>,
+): Set<MatrixUserId> {
+  const joined = state
+    .filter(event => event.type === "m.room.member" && event.content.membership === "join")
+    .map(event => event.state_key as MatrixUserId);
+  return new Set([owner, ...joined].flatMap(userId => [...(readersByOwner.get(userId) ?? [])]));
 }
 
 export function planStaffMembership(

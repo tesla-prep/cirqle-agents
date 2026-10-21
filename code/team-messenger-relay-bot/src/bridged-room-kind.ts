@@ -13,6 +13,7 @@ export interface RoomStateEvent {
     kick?: number | undefined;
     state_default?: number | undefined;
     name?: string | undefined;
+    membership?: string | undefined;
     "com.beeper.room_type"?: string | undefined;
   };
 }
