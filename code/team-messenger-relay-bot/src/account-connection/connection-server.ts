@@ -4,6 +4,7 @@ import QRCode from "qrcode";
 import { z } from "zod";
 
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import type { InboxReaderRegistry } from "../inbox-readers.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import { readWhatsAppLidPhones } from "../whatsapp-lid-phones.js";
@@ -23,6 +24,7 @@ import { createConnectionToken, readConnectionToken } from "./connection-link.js
 import { invalidLinkHtml, connectionPageHtml } from "./connection-page.js";
 import { connectionViewFor, type ConnectionView } from "./connection-view.js";
 import { bearerMatches, readBody, send, sendJson } from "./http-exchange.js";
+import { handleInboxReaderApi } from "./inbox-reader-routes.js";
 import { handleTeacherSignIn, handleTelegramNumberApi } from "./telegram-number-routes.js";
 import { newChatWidgetPageHtml } from "../new-chat-room/new-chat-widget.js";
 
@@ -39,6 +41,9 @@ export interface ConnectionServerOptions {
   staff: TeamStaffRegistry;
   /** Called after Directory grants or revokes someone, so their chats change right away. */
   onStaffChanged: (userId: MatrixUserId, granted: boolean) => void;
+  readers: InboxReaderRegistry;
+  /** Called after Directory changes who reads an inbox. */
+  onReadersChanged: () => void;
   /** Called when the bridge logs an account in through the page. */
   onConnected: (owner: MatrixUserId) => void;
   relink: WhatsAppRelink;
@@ -55,7 +60,8 @@ export interface ConnectionServerOptions {
  *   /connect/<token>   public page: scan a QR or enter a pairing code; the
  *                      bridge logs the account in under its owner
  *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
- *   /api/staff...      Directory (bearer token): who sees every connected account
+ *   /api/staff...      Directory (bearer token): who may sign in to the messenger
+ *   /api/inboxes...    Directory (bearer token): who reads which account (inbox-reader-routes.ts)
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /widget/new-chat   the form Element pins above «➕ Новый чат» (new-chat-widget.ts)
@@ -70,6 +76,12 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     pool: options.telegramNumbers,
     publicUrl: options.publicUrl,
     connectionSecret: options.connectionSecret,
+  };
+  const inboxReaderRoutes = {
+    serverName: options.serverName,
+    registry: options.registry,
+    readers: options.readers,
+    onReadersChanged: options.onReadersChanged,
   };
   const ownerOf = (bridge: BridgeName, accountName: string) =>
     accountOwnerId(bridge, accountName, options.serverName);
@@ -199,6 +211,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       await handleTelegramNumberApi(request, response, path, telegramNumberRoutes);
       return;
     }
+    if (await handleInboxReaderApi(request, response, path, inboxReaderRoutes)) return;
     if (request.method === "GET" && path === "/api/accounts") {
       const accounts = await options.registry.list();
       sendJson(response, 200, {
