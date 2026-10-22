@@ -56,7 +56,6 @@ account data `com.cirqle.team_messenger.readers`
 
 ```text
 inbox chats and space  = (readers ∩ staff) + Learning Center's reader + service users
-inbox «➕ Новый чат»    = readers ∩ staff
 ```
 
 - Both `PUT` routes take the whole list and can be repeated. Setting a
@@ -129,46 +128,28 @@ Directory API for the pool, with the same bearer token:
 | `POST /api/telegram/teachers/{uid}/link` | a new link for the teacher (expired, signed out, another device) |
 | `POST /api/telegram/teachers/{uid}/take-back` | `{"takenBack": true}` |
 
-## New chats and groups
+## Removing people from groups
 
-Staff write through relay, which only lets them answer chats an account
-already has. Each account therefore gets a room «➕ Новый чат» in its space
-(owner's account data `com.cirqle.team_messenger.new_chat_room`), with the
-inbox's readers and without Learning Center's reader. Step-by-step instructions for phones are a
-pinned message (Element X shows it at the top); `instructionsVersion` in
-`new-chat-rooms.ts` re-pins them in existing rooms when the text changes. A staff
-member writes there:
+Staff remove people with Element's own «Remove from room»; the bridge carries out
+a relay user's invite or removal through the account. Removing needs the room's
+kick level, so in a group the account administers the bot raises staff to it
+(the bridges ignore Matrix power levels, so this changes nothing on WhatsApp or
+Telegram). WhatsApp groups only allow this since our bridge build lets a group
+admin change Matrix power levels (github.com/tesla-prep/mautrix-whatsapp,
+CIRQLE.md). A group two of our inboxes are in keeps the relay number already set
+while it is connected and in the group, so the two inboxes' passes no longer
+switch it back and forth.
 
-| Message | What happens |
-| --- | --- |
-| `+14695551234` (any spacing) or, on Telegram, `@anna` | the bridge opens the private chat as the account (`create_dm`), its readers are joined, the link comes back |
-| `группа Parents 7B: +14695551234, @anna` | each person is resolved, the bridge creates the group as the account (`create_group/group`), the link comes back |
-| anything else | the instructions |
-
-In Element on computers the room also has a form pinned above the timeline
-(`new-chat-widget.ts`, served at `/widget/new-chat`): «Открыть чат» and «Создать
-группу» write the same text into the room as the staff member, through Element's
-widget API. Element asks each person once to trust the widget and to let it send
-text messages as them. Element X shows no custom widgets, so on phones staff type
-the commands.
-
-Replies are notices from the owner, so nothing in this room reaches WhatsApp or
-Telegram. In a group, staff add and remove people with Element's own «Пригласить»
-and «Удалить из чата»; the bridge carries out a relay user's invite or removal
-through the account. Removing needs the room's kick level, so in a group the
-account administers the bot raises staff to it (the bridges ignore Matrix power
-levels, so this changes nothing on WhatsApp or Telegram). WhatsApp groups only allow
-this since our bridge build lets a group admin change Matrix power levels
-(github.com/tesla-prep/mautrix-whatsapp, CIRQLE.md). A group two of our inboxes
-are in keeps the relay number already set while it is connected and in the group,
-so the two inboxes' passes no longer switch it back and forth. Someone the account
-never talked to is first opened as a chat here, then invited.
+Until 2026-10-23 each account also had a room «➕ Новый чат» where staff typed
+commands; Element's own buttons below replaced it. The bot retires each old room
+once (`retired-new-chat-rooms.ts`): it leaves the account's spaces, everyone is
+taken out, and the owner's account data `com.cirqle.team_messenger.new_chat_room`
+is marked `retired`.
 
 ## Element's own buttons
 
-Staff can also use Element's own «Start chat», «New room» and «Invite», on
-computers and in Element X, without the «➕ Новый чат» room
-(`element-chats/`):
+Staff use Element's own «Start chat», «New room» and «Invite», on computers
+and in Element X (`element-chats/`):
 
 ```text
 search ("+1 469…", "Anna") ──> nginx ──> relay bot: tuwunel's results + the person's inboxes'

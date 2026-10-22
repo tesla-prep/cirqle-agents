@@ -10,8 +10,6 @@ import type { ConnectedAccountRegistry } from "../connected-account-registry.js"
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
 import { relayBotId, type BridgeName, type ConnectedAccount, type MatrixRoomId, type MatrixUserId } from "../matrix-ids.js";
-import { channelNameMaxLength } from "../new-chat-room/new-channel.js";
-import { personIdentifier } from "../new-chat-room/new-chat-commands.js";
 import { isServiceUser } from "../staff-membership.js";
 import type { TeamStaffRegistry } from "../team-staff-registry.js";
 import {
@@ -19,6 +17,7 @@ import {
   newChatUserId,
   newChatUserName,
   parseNewChatUserId,
+  personIdentifier,
   puppetContact,
   type NewChatUser,
 } from "./new-chat-users.js";
@@ -53,6 +52,8 @@ export interface ContactInvite {
 }
 
 const networkNames: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+/** WhatsApp limits a channel name to 100 characters. */
+const channelNameMaxLength = 100;
 /** Element Web invites several people one request at a time; they become one group. */
 const collectInvitesMs = 3_000;
 /** How long a room handed over to a WhatsApp or Telegram chat stays, so its banner can be read. */

@@ -67,3 +67,17 @@ export function newChatUserName(contact: string, number: string | undefined, inb
   const person = number && name !== number ? `${name}, ${number}` : name;
   return `${person} · ${inboxName}`;
 }
+
+/**
+ * What staff typed in Element's search as a person the bridge can look up:
+ * "+1 (469) 555-12-34" → "+14695551234"; "@anna", "anna", "t.me/anna" → "@anna" on Telegram.
+ * Undefined for anything else.
+ */
+export function personIdentifier(text: string, bridge: BridgeName): string | undefined {
+  const value = text.trim();
+  const digits = value.replace(/[\s().-]/g, "");
+  if (/^\+?\d{7,15}$/.test(digits)) return `+${digits.replace(/^\+/, "")}`;
+  if (bridge !== "telegram") return undefined;
+  const username = value.match(/^(?:https?:\/\/)?(?:t\.me\/|@)?([A-Za-z][A-Za-z0-9_]{3,31})$/)?.[1];
+  return username ? `@${username}` : undefined;
+}
