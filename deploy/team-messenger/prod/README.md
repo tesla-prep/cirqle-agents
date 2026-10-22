@@ -12,6 +12,7 @@ deployed by hand as described below.
 | https://connect.cirqlecirqle.com/relink/... | Where each WhatsApp phone's macro picks up a pairing code ([setup](../whatsapp-relink-phone.md)) | 127.0.0.1:9020 |
 | https://connect.cirqlecirqle.com/teacher/... | Where a teacher signs in to the Telegram number issued to them | 127.0.0.1:9020 |
 | http://relay-bot:9020/api | Directory API, only on the Docker network `team-messenger` | — |
+| https://connect.cirqlecirqle.com/respond-io/... | Respond.io Custom Channel: managers' messages and signed chat file links ([adapter](../../../code/team-messenger-respond-io/README.md)) | 127.0.0.1:9030 |
 
 DNS lives in Vercel (team CIRQLE). nginx vhosts are in
 `/etc/nginx/conf.d/team-messenger.conf`, and the certificates come from certbot
@@ -28,6 +29,7 @@ webroot, one per host.
     data/                 # secrets and state, mode 700: never copy off the box
       tuwunel.env         # registration switch and Keycloak SSO client secret
       relay-bot.env       # tokens, provisioning secrets, starting staff list, API token
+      respond-io.env      # Respond.io adapter: appservice tokens, file link secret, channel tokens
       accounts.txt        # passwords of the bootstrap Matrix accounts
       tuwunel/ whatsapp/ telegram/ appservices/
 ```
@@ -42,7 +44,9 @@ rsync -a deploy/team-messenger/prod/{compose.yaml,element-config.json,nginx} roo
 rsync -a package.json package-lock.json root@87.99.156.47:/opt/team-messenger/prod/release/
 rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfig.json,src,assets} \
   root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-relay-bot/
-ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot && docker compose up -d'
+rsync -a --delete code/team-messenger-respond-io/{Dockerfile,package.json,tsconfig.json,src} \
+  root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-respond-io/
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot respond-io && docker compose up -d'
 ```
 
 When `nginx/team-messenger.conf` changed, install it too:
@@ -114,6 +118,16 @@ EOF
 5. Directory: `DIRECTORY_PORTAL_TEAM_MESSENGER_URL=http://relay-bot:9020` and
    `DIRECTORY_PORTAL_TEAM_MESSENGER_TOKEN` = `TEAM_MESSENGER_ADMIN_API_TOKEN` from
    `data/relay-bot.env`.
+
+## Respond.io
+
+Managers answer the private chats of the numbers in `TEAM_MESSENGER_RESPOND_IO_INBOXES`
+(`data/relay-bot.env`) from Respond.io; the adapter's README has the flow and the
+one-time setup. Since 2026-10-22: Main #1 (`whatsapp/wa-01d17870`), Respond.io
+workspace 442922, channel «WhatsApp · Main #1 (QR)». To take a number out of
+Respond.io, drop it from that variable and `docker compose up -d relay-bot`: the
+adapter's user leaves its chats at the next reconcile. To stop it altogether,
+`docker compose stop respond-io` and disconnect the channel in Respond.io.
 
 ## Who gets in
 

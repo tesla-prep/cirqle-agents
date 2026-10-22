@@ -6,7 +6,8 @@
 #   WhatsApp ── mautrix-whatsapp ──┐
 #                                  ├──> tuwunel ── matrix.cirqlecirqle.com ── Element (chat.)
 #   Telegram ── mautrix-telegram ──┘       │
-#                                          └──> relay-bot ── connect.cirqlecirqle.com, Directory /api
+#                                          ├──> relay-bot ── connect.cirqlecirqle.com, Directory /api
+#                                          └──> respond-io ── connect.cirqlecirqle.com/respond-io ── Respond.io
 #
 # Memory limits keep a spike here from starving Keycloak and Vaultwarden on the same box.
 name: team-messenger
@@ -67,6 +68,29 @@ services:
       - ./data/whatsapp:/whatsapp-bridge:ro
     ports:
       - "127.0.0.1:9020:9020"
+
+  # Respond.io Custom Channel for the numbers in TEAM_MESSENGER_RESPOND_IO_INBOXES
+  # (code/team-messenger-respond-io); nginx exposes only /respond-io/ on connect.
+  respond-io:
+    build:
+      context: ./release
+      dockerfile: code/team-messenger-respond-io/Dockerfile
+    image: team-messenger-respond-io:local
+    restart: unless-stopped
+    mem_limit: 128m
+    depends_on: [tuwunel, mautrix-whatsapp]
+    env_file: data/respond-io.env
+    environment:
+      TEAM_MESSENGER_HOMESERVER_URL: http://tuwunel:8008
+      TEAM_MESSENGER_SERVER_NAME: matrix.cirqlecirqle.com
+      RESPOND_IO_LISTEN_HOST: 0.0.0.0
+      RESPOND_IO_PUBLIC_URL: https://connect.cirqlecirqle.com/respond-io
+      # Read-only: numbers of contacts WhatsApp shows only by a LID.
+      TEAM_MESSENGER_WHATSAPP_BRIDGE_DB: /whatsapp-bridge/bridge.db
+    volumes:
+      - ./data/whatsapp:/whatsapp-bridge:ro
+    ports:
+      - "127.0.0.1:9030:9030"
 
   element:
     image: ghcr.io/element-hq/element-web:v1.12.30

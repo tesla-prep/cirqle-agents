@@ -41,6 +41,7 @@ configure_bridge() {
     .database.uri = \"file:/data/bridge.db?_txlock=immediate\" |
     .bridge.permissions = {\"*\": \"relay\", \"$SERVER_NAME\": \"user\", \"@relay-bot:$SERVER_NAME\": \"admin\"} |
     .bridge.kick_matrix_users = false |
+    .matrix.message_status_events = true |
     .bridge.relay.enabled = true |
     .bridge.relay.admin_only = true |
     .bridge.relay.prefer_default = false |
