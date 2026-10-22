@@ -157,7 +157,11 @@ Telegram. In a group, staff add and remove people with Element's own «Приг�
 and «Удалить из чата»; the bridge carries out a relay user's invite or removal
 through the account. Removing needs the room's kick level, so in a group the
 account administers the bot raises staff to it (the bridges ignore Matrix power
-levels, so this changes nothing on WhatsApp or Telegram). Someone the account
+levels, so this changes nothing on WhatsApp or Telegram). WhatsApp groups only allow
+this since our bridge build lets a group admin change Matrix power levels
+(github.com/tesla-prep/mautrix-whatsapp, CIRQLE.md). A group two of our inboxes
+are in keeps the relay number already set while it is connected and in the group,
+so the two inboxes' passes no longer switch it back and forth. Someone the account
 never talked to is first opened as a chat here, then invited.
 
 ## Element's own buttons

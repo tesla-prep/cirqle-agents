@@ -12,7 +12,7 @@ import { RespondIoInboxRegistry } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
-import { readWhatsAppPortalLogins } from "./whatsapp-portal-logins.js";
+import { readWhatsAppPortalLogins, readWhatsAppPortalRelay } from "./whatsapp-portal-logins.js";
 import { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
@@ -72,6 +72,10 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
   (bridge, room) => {
     const database = configuration.connection.whatsappBridgeDatabase;
     return bridge === "whatsapp" && database ? readWhatsAppPortalLogins(database, room) : undefined;
+  },
+  (bridge, room) => {
+    const database = configuration.connection.whatsappBridgeDatabase;
+    return bridge === "whatsapp" && database ? readWhatsAppPortalRelay(database, room) : undefined;
   },
   respondIo,
 );

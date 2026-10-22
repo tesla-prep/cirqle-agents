@@ -143,6 +143,7 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
     { ensure: async account => `!new-${account.accountName}` },
     { userAccountData: async () => undefined, setUserAccountData: async () => undefined },
     () => undefined,
+    () => undefined,
     new RespondIoInboxRegistry(client),
   );
   await setup.reconcile();

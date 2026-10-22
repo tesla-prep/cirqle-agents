@@ -51,3 +51,19 @@ export function heldByAnotherNumber(existing: readonly BridgeLogin[], incomingId
 export function anotherNumberMessage(existing: BridgeLogin): string {
   return `В этом ящике уже есть номер ${existing.name}. Для нового номера создайте отдельный ящик в Directory.`;
 }
+
+/**
+ * A group two of our inboxes are in (2026-10-22: «slava test» and «Andrey -
+ * Personal») has one relay for both. Each inbox's pass used to set its own
+ * number, so the last pass decided which number staff wrote from. The number
+ * already set stays while it is another inbox's connected login in the group.
+ */
+export function anotherInboxRelays(
+  ownLogins: readonly BridgeLogin[],
+  chat: { receiver: string | undefined; loginsInChat: readonly string[] | undefined; relay: string | undefined },
+  otherInboxesConnected: readonly string[],
+): boolean {
+  const relay = chat.relay;
+  if (chat.receiver || !relay || ownLogins.some(login => login.id === relay)) return false;
+  return otherInboxesConnected.includes(relay) && (!chat.loginsInChat || chat.loginsInChat.includes(relay));
+}

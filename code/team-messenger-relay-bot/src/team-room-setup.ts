@@ -1,7 +1,7 @@
 import { z } from "zod";
 
 import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
-import { relayLoginFor } from "./account-logins.js";
+import { anotherInboxRelays, relayLoginFor } from "./account-logins.js";
 import {
   bridgedRoomKind,
   portalReceiver,
@@ -72,6 +72,8 @@ export class TeamRoomSetup {
     private readonly staffClient: MatrixAppserviceClient,
     /** The logins in a bridged group, when the bridge's database says (WhatsApp). */
     private readonly loginsInChat: (bridge: BridgeName, room: MatrixRoomId) => string[] | undefined,
+    /** The login a bridged group is relayed through now, when the bridge's database says (WhatsApp). */
+    private readonly portalRelay: (bridge: BridgeName, room: MatrixRoomId) => string | undefined,
     /** The WhatsApp inboxes switched to Respond.io in Directory (respond-io-inboxes.ts). */
     private readonly respondIo: RespondIoInboxRegistry,
   ) {}
@@ -232,15 +234,30 @@ export class TeamRoomSetup {
   private async ensureRelay(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
     const marker = relayMarkerSchema.safeParse(await this.client.roomAccountData(room, relayMarker, account.ownerId));
     const currentRelay = marker.success ? marker.data.login : undefined;
-    const login = relayLoginFor(
-      await this.provisioning[account.bridge.name].logins(account.ownerId),
-      { receiver: portalReceiver(state), loginsInChat: this.loginsInChat(account.bridge.name, room) },
-      currentRelay,
-    );
+    const logins = await this.provisioning[account.bridge.name].logins(account.ownerId);
+    const chat = {
+      receiver: portalReceiver(state),
+      loginsInChat: this.loginsInChat(account.bridge.name, room),
+      relay: this.portalRelay(account.bridge.name, room),
+    };
+    if (chat.relay && !chat.receiver && !logins.some(entry => entry.id === chat.relay)) {
+      if (anotherInboxRelays(logins, chat, await this.connectedLoginsOfOtherInboxes(account))) return;
+    }
+    const login = relayLoginFor(logins, chat, currentRelay);
     if (!login || login.id === currentRelay) return;
     await this.bridgeCommands.runIn(account.bridge, room, `set-relay ${login.id}`);
     await this.client.setRoomAccountData(room, relayMarker, account.ownerId, { login: login.id });
     console.log(`relay set in ${room} through ${login.name} (${account.ownerId})`);
+  }
+
+  private async connectedLoginsOfOtherInboxes(account: ConnectedAccount): Promise<string[]> {
+    const ids: string[] = [];
+    for (const other of await this.registry.list()) {
+      if (other.bridge.name !== account.bridge.name || other.ownerId === account.ownerId) continue;
+      const logins = await this.provisioning[other.bridge.name].logins(other.ownerId);
+      ids.push(...logins.filter(login => !login.loggedOut).map(login => login.id));
+    }
+    return ids;
   }
 
   /**
