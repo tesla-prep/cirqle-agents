@@ -70,7 +70,7 @@ services:
     ports:
       - "127.0.0.1:9020:9020"
 
-  # Respond.io Custom Channel for the numbers in TEAM_MESSENGER_RESPOND_IO_INBOXES
+  # Respond.io Custom Channel for the WhatsApp numbers switched on in Directory
   # (code/team-messenger-respond-io); nginx exposes only /respond-io/ on connect.
   respond-io:
     build:

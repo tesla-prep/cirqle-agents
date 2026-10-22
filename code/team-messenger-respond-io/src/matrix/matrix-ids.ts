@@ -8,8 +8,3 @@ export type MatrixContentUri = string & { readonly brand: "MatrixContentUri" };
 export function respondIoUserId(serverName: string): MatrixUserId {
   return `@respond-io:${serverName}` as MatrixUserId;
 }
-
-/** `@account_whatsapp_<name>`: the owner of one of our WhatsApp numbers (team-messenger-relay-bot). */
-export function whatsAppAccountOwnerId(accountName: string, serverName: string): MatrixUserId {
-  return `@account_whatsapp_${accountName}:${serverName}` as MatrixUserId;
-}

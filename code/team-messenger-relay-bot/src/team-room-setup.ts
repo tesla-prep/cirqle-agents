@@ -13,7 +13,7 @@ import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { inboxIdOf, type InboxId, type InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
-import { respondIoReaderId } from "./respond-io-reader.js";
+import { respondIoReaderId, type RespondIoInboxRegistry } from "./respond-io-inboxes.js";
 import {
   accountSpaceName,
   bridgeFor,
@@ -60,7 +60,7 @@ export class TeamRoomSetup {
 
   constructor(
     private readonly client: MatrixAppserviceClient,
-    private readonly team: { serverName: string; respondIoInboxes: ReadonlySet<InboxId> },
+    private readonly team: { serverName: string },
     private readonly adminRoom: MatrixRoomId,
     private readonly registry: ConnectedAccountRegistry,
     private readonly staff: TeamStaffRegistry,
@@ -72,6 +72,8 @@ export class TeamRoomSetup {
     private readonly staffClient: MatrixAppserviceClient,
     /** The logins in a bridged group, when the bridge's database says (WhatsApp). */
     private readonly loginsInChat: (bridge: BridgeName, room: MatrixRoomId) => string[] | undefined,
+    /** The WhatsApp inboxes switched to Respond.io in Directory (respond-io-inboxes.ts). */
+    private readonly respondIo: RespondIoInboxRegistry,
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -85,15 +87,17 @@ export class TeamRoomSetup {
 
   async acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
     const readers = await this.readersByOwner();
+    const respondIoInboxes = await this.respondIo.inboxes();
     const privateChat = await this.inRoomQueue(room, async () => {
       await this.client.join(room, account.ownerId);
-      return this.setUp(account, room, readers);
+      return this.setUp(account, room, readers, respondIoInboxes);
     });
     if (privateChat) await this.listUnderPeople([privateChat]);
   }
 
   async reconcile(): Promise<void> {
     const readers = await this.readersByOwner();
+    const respondIoInboxes = await this.respondIo.inboxes();
     const privateChats: PrivateChatOfReaders[] = [];
     for (const account of await this.registry.list()) {
       const invites = await this.client.pendingInvites(account.ownerId);
@@ -101,7 +105,7 @@ export class TeamRoomSetup {
         if (inviter === account.bridge.botId) await this.acceptBridgeInvite(account, room);
       }
       for (const room of await this.client.joinedRooms(account.ownerId)) {
-        const privateChat = await this.inRoomQueue(room, () => this.setUp(account, room, readers)).catch(error =>
+        const privateChat = await this.inRoomQueue(room, () => this.setUp(account, room, readers, respondIoInboxes)).catch(error =>
           console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
         );
         if (privateChat) privateChats.push(privateChat);
@@ -166,6 +170,7 @@ export class TeamRoomSetup {
     account: ConnectedAccount,
     room: MatrixRoomId,
     readersByOwner: ReadonlyMap<MatrixUserId, ReadonlySet<MatrixUserId>>,
+    respondIoInboxes: ReadonlySet<InboxId>,
   ): Promise<PrivateChatOfReaders | undefined> {
     const state = await this.client.roomState(room, account.ownerId);
     const kind = bridgedRoomKind(state, account.ownerId);
@@ -180,9 +185,9 @@ export class TeamRoomSetup {
         ? new Set<MatrixUserId>()
         : new Set([...chatReaders(state, account.ownerId, readersByOwner), learningCenterReaderId(this.team.serverName)]);
     const contact = kind === "portal" ? privateChatContact(state) : undefined;
-    // Private chats of the inboxes connected to Respond.io also get the adapter's user (respond-io-reader.ts).
+    // Private chats of the inboxes switched to Respond.io also get the adapter's user (respond-io-inboxes.ts).
     const respondIo = respondIoReaderId(this.team.serverName);
-    if (contact && this.team.respondIoInboxes.has(inboxIdOf(account.bridge.name, account.accountName))) people.add(respondIo);
+    if (contact && respondIoInboxes.has(inboxIdOf(account.bridge.name, account.accountName))) people.add(respondIo);
     await this.applyMembership(room, account.ownerId, people);
     if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, people);
     if (kind === "space") await this.nameAccountSpace(account, room, state);

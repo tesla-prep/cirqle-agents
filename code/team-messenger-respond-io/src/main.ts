@@ -11,11 +11,10 @@ await client.register("Respond.io");
 const chats = new WhatsAppChatDirectory(
   client,
   configuration.serverName,
-  new Set(configuration.channels.keys()),
   new LidPhoneBook(configuration.whatsappBridgeDatabase),
 );
 startChannelServer(configuration, chats, client, new ChatsToRespondIo(configuration, chats));
 console.log(
   `Respond.io adapter on ${configuration.listen.host}:${configuration.listen.port}, ` +
-    `${configuration.channels.size} number(s): ${[...configuration.channels.values()].map(channel => channel.inbox).join(", ")}`,
+    `channel ${configuration.channel.channelId}; numbers are switched on in Directory`,
 );

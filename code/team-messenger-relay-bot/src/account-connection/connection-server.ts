@@ -6,6 +6,7 @@ import { z } from "zod";
 import { anotherNumberMessage, heldByAnotherNumber, primaryLogin } from "../account-logins.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import type { InboxReaderRegistry } from "../inbox-readers.js";
+import type { RespondIoInboxRegistry } from "../respond-io-inboxes.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import { readWhatsAppLidPhones } from "../whatsapp-lid-phones.js";
@@ -44,6 +45,7 @@ export interface ConnectionServerOptions {
   /** Called after Directory grants or revokes someone, so their chats change right away. */
   onStaffChanged: (userId: MatrixUserId, granted: boolean) => void;
   readers: InboxReaderRegistry;
+  respondIo: RespondIoInboxRegistry;
   /** Called after Directory changes who reads an inbox. */
   onReadersChanged: () => void;
   /** Called when the bridge logs an account in through the page. */
@@ -65,7 +67,7 @@ export interface ConnectionServerOptions {
  *                      bridge logs the account in under its owner
  *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
  *   /api/staff...      Directory (bearer token): who may sign in to the messenger
- *   /api/inboxes...    Directory (bearer token): who reads which account (inbox-reader-routes.ts)
+ *   /api/inboxes...    Directory (bearer token): who reads which account, and which go to Respond.io (inbox-reader-routes.ts)
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /widget/new-chat   the form Element pins above «➕ Новый чат» (new-chat-widget.ts)
@@ -87,6 +89,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     serverName: options.serverName,
     registry: options.registry,
     readers: options.readers,
+    respondIo: options.respondIo,
     onReadersChanged: options.onReadersChanged,
   };
   const ownerOf = (bridge: BridgeName, accountName: string) =>

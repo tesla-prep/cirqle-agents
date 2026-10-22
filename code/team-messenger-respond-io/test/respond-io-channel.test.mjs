@@ -34,7 +34,7 @@ const lidChatState = [
   member(`@whatsapp_lid-268169855918296:${server}`, "join", "Que Lachelle (WA)"),
   member(`@anna:${server}`),
 ];
-const chat = whatsAppChatFrom("!room", lidChatState, server, new Set([owner]));
+const chat = whatsAppChatFrom("!room", lidChatState, server);
 
 test("a private chat names the contact by the portal id, never by our own number's puppet", () => {
   assert.deepEqual(chat, {
@@ -44,14 +44,15 @@ test("a private chat names the contact by the portal id, never by our own number
     contactAddress: { kind: "lid", lid: "268169855918296" },
     contactName: "Que Lachelle",
   });
-  const byNumber = whatsAppChatFrom("!r2", [bridge("14695551234@s.whatsapp.net"), member(owner)], server, new Set([owner]));
+  const byNumber = whatsAppChatFrom("!r2", [bridge("14695551234@s.whatsapp.net"), member(owner)], server);
   assert.deepEqual(byNumber.contactAddress, { kind: "phone", phone: "+14695551234" });
   assert.equal(byNumber.contactPuppet, `@whatsapp_14695551234:${server}`);
 });
 
-test("groups and chats of numbers not connected to Respond.io are not chats", () => {
-  assert.equal(whatsAppChatFrom("!g", [bridge("120363@g.us", "group"), member(owner)], server, new Set([owner])), undefined);
-  assert.equal(whatsAppChatFrom("!o", lidChatState, server, new Set([`@account_whatsapp_other:${server}`])), undefined);
+test("groups, and chats our number's owner has left, are not chats", () => {
+  assert.equal(whatsAppChatFrom("!g", [bridge("120363@g.us", "group"), member(owner)], server), undefined);
+  assert.equal(whatsAppChatFrom("!o", [bridge("14695551234@s.whatsapp.net"), member(owner, "leave")], server), undefined);
+  assert.equal(whatsAppChatFrom("!t", [bridge("14695551234@s.whatsapp.net"), member(`@account_telegram_x:${server}`)], server), undefined);
 });
 
 test("the customer writes as their puppet; staff, the phone and the owner are our side; the adapter is never echoed", () => {

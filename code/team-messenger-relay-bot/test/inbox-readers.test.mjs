@@ -12,6 +12,7 @@ import {
   withReader,
   withReaderInboxes,
 } from "../dist/inbox-readers.js";
+import { RespondIoInboxRegistry } from "../dist/respond-io-inboxes.js";
 import { chatReaders } from "../dist/staff-membership.js";
 import { TeamRoomSetup } from "../dist/team-room-setup.js";
 import { TeamStaffRegistry } from "../dist/team-staff-registry.js";
@@ -72,6 +73,7 @@ test("a chat is for the readers of every account joined to it", () => {
 
 /**
  *   whatsapp/main  chat !wa   readers: unset (all staff)     -> anna, petr, Learning Center
+ *                  private chat !wa-dm, inbox on for Respond.io -> the same plus @respond-io (groups never get it)
  *   telegram/maria chat !tg   readers: petr, olga (not staff) -> petr, Learning Center; anna removed
  *                  777000 chat                               -> nobody
  *   each «Новый чат»                                         -> that inbox's readers, no Learning Center
@@ -84,13 +86,21 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
   ];
   const waOwner = user("account_whatsapp_main");
   const tgOwner = user("account_telegram_maria");
+  const respondIo = user("respond-io");
   const portal = [
     { type: "m.room.create", state_key: "", content: {} },
     { type: "m.bridge", state_key: "x", content: {} },
   ];
   const rooms = new Map([
     ["!wa", { state: portal, members: new Map([[waOwner, "join"], [user("whatsapp_1"), "join"]]) }],
-    ["!tg", { state: portal, members: new Map([[tgOwner, "join"], [anna, "join"], [lcReader, "join"]]) }],
+    [
+      "!wa-dm",
+      {
+        state: [portal[0], { type: "m.bridge", state_key: "x", content: { "com.beeper.room_type": "dm" } }],
+        members: new Map([[waOwner, "join"], [user("whatsapp_2"), "join"]]),
+      },
+    ],
+    ["!tg", { state: portal, members: new Map([[tgOwner, "join"], [anna, "join"], [lcReader, "join"], [respondIo, "join"]]) }],
     ["!codes", { state: [...portal, { type: "m.room.member", state_key: user("telegram_777000"), content: {} }], members: new Map([[tgOwner, "join"], [petr, "join"]]) }],
     ["!new-main", { state: [], members: new Map([[waOwner, "join"]]) }],
     ["!new-maria", { state: [], members: new Map([[tgOwner, "join"]]) }],
@@ -99,6 +109,7 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
     "com.cirqle.team_messenger.accounts": { accounts },
     "com.cirqle.team_messenger.staff": { staff: [anna, petr] },
     "com.cirqle.team_messenger.readers": { inboxes: { "telegram/maria": [petr, olga] } },
+    "com.cirqle.team_messenger.respond_io": { inboxes: [main] },
   };
   const client = {
     ownAccountData: async type => accountData[type],
@@ -132,10 +143,12 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
     { ensure: async account => `!new-${account.accountName}` },
     { userAccountData: async () => undefined, setUserAccountData: async () => undefined },
     () => undefined,
+    new RespondIoInboxRegistry(client),
   );
   await setup.reconcile();
   const joined = room => [...rooms.get(room).members].filter(([, membership]) => membership === "join").map(([userId]) => userId).sort();
   assert.deepEqual(joined("!wa"), [anna, lcReader, petr, user("whatsapp_1"), waOwner].sort());
+  assert.deepEqual(joined("!wa-dm"), [anna, lcReader, petr, respondIo, user("whatsapp_2"), waOwner].sort());
   assert.deepEqual(joined("!tg"), [lcReader, petr, tgOwner].sort());
   assert.deepEqual(joined("!codes"), [tgOwner]);
   assert.deepEqual(joined("!new-main"), [anna, petr, waOwner].sort());
@@ -178,6 +191,7 @@ test("Directory reads every inbox's readers and sets them as whole lists", async
     serverName: server,
     registry: new ConnectedAccountRegistry(client, server),
     readers: new InboxReaderRegistry(client, staff),
+    respondIo: new RespondIoInboxRegistry(client),
     onReadersChanged: () => changes++,
   };
   const call = async (method, path, body) => {
@@ -190,8 +204,8 @@ test("Directory reads every inbox's readers and sets them as whole lists", async
     status: 200,
     body: {
       inboxes: [
-        { bridge: "whatsapp", accountName: "main", displayName: "Main #1", readers: ["anna", "petr"] },
-        { bridge: "telegram", accountName: "tg-447700900123", displayName: "Мария", readers: ["anna", "petr"] },
+        { bridge: "whatsapp", accountName: "main", displayName: "Main #1", readers: ["anna", "petr"], respondIo: false },
+        { bridge: "telegram", accountName: "tg-447700900123", displayName: "Мария", readers: ["anna", "petr"], respondIo: false },
       ],
     },
   });
@@ -214,6 +228,16 @@ test("Directory reads every inbox's readers and sets them as whole lists", async
   assert.equal((await call("PUT", "/api/staff/account_telegram_x/inboxes", { inboxes: [] })).status, 404);
   assert.equal((await call("PUT", `/api/inboxes/${main}/readers`, { readers: ["Anna"] })).status, 400);
   assert.equal(changes, 4);
+
+  // Respond.io is switched per WhatsApp inbox, off until Directory turns it on.
+  assert.deepEqual(await call("PUT", `/api/inboxes/${main}/respond-io`, { enabled: true }), { status: 200, body: { enabled: true } });
+  assert.deepEqual(await call("PUT", `/api/inboxes/${main}/respond-io`, { enabled: true }), { status: 200, body: { enabled: true } });
+  assert.deepEqual((await call("GET", "/api/inboxes")).body.inboxes.map(inbox => inbox.respondIo), [true, false]);
+  assert.deepEqual(await call("PUT", `/api/inboxes/${main}/respond-io`, { enabled: false }), { status: 200, body: { enabled: false } });
+  assert.equal(changes, 7);
+  assert.equal((await call("PUT", `/api/inboxes/${main}/respond-io`, { enabled: "yes" })).status, 400);
+  assert.equal((await call("PUT", "/api/inboxes/whatsapp/nobody/respond-io", { enabled: true })).status, 404);
+  assert.equal((await call("PUT", `/api/inboxes/${maria}/respond-io`, { enabled: true })).status, 404);
 
   const other = apiCall("GET", "/api/accounts");
   assert.equal(await handleInboxReaderApi(other.request, other.response, "/api/accounts", options), false);

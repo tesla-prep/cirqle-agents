@@ -8,6 +8,7 @@ import { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
+import { RespondIoInboxRegistry } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
@@ -56,6 +57,7 @@ const staffClient = new MatrixAppserviceClient(
   configuration.learningCenter.appserviceToken,
   learningCenterReaderId(configuration.serverName),
 );
+const respondIo = new RespondIoInboxRegistry(client);
 const setup: TeamRoomSetup = new TeamRoomSetup(
   client,
   configuration,
@@ -71,6 +73,7 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
     const database = configuration.connection.whatsappBridgeDatabase;
     return bridge === "whatsapp" && database ? readWhatsAppPortalLogins(database, room) : undefined;
   },
+  respondIo,
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
@@ -124,6 +127,7 @@ startConnectionServer({
   registry,
   staff,
   readers,
+  respondIo,
   onReadersChanged: () => void reconcile(),
   relink,
   telegramNumbers,

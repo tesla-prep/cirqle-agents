@@ -264,11 +264,19 @@ it nothing; Learning Center pulls with its AS token
 
 ## Respond.io
 
-The private chats of the inboxes in `TEAM_MESSENGER_RESPOND_IO_INBOXES` also get
-`@respond-io`, the user of the Respond.io adapter
-([`team-messenger-respond-io`](../team-messenger-respond-io/README.md)), joined and
-removed like Learning Center's reader. Groups never get it, and it is never listed
-under «People».
+Directory switches each WhatsApp inbox to Respond.io or back (off until turned
+on); the switches live in the relay bot's account data
+`com.cirqle.team_messenger.respond_io` (`{"inboxes": ["whatsapp/<name>", …]}`).
+The private chats of switched-on inboxes also get `@respond-io`, the user of the
+Respond.io adapter ([`team-messenger-respond-io`](../team-messenger-respond-io/README.md)),
+joined and removed like Learning Center's reader. Groups never get it, and it is
+never listed under «People».
+
+| Request | Result |
+| --- | --- |
+| `PUT /api/inboxes/whatsapp/{name}/respond-io` with `{"enabled": true}` | `{"enabled"}`; the inbox's private chats go to Respond.io (`false` stops it). 404 for an unknown or Telegram inbox |
+
+`GET /api/inboxes` also reports `respondIo` (true or false) for every inbox.
 
 ## WhatsApp relinks itself
 
