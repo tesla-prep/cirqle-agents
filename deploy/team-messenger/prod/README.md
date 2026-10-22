@@ -264,7 +264,9 @@ reads the same database.
 
 Staff create a channel in an account's «➕ Новый чат» room with
 `канал Название`; the bot answers with the channel's room, where text, photos
-and videos go out as channel posts. Staff reactions reach the channel only
+and videos go out as channel posts. WhatsApp has no Channels on some numbers
+(on 2026-10-22 a +7 number, whose app shows «Статус» instead of «Обновления»);
+there the bot answers «Не получилось: Internal error creating group». Staff reactions reach the channel only
 through the number's own reaction (the bridge drops reactions of relayed users).
 
 ## Limits worth knowing
