@@ -74,7 +74,7 @@ export function messageIdOf(eventId: string, piece: number): string {
  * The bridge's `com.beeper.message_send_status` for a message our side sent:
  * taken by WhatsApp (`sent`), on the contact's phone (`delivered`), or refused.
  */
-export function deliveryStatusOf(event: RoomEvent): RespondIoEvent | undefined {
+export function deliveryStatusOf(event: RoomEvent): Extract<RespondIoEvent, { type: "message_status" }> | undefined {
   const target = event.content["m.relates_to"]?.event_id;
   if (event.type !== "com.beeper.message_send_status" || !target) return undefined;
   const base = { type: "message_status" as const, mId: target, timestamp: event.origin_server_ts };

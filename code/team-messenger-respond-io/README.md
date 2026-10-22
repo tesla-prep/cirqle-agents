@@ -50,8 +50,12 @@ events and receipts to this adapter as the `respond-io` appservice.
   hidden id (LID); the number comes from the bridge's `whatsmeow_lid_map`
   (database mounted read-only). Until the bridge learns it, that chat's events
   are logged and skipped.
-- A manager can answer only a contact who already has a chat with a
-  switched-on number: starting a new one from Respond.io answers 404.
+- A manager can also write first to someone who never wrote to us. The
+  adapter asks the relay bot (`POST /api/respond-io/chats`, its own token
+  `RESPOND_IO_RELAY_BOT_TOKEN` = the bot's `TEAM_MESSENGER_RESPOND_IO_TOKEN`) to
+  open the private chat through the bridge, waits until `@respond-io` is in it,
+  then sends. It goes out from the first switched-on number in Directory's list
+  whose WhatsApp is connected. A number not on WhatsApp answers 404.
 
 For a pilot or a test, `RESPOND_IO_ONLY_CONTACTS=+13026180314,…` limits both
 directions to chats with these numbers; empty means every private chat.
