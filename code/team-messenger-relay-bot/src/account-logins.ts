@@ -36,3 +36,18 @@ export function relayLoginFor(
   const candidates = chat.loginsInChat ? logins.filter(login => chat.loginsInChat!.includes(login.id)) : logins;
   return candidates.find(login => login.id === currentRelay && !login.loggedOut) ?? primaryLogin(candidates);
 }
+
+/**
+ * An account holds one number. Connecting another number through the account's
+ * link must not add it beside the first, logged out or not: the account would
+ * then mix two numbers' chats. Returns the login already there when `incomingId`
+ * is a different number, or undefined when the account is empty or it is the same number.
+ */
+export function heldByAnotherNumber(existing: readonly BridgeLogin[], incomingId: string): BridgeLogin | undefined {
+  return existing.length && !existing.some(login => login.id === incomingId) ? primaryLogin(existing) : undefined;
+}
+
+/** What the connection page says when an account already holds another number. */
+export function anotherNumberMessage(existing: BridgeLogin): string {
+  return `В этом ящике уже есть номер ${existing.name}. Для нового номера создайте отдельный ящик в Directory.`;
+}

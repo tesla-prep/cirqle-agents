@@ -64,6 +64,10 @@ export class BridgeProvisioningClient {
     await this.call("POST", "/logout/all", owner);
   }
 
+  async logout(owner: MatrixUserId, loginId: string): Promise<void> {
+    await this.call("POST", `/logout/${encodeURIComponent(loginId)}`, owner);
+  }
+
   /**
    * Finds a person on the network by phone number (or Telegram username) as the
    * owner's account, and with `openChat` creates or finds the private chat with
@@ -83,6 +87,12 @@ export class BridgeProvisioningClient {
       if (error instanceof BridgeLoginError && error.notFound) return undefined;
       throw error;
     }
+  }
+
+  /** Contacts of one login whose name or number contains `query` (the bridge's contact search). */
+  async searchPeople(owner: MatrixUserId, query: string, loginId: string): Promise<ResolvedPerson[]> {
+    const response = searchResultsSchema.parse(await this.call("POST", "/search_users", owner, { query }, loginId));
+    return response.results ?? [];
   }
 
   /** Creates a group on the network as the owner's account; participants are network ids or ghost Matrix ids. */
@@ -138,9 +148,13 @@ const resolvedPersonSchema = z.object({
   name: z.string().optional(),
   mxid: z.string().optional(),
   dm_room_mxid: z.string().optional(),
+  /** Such as `tel:+14695551234`. */
+  identifiers: z.array(z.string()).nullish(),
 });
 
 export type ResolvedPerson = z.infer<typeof resolvedPersonSchema>;
+
+const searchResultsSchema = z.object({ results: z.array(resolvedPersonSchema).nullish() });
 
 const createdGroupSchema = z.object({
   id: z.string(),

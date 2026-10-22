@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 
 import {
   accountOwnerInvites,
+  contactInvites,
   appserviceTransactionSchema,
   type AppserviceEvent,
   type MembershipInvite,
@@ -20,6 +21,8 @@ export function startAppserviceServer(options: {
   port: number;
   homeserverToken: string;
   onInvite: (invite: MembershipInvite) => Promise<void>;
+  /** A contact invited in Element; handled without holding the transaction, since it may wait for more invites. */
+  onContactInvite: (invite: MembershipInvite & { isDirect: boolean }) => void;
   onEvent: (event: AppserviceEvent) => void;
 }): Server {
   const handledTransactions = new Set<string>();
@@ -44,6 +47,7 @@ export function startAppserviceServer(options: {
         for (const invite of accountOwnerInvites(body)) {
           await options.onInvite(invite).catch(error => console.error("invite failed", invite, error));
         }
+        for (const invite of contactInvites(body)) options.onContactInvite(invite);
         for (const event of body.events) options.onEvent(event);
         handledTransactions.add(transactionId);
         if (handledTransactions.size > 1000) handledTransactions.clear();

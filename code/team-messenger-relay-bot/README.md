@@ -160,6 +160,48 @@ account administers the bot raises staff to it (the bridges ignore Matrix power
 levels, so this changes nothing on WhatsApp or Telegram). Someone the account
 never talked to is first opened as a chat here, then invited.
 
+## Element's own buttons
+
+Staff can also use Element's own «Start chat», «New room» and «Invite», on
+computers and in Element X, without the «➕ Новый чат» room
+(`element-chats/`):
+
+```text
+search ("+1 469…", "Anna") ──> nginx ──> relay bot: tuwunel's results + the person's inboxes'
+                                         contacts and typed numbers, as @newchat_<bridge>_<inbox>_<contact>
+                                         labelled "+14695551234 · Main #1" (bridge resolve_identifier, search_users)
+Start chat with one (createRoom, is_direct) ──> bridge create_dm through that inbox's connected number
+                                         ──> the real chat's room id is the answer; Element opens it
+New room with them in createRoom ──> bridge create_group under the room's name, answered the same way
+invite one into an existing room:
+  a chat of that inbox ──> the account invites the real contact; the bridge adds them
+  any other room       ──> group (or chat) created with everyone invited within 3 s;
+                           the room gets a tombstone pointing to it («The conversation continues here»)
+                           and is emptied a minute later
+```
+
+- nginx sends `user_directory/search` and `createRoom` on the Matrix host to
+  the relay bot (port 9020), which passes everything else on to tuwunel with the
+  person's own token, so tuwunel still decides who they are.
+- `@newchat_.*` is the relay bot's exclusive namespace; the bot registers each
+  shown contact and names it, because Element checks that an invitee exists.
+- Only inboxes the person reads, with a connected number, are offered. A contact
+  Element suggests by itself (`@whatsapp_…`) goes through the person's only inbox
+  of that messenger; with several, Element shows «Выберите в поиске строку с названием ящика».
+- The tombstone is sent as the person who invited, through Learning Center's
+  appservice (room version 12 makes the creator able to send it).
+
+Reactions: the bridges drop reactions from relayed users, so the account owner
+repeats each staff reaction on the same message and redacts it when the last
+staff reaction with that emoji is taken back (`reaction-mirror.ts`, pairs kept in
+the owner's room account data `com.cirqle.team_messenger.reaction_mirrors`). In
+Element the reaction shows twice ("you and account_…"); WhatsApp keeps one per person.
+
+The connection page refuses a second number in an account that already has one
+(logged out or not): a typed WhatsApp number is refused before linking, a QR
+login with another number is logged out again at once. The page says «В этом ящике
+уже есть номер +X. Для нового номера создайте отдельный ящик в Directory».
+
 ## Making chats usable by the team
 
 mautrix bridges are built for one person per account: a bridged chat only

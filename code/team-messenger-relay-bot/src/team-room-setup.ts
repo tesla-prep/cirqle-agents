@@ -54,6 +54,8 @@ const relayMarkerSchema = z.object({ login: z.string() });
  */
 export class TeamRoomSetup {
   private readonly roomQueues = new Map<MatrixRoomId, Promise<void>>();
+  /** Bridged chats staff write in, with the account owner set up in each (for reaction-mirror.ts). */
+  private readonly portalOwners = new Map<MatrixRoomId, MatrixUserId>();
 
   constructor(
     private readonly client: MatrixAppserviceClient,
@@ -167,7 +169,10 @@ export class TeamRoomSetup {
     const state = await this.client.roomState(room, account.ownerId);
     const kind = bridgedRoomKind(state, account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return undefined;
-    if (kind === "portal") await this.ensureRelay(account, room, state);
+    if (kind === "portal") {
+      await this.ensureRelay(account, room, state);
+      this.portalOwners.set(room, account.ownerId);
+    }
     // Learning Center's reader is in every chat a reader can see, so GBrain indexes it.
     const people =
       kind === "telegram-service-chat"
@@ -247,6 +252,11 @@ export class TeamRoomSetup {
     if (state.find(event => event.type === "m.room.name")?.content.name === name) return;
     await this.client.setRoomName(room, name, account.ownerId);
     console.log(`${room}: space named "${name}"`);
+  }
+
+  /** The account owner of a bridged chat staff write in; undefined for any other room. */
+  portalOwner(room: MatrixRoomId): MatrixUserId | undefined {
+    return this.portalOwners.get(room);
   }
 
   /** Transactions and periodic reconciliation may touch the same room at once. */

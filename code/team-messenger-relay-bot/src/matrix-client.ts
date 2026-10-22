@@ -50,6 +50,33 @@ export class MatrixAppserviceClient {
     );
   }
 
+  async leave(room: MatrixRoomId, asUser: MatrixUserId, reason?: string): Promise<void> {
+    await this.call("POST", `/rooms/${encodeURIComponent(room)}/leave`, { asUser, body: reason ? { reason } : {} });
+  }
+
+  async setDisplayName(asUser: MatrixUserId, name: string): Promise<void> {
+    await this.call("PUT", `/profile/${encodeURIComponent(asUser)}/displayname`, { asUser, body: { displayname: name } });
+  }
+
+  /** Sends any room event and returns its ID. */
+  async sendEvent(room: MatrixRoomId, type: string, content: JsonObject, asUser: MatrixUserId): Promise<string> {
+    const response = await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/${type}/${randomUUID()}`, { asUser, body: content });
+    return eventIdSchema.parse(response).event_id;
+  }
+
+  async redact(room: MatrixRoomId, eventId: string, asUser: MatrixUserId): Promise<void> {
+    const path = `/rooms/${encodeURIComponent(room)}/redact/${encodeURIComponent(eventId)}/${randomUUID()}`;
+    await this.call("PUT", path, { asUser, body: {} });
+  }
+
+  /** The room's latest events of any type, newest first, with their content as sent. */
+  async recentEvents(room: MatrixRoomId, asUser: MatrixUserId, limit: number): Promise<RoomEvent[]> {
+    const response = rawEventsSchema.parse(
+      await this.call("GET", `/rooms/${encodeURIComponent(room)}/messages`, { asUser, query: { dir: "b", limit: String(limit) } }),
+    );
+    return response.chunk as RoomEvent[];
+  }
+
   async joinedRooms(asUser: MatrixUserId): Promise<MatrixRoomId[]> {
     const response = await this.call("GET", "/joined_rooms", { asUser });
     return joinedRoomsSchema.parse(response).joined_rooms as MatrixRoomId[];
@@ -234,6 +261,13 @@ export class MatrixAppserviceClient {
   }
 }
 
+export interface RoomEvent {
+  event_id: string;
+  type: string;
+  sender: MatrixUserId;
+  content: JsonObject;
+}
+
 export interface RoomTextMessage {
   sender: MatrixUserId;
   sentAt: Date;
@@ -247,6 +281,9 @@ export interface JsonObject {
 
 const notFound = Symbol("not found");
 
+const rawEventsSchema = z.object({
+  chunk: z.array(z.object({ event_id: z.string(), type: z.string(), sender: z.string(), content: z.record(z.string(), z.unknown()) })),
+});
 const joinedRoomsSchema = z.object({ joined_rooms: z.array(z.string()) });
 const roomIdSchema = z.object({ room_id: z.string() });
 const eventIdSchema = z.object({ event_id: z.string() });
