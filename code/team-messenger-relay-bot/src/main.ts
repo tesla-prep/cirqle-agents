@@ -8,6 +8,7 @@ import { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
+import { openRespondIoChat } from "./respond-io-chats.js";
 import { RespondIoInboxRegistry } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
@@ -140,6 +141,12 @@ startConnectionServer({
   telegramNumbers,
   whatsappBridgeDatabase: configuration.connection.whatsappBridgeDatabase,
   lidPhonesApiToken: configuration.connection.lidPhonesApiToken,
+  respondIoApiToken: configuration.connection.respondIoApiToken,
+  openRespondIoChat: phone =>
+    openRespondIoChat(
+      { registry, respondIo, whatsapp: provisioning.whatsapp, prepareChat: (account, room) => setup.acceptBridgeInvite(account, room) },
+      phone,
+    ),
   clientApi: (request, response) =>
     handleClientApi(request, response, { homeserverUrl: configuration.homeserverUrl, chats: elementChats }),
   onConnected: owner => telegramNumbers.accountConnected(owner),
