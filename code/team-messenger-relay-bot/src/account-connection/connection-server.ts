@@ -3,6 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import QRCode from "qrcode";
 import { z } from "zod";
 
+import { primaryLogin } from "../account-logins.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import type { InboxReaderRegistry } from "../inbox-readers.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
@@ -148,7 +149,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     owner: MatrixUserId,
     flow: "qr" | "phone",
   ): Promise<ConnectionView> {
-    const [login] = await provisioning.logins(owner);
+    const login = primaryLogin(await provisioning.logins(owner));
     if (login && !login.loggedOut) return { state: "connected", accountName: login.name };
     const previous = pendingLogins.get(owner);
     if (previous) await provisioning.cancelLogin(owner, previous).catch(() => undefined);
@@ -183,7 +184,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       return connectionViewFor(step);
     }
     pendingLogins.delete(owner);
-    const [login] = await provisioning.logins(owner);
+    const login = primaryLogin(await provisioning.logins(owner));
     console.log(`${owner} connected as ${login?.name ?? "?"}`);
     options.onConnected(owner);
     return { state: "connected", accountName: login?.name ?? "" };
@@ -217,7 +218,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       sendJson(response, 200, {
         accounts: await Promise.all(
           accounts.map(async account => {
-            const [login] = await options.provisioning[account.bridge.name].logins(account.ownerId);
+            const login = primaryLogin(await options.provisioning[account.bridge.name].logins(account.ownerId));
             return {
               bridge: account.bridge.name,
               accountName: account.accountName,

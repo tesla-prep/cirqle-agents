@@ -28,7 +28,8 @@ export class WhatsAppRelink {
   async check(now: Date = new Date()): Promise<void> {
     for (const account of await this.registry.list()) {
       if (account.bridge.name !== "whatsapp") continue;
-      const [login] = await this.provisioning.logins(account.ownerId);
+      // Another number connected through the same account does not stop the old one coming back.
+      const login = (await this.provisioning.logins(account.ownerId)).find(entry => entry.loggedOut);
       const attempt = this.attempts.get(account.ownerId);
       if (!login?.loggedOut) {
         this.attempts.delete(account.ownerId);

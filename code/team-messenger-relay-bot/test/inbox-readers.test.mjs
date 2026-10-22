@@ -130,6 +130,8 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
     { whatsapp: login, telegram: login },
     { runIn: async () => undefined },
     { ensure: async account => `!new-${account.accountName}` },
+    { userAccountData: async () => undefined, setUserAccountData: async () => undefined },
+    () => undefined,
   );
   await setup.reconcile();
   const joined = room => [...rooms.get(room).members].filter(([, membership]) => membership === "join").map(([userId]) => userId).sort();

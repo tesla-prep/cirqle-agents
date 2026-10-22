@@ -179,11 +179,23 @@ Telegram. For every chat a bridge opens, the bot:
    room (`force-join-room`), so nobody accepts invites;
 4. removes every other local person (`force-leave-room`): no longer staff, or
    no longer a reader of this inbox.
+5. in a private chat, adds it to each reader's `m.direct` (writing as them
+   through Learning Center's appservice), so Element lists it under «People»
+   rather than «Rooms».
+
+One account can end up with two logins: connecting another number through the
+account's link adds it beside the old, logged-out one (2026-10-22, «Main #1»).
+The bridge lists logins in random order, so `account-logins.ts` decides: a
+private chat is relayed through the login it belongs to (`fi.mau.receiver` in
+`m.bridge`), a group through one of the account's logins that is in it (from
+the WhatsApp bridge's `user_portal`), connected first; new chats and the
+account's status use the connected login; the old number keeps being relinked.
 
 The per-account spaces get the same membership, so each account shows up
 in the sidebar. The bot renames each account's space (the one the bridge reports
 as `space_room`) from "WhatsApp (+7…)" / "Telegram (nick)" to
-"WhatsApp · <name from Directory>". Logging an account out makes the bridge delete
+"WhatsApp · <name from Directory>", with the number added when the account has
+several logins. Logging an account out makes the bridge delete
 that space; the chats stay and show under Home. Read-only channels and the owner's management room are skipped.
 The bot reconciles every account on start, after every staff or reader change,
 and every `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.

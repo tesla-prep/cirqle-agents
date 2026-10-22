@@ -67,12 +67,18 @@ export class BridgeProvisioningClient {
   /**
    * Finds a person on the network by phone number (or Telegram username) as the
    * owner's account, and with `openChat` creates or finds the private chat with
-   * them. Undefined when the network has no such person.
+   * them. Undefined when the network has no such person. `loginId` picks one of
+   * the owner's logins; without it the bridge takes the lowest id, logged out or not.
    */
-  async resolvePerson(owner: MatrixUserId, identifier: string, openChat: boolean): Promise<ResolvedPerson | undefined> {
+  async resolvePerson(
+    owner: MatrixUserId,
+    identifier: string,
+    openChat: boolean,
+    loginId?: string,
+  ): Promise<ResolvedPerson | undefined> {
     const path = `/${openChat ? "create_dm" : "resolve_identifier"}/${encodeURIComponent(identifier)}`;
     try {
-      return resolvedPersonSchema.parse(await this.call(openChat ? "POST" : "GET", path, owner));
+      return resolvedPersonSchema.parse(await this.call(openChat ? "POST" : "GET", path, owner, undefined, loginId));
     } catch (error) {
       if (error instanceof BridgeLoginError && error.notFound) return undefined;
       throw error;
@@ -80,10 +86,13 @@ export class BridgeProvisioningClient {
   }
 
   /** Creates a group on the network as the owner's account; participants are network ids or ghost Matrix ids. */
-  async createGroup(owner: MatrixUserId, group: { name: string; participants: string[] }): Promise<CreatedGroup> {
-    return createdGroupSchema.parse(
-      await this.call("POST", "/create_group/group", owner, { name: { name: group.name }, participants: group.participants }),
-    );
+  async createGroup(
+    owner: MatrixUserId,
+    group: { name: string; participants: string[] },
+    loginId?: string,
+  ): Promise<CreatedGroup> {
+    const body = { name: { name: group.name }, participants: group.participants };
+    return createdGroupSchema.parse(await this.call("POST", "/create_group/group", owner, body, loginId));
   }
 
   private async call(
@@ -91,9 +100,11 @@ export class BridgeProvisioningClient {
     path: string,
     owner: MatrixUserId,
     body?: JsonObject,
+    loginId?: string,
   ): Promise<JsonValue> {
     const url = new URL(`${this.provisioningUrl}/_matrix/provision/v3${path}`);
     url.searchParams.set("user_id", owner);
+    if (loginId) url.searchParams.set("login_id", loginId);
     const response = await fetch(url, {
       method,
       headers: {

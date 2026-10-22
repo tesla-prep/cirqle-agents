@@ -15,6 +15,7 @@ export interface RoomStateEvent {
     name?: string | undefined;
     membership?: string | undefined;
     "com.beeper.room_type"?: string | undefined;
+    channel?: { "fi.mau.receiver"?: string | undefined } | undefined;
   };
 }
 
@@ -33,6 +34,26 @@ export type BridgedRoomKind = "portal" | "read-only-portal" | "space" | "telegra
 /** The bridge's ghost of Telegram's service user, which sends login codes. */
 export function isTelegramServiceChat(state: RoomStateEvent[]): boolean {
   return state.some(event => event.type === "m.room.member" && event.state_key?.startsWith("@telegram_777000:"));
+}
+
+/** The login a private chat belongs to, as the bridge records it in `m.bridge`; groups have none. */
+export function portalReceiver(state: RoomStateEvent[]): string | undefined {
+  return state.find(event => event.type === "m.bridge")?.content.channel?.["fi.mau.receiver"] || undefined;
+}
+
+/**
+ * The contact of a bridged private chat: the bridge's puppet of the person
+ * (`@whatsapp_…` / `@telegram_…`). Undefined for groups and anything else.
+ */
+export function privateChatContact(state: RoomStateEvent[]): MatrixUserId | undefined {
+  if (state.find(event => event.type === "m.bridge")?.content["com.beeper.room_type"] !== "dm") return undefined;
+  const contact = state.find(
+    event =>
+      event.type === "m.room.member" &&
+      /^@(whatsapp|telegram)_/.test(event.state_key ?? "") &&
+      (event.content.membership === "join" || event.content.membership === "invite"),
+  );
+  return contact?.state_key as MatrixUserId | undefined;
 }
 
 export function bridgedRoomKind(state: RoomStateEvent[], owner: MatrixUserId): BridgedRoomKind {

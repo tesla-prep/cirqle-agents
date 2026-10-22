@@ -6,11 +6,12 @@ import { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { InboxReaderRegistry } from "./inbox-readers.js";
-import { registerLearningCenterAppservice } from "./learning-center-appservice.js";
+import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
+import { readWhatsAppPortalLogins } from "./whatsapp-portal-logins.js";
 import { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
@@ -56,6 +57,16 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
   provisioning,
   new BridgeCommandRooms(client, configuration),
   newChatRooms,
+  // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
+  new MatrixAppserviceClient(
+    configuration.homeserverUrl,
+    configuration.learningCenter.appserviceToken,
+    learningCenterReaderId(configuration.serverName),
+  ),
+  (bridge, room) => {
+    const database = configuration.connection.whatsappBridgeDatabase;
+    return bridge === "whatsapp" && database ? readWhatsAppPortalLogins(database, room) : undefined;
+  },
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
