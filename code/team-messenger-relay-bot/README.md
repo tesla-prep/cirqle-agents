@@ -220,6 +220,14 @@ appservices' users. The registration has `url: null`, so the homeserver pushes
 it nothing; Learning Center pulls with its AS token
 (`TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN`).
 
+## Respond.io
+
+The private chats of the inboxes in `TEAM_MESSENGER_RESPOND_IO_INBOXES` also get
+`@respond-io`, the user of the Respond.io adapter
+([`team-messenger-respond-io`](../team-messenger-respond-io/README.md)), joined and
+removed like Learning Center's reader. Groups never get it, and it is never listed
+under «People».
+
 ## WhatsApp relinks itself
 
 WhatsApp ends a linked-device session now and then (the phone was offline for

@@ -10,9 +10,10 @@ import {
   type RoomStateEvent,
 } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
-import { inboxIdOf, type InboxReaderRegistry } from "./inbox-readers.js";
+import { inboxIdOf, type InboxId, type InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
+import { respondIoReaderId } from "./respond-io-reader.js";
 import {
   accountSpaceName,
   bridgeFor,
@@ -57,7 +58,7 @@ export class TeamRoomSetup {
 
   constructor(
     private readonly client: MatrixAppserviceClient,
-    private readonly team: { serverName: string },
+    private readonly team: { serverName: string; respondIoInboxes: ReadonlySet<InboxId> },
     private readonly adminRoom: MatrixRoomId,
     private readonly registry: ConnectedAccountRegistry,
     private readonly staff: TeamStaffRegistry,
@@ -173,12 +174,15 @@ export class TeamRoomSetup {
       kind === "telegram-service-chat"
         ? new Set<MatrixUserId>()
         : new Set([...chatReaders(state, account.ownerId, readersByOwner), learningCenterReaderId(this.team.serverName)]);
+    const contact = kind === "portal" ? privateChatContact(state) : undefined;
+    // Private chats of the inboxes connected to Respond.io also get the adapter's user (respond-io-reader.ts).
+    const respondIo = respondIoReaderId(this.team.serverName);
+    if (contact && this.team.respondIoInboxes.has(inboxIdOf(account.bridge.name, account.accountName))) people.add(respondIo);
     await this.applyMembership(room, account.ownerId, people);
     if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, people);
     if (kind === "space") await this.nameAccountSpace(account, room, state);
-    const contact = kind === "portal" ? privateChatContact(state) : undefined;
-    const reader = learningCenterReaderId(this.team.serverName);
-    return contact ? { room, contact, readers: [...people].filter(userId => userId !== reader) } : undefined;
+    const services = new Set([learningCenterReaderId(this.team.serverName), respondIo]);
+    return contact ? { room, contact, readers: [...people].filter(userId => !services.has(userId)) } : undefined;
   }
 
   /** In a group the account administers, staff get the kick level, so «Удалить из чата» works in Element. */
