@@ -4,15 +4,16 @@ import { z } from "zod";
 
 import { BridgeLoginError } from "../account-connection/bridge-provisioning-client.js";
 import { readBody } from "../account-connection/http-exchange.js";
-import type { MatrixUserId } from "../matrix-ids.js";
+import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
 import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./element-chats.js";
 
 /**
  * nginx sends two client API calls here instead of to the homeserver:
  *
  *   POST /_matrix/client/v3/user_directory/search  homeserver's results + contacts of the person's inboxes
- *   POST /_matrix/client/v3/createRoom             a chat or group with contacts is opened by the bridge;
- *                                                  any other room is created by the homeserver as asked
+ *   POST /_matrix/client/v3/createRoom             a chat or group with contacts, or a public room as a
+ *                                                  WhatsApp channel, is opened by the bridge; any other
+ *                                                  room is created by the homeserver as asked
  *
  * Each request is passed on with the person's own token, so the homeserver
  * still decides who they are and what they may do.
@@ -54,13 +55,25 @@ export async function handleClientApi(
       return;
     }
     try {
-      const opened = await options.chats.openChat(userId, {
+      const outcome = await options.chats.openRoom(userId, {
         invite: room.data.invite ?? [],
         isDirect: room.data.is_direct ?? false,
+        isPublic: room.data.visibility === "public" || room.data.preset === "public_chat",
         name: room.data.name,
+        parentSpace: room.data.initial_state?.find(event => event.type === "m.space.parent")?.state_key,
       });
-      if (opened) reply(response, 200, JSON.stringify({ room_id: opened }));
-      else await pass();
+      if (outcome.kind === "opened") {
+        reply(response, 200, JSON.stringify({ room_id: outcome.room }));
+        return;
+      }
+      const created = await forward(request, body, options.homeserverUrl);
+      reply(response, created.status, created.text, created.contentType);
+      const createdRoom = z.object({ room_id: z.string() }).safeParse(created.ok ? JSON.parse(created.text) : undefined).data;
+      if (outcome.afterCreate && createdRoom) {
+        void outcome.afterCreate(createdRoom.room_id as MatrixRoomId).catch((error: Error) =>
+          console.error(`${createdRoom.room_id}: after creating it for ${userId}`, error.message),
+        );
+      }
     } catch (error) {
       const refused = error instanceof ElementChatRefusal || error instanceof BridgeLoginError;
       if (!refused) console.error(`createRoom for ${userId} failed`, error);
@@ -77,6 +90,10 @@ const createRoomSchema = z.object({
   invite: z.array(z.string()).optional(),
   is_direct: z.boolean().optional(),
   name: z.string().optional(),
+  visibility: z.string().optional(),
+  preset: z.string().optional(),
+  /** Element puts the space a room is created in here, as `m.space.parent`. */
+  initial_state: z.array(z.object({ type: z.string(), state_key: z.string().optional() }).loose()).optional(),
 });
 
 async function whoAmI(request: IncomingMessage, homeserverUrl: string): Promise<MatrixUserId | undefined> {

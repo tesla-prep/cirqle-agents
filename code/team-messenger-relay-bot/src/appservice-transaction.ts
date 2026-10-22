@@ -27,11 +27,11 @@ export type AppserviceEvent = AppserviceTransaction["events"][number];
 export function staffTextMessage(
   event: AppserviceEvent,
   serverName: string,
-): { room: MatrixRoomId; text: string } | undefined {
+): { room: MatrixRoomId; sender: MatrixUserId; text: string } | undefined {
   const sender = event.sender as MatrixUserId;
   if (event.type !== "m.room.message" || event.content.msgtype !== "m.text" || !event.content.body) return undefined;
   if (!sender.endsWith(`:${serverName}`) || isServiceUser(sender)) return undefined;
-  return { room: event.room_id as MatrixRoomId, text: event.content.body };
+  return { room: event.room_id as MatrixRoomId, sender, text: event.content.body };
 }
 
 export interface MembershipInvite {

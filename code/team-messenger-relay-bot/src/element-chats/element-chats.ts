@@ -9,7 +9,8 @@ import {
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
-import type { BridgeName, ConnectedAccount, MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
+import { relayBotId, type BridgeName, type ConnectedAccount, type MatrixRoomId, type MatrixUserId } from "../matrix-ids.js";
+import { channelNameMaxLength } from "../new-chat-room/new-channel.js";
 import { personIdentifier } from "../new-chat-room/new-chat-commands.js";
 import { isServiceUser } from "../staff-membership.js";
 import type { TeamStaffRegistry } from "../team-staff-registry.js";
@@ -30,6 +31,18 @@ export interface DirectoryUser {
 
 /** The person cannot have this chat; the message is shown to them. */
 export class ElementChatRefusal extends Error {}
+
+/** What Element's createRoom becomes: the bridge's room instead, or the room as asked (with work to do in it once it exists). */
+export type RoomRequestOutcome =
+  | { kind: "opened"; room: MatrixRoomId }
+  | { kind: "create"; afterCreate?: (room: MatrixRoomId) => Promise<void> };
+
+/** A WhatsApp inbox the person reads, with the spaces of its logins. */
+interface ChannelInbox {
+  account: ConnectedAccount;
+  loginId: string;
+  spaces: string[];
+}
 
 /** An invite of a contact into a room, as the homeserver delivered it. */
 export interface ContactInvite {
@@ -64,6 +77,8 @@ const keepMovedRoomMs = 60_000;
 export class ElementChats {
   private readonly named = new Map<MatrixUserId, string>();
   private readonly collecting = new Map<MatrixRoomId, { inviter: MatrixUserId; isDirect: boolean; invitees: Set<MatrixUserId> }>();
+  /** Public rooms waiting for the creator to say which number the channel is for. */
+  private readonly askingForNumber = new Map<MatrixRoomId, { userId: MatrixUserId; name: string; inboxes: ChannelInbox[] }>();
 
   constructor(
     private readonly deps: {
@@ -124,20 +139,32 @@ export class ElementChats {
   }
 
   /**
-   * A room Element is about to create. When it invites contacts of one inbox,
-   * the bridge opens the real chat or group instead and its room comes back;
-   * otherwise undefined, and the homeserver creates the room as asked.
+   * A room Element is about to create:
+   *
+   *   contacts of one inbox invited ──> the bridge's chat or group comes back instead
+   *   public, no contacts, the person reads a WhatsApp inbox ──> a WhatsApp channel with the room's name,
+   *       through the inbox whose space it is created in, or the only one; with several, the room is
+   *       created and the relay bot asks in it which number
+   *   anything else ──> the homeserver creates the room as asked
    */
-  async openChat(
+  async openRoom(
     userId: MatrixUserId,
-    request: { invite: readonly string[]; isDirect: boolean; name: string | undefined },
-  ): Promise<MatrixRoomId | undefined> {
+    request: { invite: readonly string[]; isDirect: boolean; isPublic: boolean; name: string | undefined; parentSpace: string | undefined },
+  ): Promise<RoomRequestOutcome> {
     const contacts: NewChatUser[] = [];
     for (const invitee of request.invite) {
       const contact = parseNewChatUserId(invitee, this.deps.serverName) ?? (await this.puppetInInbox(userId, invitee));
       if (contact) contacts.push(contact);
     }
-    if (!contacts.length) return undefined;
+    if (contacts.length) return { kind: "opened", room: await this.openChat(userId, contacts, request) };
+    return request.isPublic ? this.channelFor(userId, request.name, request.parentSpace) : { kind: "create" };
+  }
+
+  private async openChat(
+    userId: MatrixUserId,
+    contacts: readonly NewChatUser[],
+    request: { isDirect: boolean; name: string | undefined },
+  ): Promise<MatrixRoomId> {
     const { account, loginId } = await this.accountFor(userId, contacts);
     const room = request.isDirect && contacts.length === 1
       ? await this.openPrivateChat(account, contacts[0]!, loginId)
@@ -146,6 +173,84 @@ export class ElementChats {
     await this.waitUntilJoined(room, userId, account.ownerId);
     console.log(`${userId} opened ${room} through ${account.ownerId}`);
     return room;
+  }
+
+  private async channelFor(userId: MatrixUserId, name: string | undefined, parentSpace: string | undefined): Promise<RoomRequestOutcome> {
+    const inboxes = await this.whatsAppInboxesOf(userId);
+    const inSpace = parentSpace ? inboxes.find(inbox => inbox.spaces.includes(parentSpace)) : undefined;
+    // A public room in any other space, or for someone without a WhatsApp inbox, is just a room.
+    if (!inboxes.length || (parentSpace && !inSpace)) return { kind: "create" };
+    const title = name?.trim() ?? "";
+    if (!title) throw new ElementChatRefusal("Укажите название канала");
+    if (title.length > channelNameMaxLength) throw new ElementChatRefusal(`Название канала длиннее ${channelNameMaxLength} символов`);
+    const inbox = inSpace ?? (inboxes.length === 1 ? inboxes[0] : undefined);
+    if (inbox) return { kind: "opened", room: await this.openChannel(userId, inbox, title) };
+    return { kind: "create", afterCreate: room => this.askForNumber(room, userId, title, inboxes) };
+  }
+
+  private async openChannel(userId: MatrixUserId, inbox: ChannelInbox, name: string): Promise<MatrixRoomId> {
+    const created = await this.deps.provisioning.whatsapp.createChannel(inbox.account.ownerId, name, inbox.loginId);
+    const room = created.mxid as MatrixRoomId;
+    await this.deps.prepareChat(inbox.account, room);
+    await this.waitUntilJoined(room, userId, inbox.account.ownerId);
+    console.log(`${userId} created channel ${room} through ${inbox.account.ownerId}`);
+    return room;
+  }
+
+  /** The person reads several WhatsApp inboxes: the relay bot asks once in the new room which number. */
+  private async askForNumber(room: MatrixRoomId, userId: MatrixUserId, name: string, inboxes: ChannelInbox[]): Promise<void> {
+    const bot = relayBotId(this.deps.serverName);
+    await this.deps.staffClient.invite(room, bot, userId);
+    await this.deps.client.join(room);
+    this.askingForNumber.set(room, { userId, name, inboxes });
+    const choices = inboxes.map((inbox, index) => `${index + 1} — ${inbox.account.displayName}`);
+    await this.deps.client.sendNotice(room, [`С какого номера создать канал WhatsApp «${name}»? Ответьте цифрой:`, ...choices].join("\n"), bot);
+  }
+
+  isAskingForNumber(room: MatrixRoomId): boolean {
+    return this.askingForNumber.has(room);
+  }
+
+  /** The creator's answer: the channel is created through that number and the room points to it. */
+  async answerNumber(room: MatrixRoomId, sender: MatrixUserId, text: string): Promise<void> {
+    const asked = this.askingForNumber.get(room);
+    if (!asked || sender !== asked.userId) return;
+    const bot = relayBotId(this.deps.serverName);
+    const inbox = asked.inboxes[Number(text.trim()) - 1];
+    if (!inbox) {
+      await this.deps.client.sendNotice(room, `Ответьте цифрой от 1 до ${asked.inboxes.length}.`, bot);
+      return;
+    }
+    this.askingForNumber.delete(room);
+    try {
+      const channel = await this.openChannel(asked.userId, inbox, asked.name);
+      await this.handOver(room, asked.userId, channel, "Канал WhatsApp создан");
+      await this.deps.client.leave(room, bot).catch(() => undefined);
+    } catch (error) {
+      const reason = error instanceof ElementChatRefusal || error instanceof BridgeLoginError ? error.message : "внутренняя ошибка";
+      console.error(`${room}: creating a channel for ${asked.userId} failed`, error instanceof Error ? error.message : error);
+      await this.deps.client.sendNotice(room, `Не получилось: ${reason}`, bot).catch(() => undefined);
+    }
+  }
+
+  /** The room points to `target` in its creator's name, and is emptied a minute later. */
+  private async handOver(room: MatrixRoomId, creator: MatrixUserId, target: MatrixRoomId, body: string): Promise<void> {
+    const members = await this.deps.staffClient.members(room, creator);
+    await this.deps.staffClient.sendState(room, "m.room.tombstone", "", { body, replacement_room: target }, creator);
+    console.log(`${creator} moved ${room} to ${target}`);
+    setTimeout(() => void this.empty(room, members.map(member => member.userId)), keepMovedRoomMs);
+  }
+
+  private async whatsAppInboxesOf(userId: MatrixUserId): Promise<ChannelInbox[]> {
+    const inboxes: ChannelInbox[] = [];
+    for (const account of await this.accountsReadBy(userId)) {
+      if (account.bridge.name !== "whatsapp") continue;
+      const logins = await this.deps.provisioning.whatsapp.logins(account.ownerId);
+      const login = primaryLogin(logins);
+      if (!login || login.loggedOut) continue;
+      inboxes.push({ account, loginId: login.id, spaces: logins.flatMap(entry => (entry.spaceRoom ? [entry.spaceRoom] : [])) });
+    }
+    return inboxes;
   }
 
   /** A contact invited into a room that already exists (Element Web creates rooms first and invites after). */
