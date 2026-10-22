@@ -173,6 +173,10 @@ search ("+1 469…", "Anna") ──> nginx ──> relay bot: tuwunel's results 
 Start chat with one (createRoom, is_direct) ──> bridge create_dm through that inbox's connected number
                                          ──> the real chat's room id is the answer; Element opens it
 New room with them in createRoom ──> bridge create_group under the room's name, answered the same way
+New room, public, no contacts   ──> WhatsApp channel with the room's name (create_group/channel), answered the
+                                    same way: through the inbox whose space the room is created in, else the
+                                    person's only WhatsApp inbox; with several, the room is created and the
+                                    relay bot asks in it «С какого номера…», then the room points to the channel
 invite one into an existing room:
   a chat of that inbox ──> the account invites the real contact; the bridge adds them
   any other room       ──> group (or chat) created with everyone invited within 3 s;
