@@ -18,6 +18,7 @@ import {
   newChatUserId,
   newChatUserName,
   parseNewChatUserId,
+  puppetContact,
   type NewChatUser,
 } from "./new-chat-users.js";
 
@@ -131,7 +132,11 @@ export class ElementChats {
     userId: MatrixUserId,
     request: { invite: readonly string[]; isDirect: boolean; name: string | undefined },
   ): Promise<MatrixRoomId | undefined> {
-    const contacts = request.invite.flatMap(invitee => parseNewChatUserId(invitee, this.deps.serverName) ?? []);
+    const contacts: NewChatUser[] = [];
+    for (const invitee of request.invite) {
+      const contact = parseNewChatUserId(invitee, this.deps.serverName) ?? (await this.puppetInInbox(userId, invitee));
+      if (contact) contacts.push(contact);
+    }
     if (!contacts.length) return undefined;
     const { account, loginId } = await this.accountFor(userId, contacts);
     const room = request.isDirect && contacts.length === 1
@@ -253,6 +258,23 @@ export class ElementChats {
       loginId,
     );
     return group.mxid as MatrixRoomId;
+  }
+
+  /**
+   * A contact Element offered without an inbox goes through the person's only
+   * connected inbox of that messenger; with several, they must pick the line that names one.
+   */
+  private async puppetInInbox(userId: MatrixUserId, invitee: string): Promise<NewChatUser | undefined> {
+    const puppet = puppetContact(invitee, this.deps.serverName);
+    if (!puppet) return undefined;
+    const inboxes: ConnectedAccount[] = [];
+    for (const account of await this.accountsReadBy(userId)) {
+      if (account.bridge.name === puppet.bridge && (await this.connectedLoginId(account))) inboxes.push(account);
+    }
+    if (inboxes.length !== 1) {
+      throw new ElementChatRefusal(`Выберите в поиске строку с названием ящика: с какого номера ${networkNames[puppet.bridge]} писать`);
+    }
+    return { bridge: puppet.bridge, accountName: inboxes[0]!.accountName, identifier: puppet.identifier };
   }
 
   /** The one inbox all `contacts` belong to, which `userId` must read and which must be connected. */

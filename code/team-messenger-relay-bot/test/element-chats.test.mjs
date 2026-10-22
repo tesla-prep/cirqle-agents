@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { anotherNumberMessage, heldByAnotherNumber } from "../dist/account-logins.js";
 import { ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
-import { contactIdentifier, newChatUserId, newChatUserName, parseNewChatUserId } from "../dist/element-chats/new-chat-users.js";
+import { contactIdentifier, newChatUserId, newChatUserName, parseNewChatUserId, puppetContact } from "../dist/element-chats/new-chat-users.js";
 import { planMirror, reactionChange } from "../dist/element-chats/reaction-mirror.js";
 
 const server = "messenger.test";
@@ -30,8 +30,13 @@ test("a contact picked in Element names its inbox and what create_dm takes", () 
   assert.equal(contactIdentifier("whatsapp", "14695551234"), "+14695551234");
   assert.equal(contactIdentifier("whatsapp", "lid-1957"), "lid-1957");
   assert.equal(contactIdentifier("telegram", "123456789"), "123456789");
+  assert.deepEqual(puppetContact(`@whatsapp_lid-1957:${server}`, server), { bridge: "whatsapp", identifier: "lid-1957" });
+  assert.deepEqual(puppetContact(`@whatsapp_14695551234:${server}`, server), { bridge: "whatsapp", identifier: "+14695551234" });
+  assert.equal(puppetContact(`@whatsappbot:${server}`, server), undefined);
   assert.equal(newChatUserName("+14695551234", "+14695551234", "Main #1"), "+14695551234 · Main #1");
   assert.equal(newChatUserName("Anna", "+14695551234", "Main #1"), "Anna, +14695551234 · Main #1");
+  assert.equal(newChatUserName("+14695551234 (WA)", "+14695551234", "Main #1"), "+14695551234 · Main #1");
+  assert.equal(newChatUserName("Anna (WA)", "+14695551234", "Main #1"), "Anna, +14695551234 · Main #1");
 });
 
 test("an account with a number refuses another one, whatever state the first is in", () => {
@@ -117,6 +122,9 @@ test("Start chat with a contact opens the real chat through the inbox's connecte
   assert.equal(await chats.openChat(anna, { invite: [contact], isDirect: true, name: undefined }), "!dm");
   assert.deepEqual(calls, [["resolve", "+14695551234", true, "14695550000"], ["prepare", "!dm"]]);
   assert.equal(await chats.openChat(anna, { invite: [`@boris:${server}`], isDirect: true, name: undefined }), undefined);
+  // A contact Element suggests on its own goes through the person's only WhatsApp inbox.
+  assert.equal(await chats.openChat(anna, { invite: [`@whatsapp_lid-9:${server}`], isDirect: true, name: undefined }), "!dm");
+  assert.deepEqual(calls.at(-2), ["resolve", "lid-9", true, "14695550000"]);
 });
 
 test("New room with contacts creates the group under its name", async () => {

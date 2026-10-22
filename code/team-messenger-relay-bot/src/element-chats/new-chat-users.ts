@@ -48,8 +48,22 @@ export function contactIdentifier(bridge: BridgeName, networkId: string): string
   return bridge === "whatsapp" && /^\d{7,15}$/.test(networkId) ? `+${networkId}` : networkId;
 }
 
+/**
+ * A contact Element offers on its own (recent chats, room members) is the
+ * bridge's puppet, `@whatsapp_<id>` / `@telegram_<id>`, with no inbox. Returns
+ * the messenger and what create_dm takes, or undefined for anyone else.
+ */
+export function puppetContact(userId: string, serverName: string): { bridge: BridgeName; identifier: string } | undefined {
+  const match = userId.match(/^@(whatsapp|telegram)_([a-z0-9-]+):(.+)$/);
+  if (!match?.[1] || !match[2] || match[3] !== serverName) return undefined;
+  const bridge = match[1] as BridgeName;
+  return { bridge, identifier: contactIdentifier(bridge, match[2]) };
+}
+
 /** What staff see in the search: the contact, then the inbox it would be written from. */
 export function newChatUserName(contact: string, number: string | undefined, inboxName: string): string {
-  const person = number && contact !== number ? `${contact}, ${number}` : contact;
+  // The WhatsApp bridge names its contacts "Anna (WA)"; the inbox already says which messenger.
+  const name = contact.replace(/\s*\(WA\)$/, "");
+  const person = number && name !== number ? `${name}, ${number}` : name;
   return `${person} · ${inboxName}`;
 }

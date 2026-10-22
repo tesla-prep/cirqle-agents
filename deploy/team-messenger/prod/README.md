@@ -51,6 +51,12 @@ When `nginx/team-messenger.conf` changed, install it too:
 ssh root@87.99.156.47 'cp /opt/team-messenger/prod/nginx/team-messenger.conf /etc/nginx/conf.d/ && nginx -t && systemctl reload nginx'
 ```
 
+Since 2026-10-22 the relay bot also answers Element's people search and
+createRoom (relay bot README, «Element's own buttons»): nginx sends those two
+paths to 127.0.0.1:9020, and `data/appservices/relay-bot.yaml` has a second
+exclusive namespace `@newchat_.*`. tuwunel reads appservice files only on start,
+so a change there needs `docker compose restart tuwunel`.
+
 Directory joins the external network `team-messenger`, so this stack must be up
 before `docker compose up` in `/opt/cirqle-sso`.
 

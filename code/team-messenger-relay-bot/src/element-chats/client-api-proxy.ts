@@ -82,7 +82,10 @@ const createRoomSchema = z.object({
 async function whoAmI(request: IncomingMessage, homeserverUrl: string): Promise<MatrixUserId | undefined> {
   const authorization = request.headers.authorization;
   if (!authorization) return undefined;
-  const response = await fetch(`${homeserverUrl}/_matrix/client/v3/account/whoami`, {
+  // An appservice acting as one of its users names them in `user_id`; the homeserver checks it.
+  const actingAs = new URL(request.url ?? "/", "http://client").searchParams.get("user_id");
+  const query = actingAs ? `?user_id=${encodeURIComponent(actingAs)}` : "";
+  const response = await fetch(`${homeserverUrl}/_matrix/client/v3/account/whoami${query}`, {
     headers: { Authorization: authorization },
     signal: AbortSignal.timeout(10_000),
   }).catch(() => undefined);
