@@ -239,6 +239,34 @@ the prompt came back every two days. An account still without keys (on
 2026-10-09: `adubrovsky`) gets them, and a verified device, after one sign-out
 and sign-in.
 
+## WhatsApp bridge build
+
+The WhatsApp bridge runs our fork,
+[tesla-prep/mautrix-whatsapp](https://github.com/tesla-prep/mautrix-whatsapp)
+(AGPL, public), branch `cirqle`: upstream v0.2609.0 plus WhatsApp channels
+(create, delete, photos and videos in channels; list in its `CIRQLE.md`). Every
+push to `cirqle` builds `ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-<sha>`; put
+that tag in `compose.yaml`. The package is private, so the server loads the
+image from the build's artifact. Before switching images, keep a way back:
+
+```sh
+gh run download <run id> -R tesla-prep/mautrix-whatsapp -n image -D /tmp/wa-image
+ssh root@87.99.156.47 'gunzip -c | docker load' < /tmp/wa-image/image.tar.gz
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && d=/opt/team-messenger/backups/$(date +%F)-whatsapp && mkdir -p $d &&
+  docker tag "$(docker inspect -f "{{.Image}}" team-messenger-mautrix-whatsapp-1)" team-messenger-whatsapp:before-$(date +%F) &&
+  sqlite3 data/whatsapp/bridge.db ".backup $d/bridge.db" &&
+  docker compose up -d mautrix-whatsapp'
+```
+
+Rollback: put `team-messenger-whatsapp:before-<date>` as the image in
+`compose.yaml` and run `docker compose up -d mautrix-whatsapp`; the old bridge
+reads the same database.
+
+Staff create a channel in an account's «➕ Новый чат» room with
+`канал Название`; the bot answers with the channel's room, where text, photos
+and videos go out as channel posts. Staff reactions reach the channel only
+through the number's own reaction (the bridge drops reactions of relayed users).
+
 ## Limits worth knowing
 
 - Memory limits: tuwunel 1 GB, Telegram bridge 768 MB, WhatsApp bridge 512 MB,

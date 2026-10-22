@@ -1,4 +1,5 @@
 import type { BridgeName } from "../matrix-ids.js";
+import { newChannelHelp } from "./new-channel.js";
 
 /** What a staff member asked for in an account's «➕ Новый чат» room. */
 export type NewChatCommand =
@@ -43,7 +44,7 @@ export function parseNewChatCommand(text: string, bridge: BridgeName): NewChatCo
 }
 
 /** The room's topic; it shows as one line, so the instructions are a pinned message. */
-export const newChatTopic = "Новые чаты и группы от имени этого номера. Инструкция в закреплённом сообщении.";
+export const newChatTopic = "Новые чаты, группы и каналы от имени этого номера. Инструкция в закреплённом сообщении.";
 
 /**
  * Pinned at the top of the room and sent back for anything the room does not
@@ -71,5 +72,6 @@ export function newChatHelp(bridge: BridgeName): string {
     "1. Откройте группу, нажмите на её название вверху → People (Пользователи).",
     "2. Нажмите на человека → Remove user (Удалить участника из комнаты).",
     "Удалять можно только в группах, созданных этим номером.",
+    ...(telegram ? [] : newChannelHelp),
   ].join("\n");
 }

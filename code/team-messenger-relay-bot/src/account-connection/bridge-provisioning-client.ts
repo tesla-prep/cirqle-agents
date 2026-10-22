@@ -105,6 +105,11 @@ export class BridgeProvisioningClient {
     return createdGroupSchema.parse(await this.call("POST", "/create_group/group", owner, body, loginId));
   }
 
+  /** Creates a WhatsApp channel owned by the owner's account (our bridge build's `channel` group type). */
+  async createChannel(owner: MatrixUserId, name: string, loginId?: string): Promise<CreatedGroup> {
+    return createdGroupSchema.parse(await this.call("POST", "/create_group/channel", owner, { name: { name } }, loginId));
+  }
+
   private async call(
     method: "GET" | "POST",
     path: string,

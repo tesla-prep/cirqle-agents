@@ -5,13 +5,14 @@ import type { BridgeName, ConnectedAccount, MatrixRoomId } from "../matrix-ids.j
 import { primaryLogin } from "../account-logins.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import { newChatHelp, newChatTopic, parseNewChatCommand } from "./new-chat-commands.js";
+import { channelNameMaxLength, parseNewChannelCommand } from "./new-channel.js";
 import { newChatWidget, newChatWidgetId, widgetEventType, widgetLayoutEventType } from "./new-chat-widget.js";
 
 /** Owner's account data: its «➕ Новый чат» room and which instructions are pinned there. */
 const newChatRoomType = "com.cirqle.team_messenger.new_chat_room";
 const newChatRoomSchema = z.object({ roomId: z.string(), instructions: z.number().optional() });
 /** Raise when newChatTopic or newChatHelp changes, so existing rooms get the new text. */
-const instructionsVersion = 2;
+const instructionsVersion = 3;
 const widgetUrlSchema = z.object({ url: z.string() });
 
 const networkNames: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
@@ -99,7 +100,19 @@ export class NewChatRooms {
     const network = networkNames[account.bridge.name];
     const provisioning = this.provisioning[account.bridge.name];
     const command = parseNewChatCommand(text, account.bridge.name);
+    const channel = parseNewChannelCommand(text, account.bridge.name);
     try {
+      if (channel) {
+        if (channel.name.length > channelNameMaxLength) {
+          await reply(`Название канала длиннее ${channelNameMaxLength} символов.`);
+          return;
+        }
+        const loginId = primaryLogin(await provisioning.logins(account.ownerId))?.id;
+        const created = await provisioning.createChannel(account.ownerId, channel.name, loginId);
+        await this.prepareChat(account, created.mxid as MatrixRoomId);
+        await reply(`Канал «${channel.name}»: ${roomLink(created.mxid)}`);
+        return;
+      }
       if (command.kind === "help") {
         await reply([command.problem, newChatHelp(account.bridge.name)].filter(Boolean).join("\n\n"));
         return;
