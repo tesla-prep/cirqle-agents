@@ -27,6 +27,7 @@ import { createConnectionToken, readConnectionToken } from "./connection-link.js
 import { invalidLinkHtml, connectionPageHtml } from "./connection-page.js";
 import { connectionViewFor, type ConnectionView } from "./connection-view.js";
 import { bearerMatches, readBody, send, sendJson } from "./http-exchange.js";
+import type { NewRespondIoChat } from "../respond-io-chats.js";
 import { handleInboxReaderApi } from "./inbox-reader-routes.js";
 import { handleTeacherSignIn, handleTelegramNumberApi } from "./telegram-number-routes.js";
 import { newChatWidgetPageHtml } from "../new-chat-room/new-chat-widget.js";
@@ -56,6 +57,10 @@ export interface ConnectionServerOptions {
   whatsappBridgeDatabase: string | null;
   /** Learning Center's token for `/api/whatsapp/lid-phones`, which the admin token does not open. */
   lidPhonesApiToken: string | null;
+  /** The Respond.io adapter's token for `/api/respond-io/chats`, which the admin token does not open. */
+  respondIoApiToken: string | null;
+  /** Opens a private chat for a manager's first message from Respond.io (respond-io-chats.ts). */
+  openRespondIoChat: (phone: string) => Promise<NewRespondIoChat>;
   /** Element's people search and createRoom, which nginx sends here (element-chats/client-api-proxy.ts). */
   clientApi: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
 }
@@ -72,6 +77,7 @@ export interface ConnectionServerOptions {
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /widget/new-chat   the form Element pins above «➕ Новый чат» (new-chat-widget.ts)
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
+ *   /api/respond-io/chats  the Respond.io adapter (its own token): opens a private chat for a manager's first message
  *   /_matrix/client/... Element's people search and createRoom, from nginx on the Matrix host only
  *
  * Relay and staff access are set up afterwards by the relay bot when the bridge
@@ -237,6 +243,25 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       sendJson(response, 200, { pairs: readWhatsAppLidPhones(options.whatsappBridgeDatabase) });
       return;
     }
+    // The Respond.io adapter only opens private chats, with its own token.
+    if (request.method === "POST" && path === "/api/respond-io/chats") {
+      if (options.respondIoApiToken === null) {
+        sendJson(response, 404, { error: "not found" });
+        return;
+      }
+      if (!bearerMatches(request, options.respondIoApiToken)) {
+        sendJson(response, 401, { error: "unauthorized" });
+        return;
+      }
+      const body = respondIoChatSchema.safeParse(JSON.parse((await readBody(request)) || "{}"));
+      if (!body.success) {
+        sendJson(response, 400, { error: "phone must be + and 8 to 15 digits" });
+        return;
+      }
+      const chat = await options.openRespondIoChat(body.data.phone);
+      sendJson(response, "room" in chat ? 200 : 404, "room" in chat ? chat : { error: chat.refused });
+      return;
+    }
     if (!bearerMatches(request, options.adminApiToken)) {
       sendJson(response, 401, { error: "unauthorized" });
       return;
@@ -315,6 +340,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
   }).listen(options.port, options.host);
 }
 
+const respondIoChatSchema = z.object({ phone: z.string().regex(/^\+\d{8,15}$/) });
 const connectRequestSchema = z.object({
   flow: z.enum(["qr", "phone"]).default("qr"),
   fields: z.record(z.string(), z.string()).optional(),

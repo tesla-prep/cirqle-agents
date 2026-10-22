@@ -18,6 +18,8 @@ export interface RespondIoAdapterConfiguration {
   /** The one Custom Channel every number switched on in Directory goes to. */
   channel: RespondIoChannel;
   whatsappBridgeDatabase: string;
+  /** The relay bot's route that opens a chat for a manager's first message; null when no token is set (first messages answer 404). */
+  relayBot: { url: string; token: string } | null;
   /** For a pilot or a test: only chats with these numbers (digits) go to Respond.io and can be answered from it; null is everyone. */
   onlyContacts: ReadonlySet<string> | null;
 }
@@ -37,6 +39,8 @@ const environmentSchema = z.object({
   RESPOND_IO_API_TOKEN: z.string().min(16),
   TEAM_MESSENGER_WHATSAPP_BRIDGE_DB: z.string().min(1),
   RESPOND_IO_ONLY_CONTACTS: z.string().default(""),
+  RESPOND_IO_RELAY_BOT_URL: z.url().default("http://relay-bot:9020").transform(url => url.replace(/\/$/, "")),
+  RESPOND_IO_RELAY_BOT_TOKEN: z.string().min(32).optional(),
 });
 
 export function loadRespondIoAdapterConfiguration(environment: NodeJS.ProcessEnv = process.env): RespondIoAdapterConfiguration {
@@ -56,6 +60,7 @@ export function loadRespondIoAdapterConfiguration(environment: NodeJS.ProcessEnv
     channel: { channelId: env.RESPOND_IO_CHANNEL_ID, apiToken: env.RESPOND_IO_API_TOKEN },
     whatsappBridgeDatabase: env.TEAM_MESSENGER_WHATSAPP_BRIDGE_DB,
     onlyContacts: contactDigits(env.RESPOND_IO_ONLY_CONTACTS),
+    relayBot: env.RESPOND_IO_RELAY_BOT_TOKEN ? { url: env.RESPOND_IO_RELAY_BOT_URL, token: env.RESPOND_IO_RELAY_BOT_TOKEN } : null,
   };
 }
 

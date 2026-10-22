@@ -25,6 +25,8 @@ type AppserviceTransaction = z.infer<typeof appserviceTransactionSchema>;
  */
 export class ChatsToRespondIo {
   private queue = Promise.resolve();
+  /** The bridge reports "delivered" once per device of the contact; Respond.io gets each status of a message once. */
+  private readonly sentStatuses = new Set<string>();
 
   constructor(
     private readonly configuration: RespondIoAdapterConfiguration,
@@ -42,7 +44,9 @@ export class ChatsToRespondIo {
       if (event.type === "m.room.member" || event.type === "m.bridge") this.chats.forget(event.room_id as MatrixRoomId);
       const status = deliveryStatusOf(event);
       if (status) {
-        await this.send(event.room_id as MatrixRoomId, [status]);
+        const key = `${status.mId}:${status.status.value}`;
+        if (!this.sentStatuses.has(key)) await this.send(event.room_id as MatrixRoomId, [status]);
+        if (this.sentStatuses.add(key).size > 5000) this.sentStatuses.clear();
         continue;
       }
       await this.forwardMessage(event).catch(error => console.error(`${event.event_id}: forwarding failed`, errorText(error)));
