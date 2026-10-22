@@ -74,6 +74,8 @@ test("staff reactions are mirrored once per emoji and taken back with the last o
   assert.deepEqual(planMirror(mirrors, { kind: "removed", staff: "$other" }), {});
 });
 
+const room = { invite: [], isDirect: false, isPublic: false, name: undefined, parentSpace: undefined };
+
 function chatsWith({ readers = [anna], loggedOut = false } = {}) {
   const calls = [];
   const account = {
@@ -83,7 +85,11 @@ function chatsWith({ readers = [anna], loggedOut = false } = {}) {
     ownerId: owner,
   };
   const provisioning = {
-    logins: async () => [{ id: "14695550000", name: "+14695550000", loggedOut }],
+    logins: async () => [{ id: "14695550000", name: "+14695550000", loggedOut, spaceRoom: "!space-main" }],
+    createChannel: async (_owner, name, loginId) => {
+      calls.push(["channel", name, loginId]);
+      return { id: "c", mxid: "!channel" };
+    },
     resolvePerson: async (_owner, identifier, openChat, loginId) => {
       calls.push(["resolve", identifier, openChat, loginId]);
       return { id: "lid-1", name: "Client", mxid: `@whatsapp_lid-1:${server}`, ...(openChat ? { dm_room_mxid: "!dm" } : {}) };
@@ -119,25 +125,25 @@ function chatsWith({ readers = [anna], loggedOut = false } = {}) {
 test("Start chat with a contact opens the real chat through the inbox's connected number", async () => {
   const { chats, calls } = chatsWith();
   const contact = `@newchat_whatsapp_wa-main_=14695551234:${server}`;
-  assert.equal(await chats.openChat(anna, { invite: [contact], isDirect: true, name: undefined }), "!dm");
+  assert.deepEqual(await chats.openRoom(anna, { ...room, invite: [contact], isDirect: true }), { kind: "opened", room: "!dm" });
   assert.deepEqual(calls, [["resolve", "+14695551234", true, "14695550000"], ["prepare", "!dm"]]);
-  assert.equal(await chats.openChat(anna, { invite: [`@boris:${server}`], isDirect: true, name: undefined }), undefined);
+  assert.deepEqual(await chats.openRoom(anna, { ...room, invite: [`@boris:${server}`], isDirect: true }), { kind: "create" });
   // A contact Element suggests on its own goes through the person's only WhatsApp inbox.
-  assert.equal(await chats.openChat(anna, { invite: [`@whatsapp_lid-9:${server}`], isDirect: true, name: undefined }), "!dm");
+  assert.deepEqual(await chats.openRoom(anna, { ...room, invite: [`@whatsapp_lid-9:${server}`], isDirect: true }), { kind: "opened", room: "!dm" });
   assert.deepEqual(calls.at(-2), ["resolve", "lid-9", true, "14695550000"]);
 });
 
 test("New room with contacts creates the group under its name", async () => {
   const { chats, calls } = chatsWith();
   const contacts = [`@newchat_whatsapp_wa-main_=14695551234:${server}`, `@newchat_whatsapp_wa-main_lid-7:${server}`];
-  assert.equal(await chats.openChat(anna, { invite: contacts, isDirect: false, name: "qa-Parents" }), "!group");
+  assert.deepEqual(await chats.openRoom(anna, { ...room, invite: contacts, name: "qa-Parents" }), { kind: "opened", room: "!group" });
   assert.deepEqual(calls.at(-2), ["group", { name: "qa-Parents", participants: [`@whatsapp_lid-1:${server}`, `@whatsapp_lid-1:${server}`] }, "14695550000"]);
 });
 
 test("someone who does not read the inbox, or a disconnected inbox, gets a refusal", async () => {
   const contact = `@newchat_whatsapp_wa-main_=14695551234:${server}`;
-  await assert.rejects(chatsWith({ readers: [] }).chats.openChat(anna, { invite: [contact], isDirect: true, name: undefined }), ElementChatRefusal);
-  await assert.rejects(chatsWith({ loggedOut: true }).chats.openChat(anna, { invite: [contact], isDirect: true, name: undefined }), ElementChatRefusal);
+  await assert.rejects(chatsWith({ readers: [] }).chats.openRoom(anna, { ...room, invite: [contact], isDirect: true }), ElementChatRefusal);
+  await assert.rejects(chatsWith({ loggedOut: true }).chats.openRoom(anna, { ...room, invite: [contact], isDirect: true }), ElementChatRefusal);
 });
 
 test("the search shows a typed number and matching contacts of the inboxes the person reads", async () => {
@@ -148,4 +154,17 @@ test("the search shows a typed number and matching contacts of the inboxes the p
   ]);
   assert.deepEqual(await chatsWith({ readers: [] }).chats.search(anna, "+14695551234"), []);
   assert.deepEqual(await chatsWith().chats.search(`@stranger:${server}`, "+14695551234"), []);
+});
+
+test("a public New room becomes a WhatsApp channel through the space's or the only inbox", async () => {
+  const { chats, calls } = chatsWith();
+  const channel = { ...room, isPublic: true, name: "qa-канал" };
+  assert.deepEqual(await chats.openRoom(anna, channel), { kind: "opened", room: "!channel" });
+  assert.deepEqual(calls.slice(0, 2), [["channel", "qa-канал", "14695550000"], ["prepare", "!channel"]]);
+  assert.deepEqual(await chats.openRoom(anna, { ...channel, parentSpace: "!space-main" }), { kind: "opened", room: "!channel" });
+  // In another space, without a name's inbox, or private: a plain room.
+  assert.deepEqual(await chats.openRoom(anna, { ...channel, parentSpace: "!other-space" }), { kind: "create" });
+  assert.deepEqual(await chats.openRoom(anna, { ...channel, isPublic: false }), { kind: "create" });
+  assert.deepEqual(await chatsWith({ readers: [] }).chats.openRoom(anna, channel), { kind: "create" });
+  await assert.rejects(chats.openRoom(anna, { ...channel, name: " " }), ElementChatRefusal);
 });

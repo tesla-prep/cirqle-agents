@@ -115,6 +115,9 @@ startAppserviceServer({
     reactions.handle(event);
     const message = staffTextMessage(event, configuration.serverName);
     if (message && newChatRooms.isNewChatRoom(message.room)) void newChatRooms.handle(message.room, message.text);
+    if (message && elementChats.isAskingForNumber(message.room)) {
+      void elementChats.answerNumber(message.room, message.sender, message.text);
+    }
   },
 });
 startConnectionServer({

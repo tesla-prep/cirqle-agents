@@ -59,7 +59,7 @@ test("only people's plain text reaches the new chat room handler", () => {
     sender,
     content: { msgtype, body: "+14695551234" },
   });
-  assert.deepEqual(staffTextMessage(message("@anna:messenger.test"), server), { room: "!new:messenger.test", text: "+14695551234" });
+  assert.deepEqual(staffTextMessage(message("@anna:messenger.test"), server), { room: "!new:messenger.test", sender: "@anna:messenger.test", text: "+14695551234" });
   assert.equal(staffTextMessage(message("@account_whatsapp_main:messenger.test"), server), undefined);
   assert.equal(staffTextMessage(message("@anna:messenger.test", "m.notice"), server), undefined);
   assert.equal(staffTextMessage(message("@whatsapp_lid-1:messenger.test"), server), undefined);
