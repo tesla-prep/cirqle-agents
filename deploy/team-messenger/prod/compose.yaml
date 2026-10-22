@@ -37,7 +37,8 @@ services:
       - "127.0.0.1:8008:8008"
 
   mautrix-whatsapp:
-    image: dock.mau.dev/mautrix/whatsapp:v0.2609.0
+    # Our build of v0.2609.0 with WhatsApp channels: github.com/tesla-prep/mautrix-whatsapp (CIRQLE.md).
+    image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-f22a7c1e
     restart: unless-stopped
     mem_limit: 512m
     depends_on: [tuwunel]

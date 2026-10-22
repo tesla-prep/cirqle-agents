@@ -63,6 +63,11 @@ export const newChatWidgetPageHtml = `<!doctype html>
   <input id="people" autocomplete="off">
   <button>Создать группу</button>
 </form>
+<form id="channel" hidden>
+  <label for="channel-name">Новый канал</label>
+  <input id="channel-name" placeholder="Название канала WhatsApp" maxlength="100" autocomplete="off">
+  <button>Создать канал</button>
+</form>
 <div id="status">Ждём разрешения Element…</div>
 <script>
 const params = new URLSearchParams(location.search);
@@ -79,6 +84,8 @@ const waiting = new Map();
 let lastRequest = 0;
 
 if (params.get("theme") === "dark") document.documentElement.classList.add("dark");
+const channelName = document.getElementById("channel-name");
+document.getElementById("channel").hidden = telegram;
 person.placeholder = telegram ? "+14695551234 или @anna" : "+14695551234";
 people.placeholder = telegram ? "Участники: +14695551234, @anna" : "Участники: +14695551234, +12145550000";
 
@@ -150,6 +157,11 @@ document.getElementById("group").onsubmit = event => {
     return;
   }
   submit("группа " + title + ": " + people.value.trim(), [name, people]);
+};
+
+document.getElementById("channel").onsubmit = event => {
+  event.preventDefault();
+  if (channelName.value.trim()) submit("канал " + channelName.value.trim(), [channelName]);
 };
 </script>
 </body>
