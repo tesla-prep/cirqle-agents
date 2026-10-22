@@ -1,5 +1,5 @@
 import { primaryLogin } from "./account-logins.js";
-import type { BridgeLogin, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import { BridgeLoginError, type BridgeLogin, type BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { inboxIdOf, type InboxId } from "./inbox-readers.js";
 import type { ConnectedAccount, MatrixRoomId } from "./matrix-ids.js";
@@ -55,7 +55,10 @@ export async function openRespondIoChat(
   const logins = new Map(await Promise.all(accounts.map(async account => [account, await deps.whatsapp.logins(account.ownerId)] as const)));
   const number = numberForNewChat(accounts, switchedOn, logins);
   if (!number) return { refused: "no number switched on for Respond.io is connected to WhatsApp" };
-  const person = await deps.whatsapp.resolvePerson(number.account.ownerId, phone, true, number.loginId);
+  // The bridge answers a number WhatsApp does not know with an internal error, not "not found".
+  const person = await deps.whatsapp
+    .resolvePerson(number.account.ownerId, phone, true, number.loginId)
+    .catch((error: Error) => (error instanceof BridgeLoginError ? undefined : Promise.reject(error)));
   if (!person?.dm_room_mxid) return { refused: `${phone} is not on WhatsApp` };
   const room = person.dm_room_mxid as MatrixRoomId;
   await deps.prepareChat(number.account, room);
