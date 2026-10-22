@@ -121,13 +121,13 @@ EOF
 
 ## Respond.io
 
-Managers answer the private chats of the numbers in `TEAM_MESSENGER_RESPOND_IO_INBOXES`
-(`data/relay-bot.env`) from Respond.io; the adapter's README has the flow and the
-one-time setup. Since 2026-10-22: Main #1 (`whatsapp/wa-01d17870`), Respond.io
-workspace 442922, channel «WhatsApp · Main #1 (QR)». To take a number out of
-Respond.io, drop it from that variable and `docker compose up -d relay-bot`: the
-adapter's user leaves its chats at the next reconcile. To stop it altogether,
-`docker compose stop respond-io` and disconnect the channel in Respond.io.
+Managers answer the private chats of WhatsApp numbers from Respond.io. Which
+numbers is a switch per inbox in Directory («Messenger inboxes», off by
+default); switching off takes the adapter's user out of that number's chats at
+once. Personal numbers stay off. The adapter's README has the flow and the
+one-time setup; Respond.io workspace 442922, one Custom Channel for all numbers.
+To stop everything, `docker compose stop respond-io` and disconnect the channel
+in Respond.io.
 
 ## Who gets in
 

@@ -1,7 +1,6 @@
 import { z } from "zod";
 
 import { relayBotId, type BridgeName, type MatrixUserId } from "./matrix-ids.js";
-import type { InboxId } from "./inbox-readers.js";
 import type { TelegramApp } from "./telegram-numbers/telegram-service-session.js";
 
 export interface RelayBotConfiguration {
@@ -12,8 +11,6 @@ export interface RelayBotConfiguration {
   homeserverToken: string;
   /** Tokens of Learning Center's appservice, which the relay bot registers (see learning-center-appservice.ts). */
   learningCenter: { appserviceToken: string; homeserverToken: string };
-  /** Inboxes whose private chats also go to Respond.io: the adapter's user is joined to them (respond-io-reader.ts). */
-  respondIoInboxes: Set<InboxId>;
   listen: { host: string; port: number };
   /** Staff until Directory first changes the list (see TeamStaffRegistry). */
   initialStaff: Set<MatrixUserId>;
@@ -36,7 +33,6 @@ export interface RelayBotConfiguration {
 }
 
 const matrixUserId = z.string().regex(/^@[a-z0-9._=\-/]+:[A-Za-z0-9.-]+(:[0-9]+)?$/);
-const inboxIdSchema = z.string().regex(/^(whatsapp|telegram)\/[a-z0-9._-]{1,64}$/);
 const baseUrl = z.url().transform(url => url.replace(/\/$/, ""));
 
 const environmentSchema = z.object({
@@ -66,7 +62,6 @@ const environmentSchema = z.object({
   TEAM_MESSENGER_CONNECTION_LISTEN_PORT: z.coerce.number().int().positive().default(9020),
   TEAM_MESSENGER_WHATSAPP_BRIDGE_DB: z.string().min(1).optional(),
   TEAM_MESSENGER_LID_PHONES_TOKEN: z.string().min(32).optional(),
-  TEAM_MESSENGER_RESPOND_IO_INBOXES: z.string().default(""),
 });
 
 export function loadRelayBotConfiguration(
@@ -88,12 +83,6 @@ export function loadRelayBotConfiguration(
       appserviceToken: env.TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN,
       homeserverToken: env.TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN,
     },
-    respondIoInboxes: new Set(
-      env.TEAM_MESSENGER_RESPOND_IO_INBOXES.split(",")
-        .map(inbox => inbox.trim())
-        .filter(Boolean)
-        .map(inbox => inboxIdSchema.parse(inbox) as InboxId),
-    ),
     listen: { host: env.TEAM_MESSENGER_LISTEN_HOST, port: env.TEAM_MESSENGER_LISTEN_PORT },
     initialStaff: new Set(staff),
     adminRoomAlias: `#admins:${serverName}`,

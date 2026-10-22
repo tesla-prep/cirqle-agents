@@ -57,6 +57,7 @@ export class ChatsToRespondIo {
     if (event.type !== "m.room.message" && event.type !== "m.sticker") return;
     const chat = await this.chats.chatIn(event.room_id as MatrixRoomId);
     if (!chat) return;
+    this.chats.noteActivity(chat.room, event.origin_server_ts);
     const author = chatAuthorOf(event.sender, chat, this.configuration.adapterUserId, this.configuration.serverName);
     if (author === "ignored") return;
     const expiresAt = new Date(Date.now() + this.configuration.fileLinkTtlMs);
@@ -74,8 +75,7 @@ export class ChatsToRespondIo {
   private async send(room: MatrixRoomId, events: RespondIoEvent[]): Promise<void> {
     if (!events.length) return;
     const chat = await this.chats.chatIn(room);
-    const channel = chat && this.configuration.channels.get(chat.numberOwner);
-    if (!chat || !channel) return;
+    if (!chat) return;
     const contactId = this.chats.contactIdOf(chat);
     if (!contactId) {
       console.log(`${room}: skipped ${events.length} event(s), WhatsApp has not told the bridge this contact's number yet`);
@@ -83,7 +83,7 @@ export class ChatsToRespondIo {
     }
     const withMessage = events.some(event => event.type !== "message_status");
     const contact = withMessage ? { phone: contactId, ...(chat.contactName ? { firstName: chat.contactName.slice(0, 50) } : {}) } : undefined;
-    await postToRespondIo(this.configuration.webhookUrl, channel, contactId, events, contact).then(
+    await postToRespondIo(this.configuration.webhookUrl, this.configuration.channel, contactId, events, contact).then(
       () => console.log(`${room}: ${events.map(event => (event.type === "message_status" ? event.status.value : event.type)).join(", ")} to Respond.io`),
       error => console.error(`${room}: ${errorText(error)}`),
     );

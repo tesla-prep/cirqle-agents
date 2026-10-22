@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import { inboxIdOf, type InboxId, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixUserId } from "../matrix-ids.js";
+import type { RespondIoInboxRegistry } from "../respond-io-inboxes.js";
 import { staffUserId } from "../team-staff-registry.js";
 import { readBody, sendJson } from "./http-exchange.js";
 
@@ -12,7 +13,8 @@ export interface InboxReaderRoutesOptions {
   serverName: string;
   registry: ConnectedAccountRegistry;
   readers: InboxReaderRegistry;
-  /** Called after a list changes, so people join or leave the inbox's chats right away. */
+  respondIo: RespondIoInboxRegistry;
+  /** Called after a list or a Respond.io switch changes, so people join or leave the inbox's chats right away. */
   onReadersChanged: () => void;
 }
 
@@ -20,9 +22,10 @@ export interface InboxReaderRoutesOptions {
  * Directory's API for who reads which inbox (bearer token checked by the caller).
  * Both PUTs take the whole list and can be repeated:
  *
- *   GET /api/inboxes                                       every inbox with its readers
+ *   GET /api/inboxes                                       every inbox with its readers and Respond.io switch
  *   PUT /api/staff/<uid>/inboxes {inboxes: ["telegram/<name>", …]}   the inboxes this person reads
  *   PUT /api/inboxes/<bridge>/<name>/readers {readers: [uid, …]}    who reads this inbox
+ *   PUT /api/inboxes/whatsapp/<name>/respond-io {enabled: true}     its private chats go to Respond.io, or stop
  *
  * Returns false for any other path.
  */
@@ -34,20 +37,38 @@ export async function handleInboxReaderApi(
 ): Promise<boolean> {
   const personRoute = path.match(/^\/api\/staff\/([^/]+)\/inboxes$/);
   const inboxRoute = path.match(/^\/api\/inboxes\/(whatsapp|telegram)\/([^/]+)\/readers$/);
-  if (path !== "/api/inboxes" && !personRoute && !inboxRoute) return false;
+  const respondIoRoute = path.match(/^\/api\/inboxes\/(whatsapp|telegram)\/([^/]+)\/respond-io$/);
+  if (path !== "/api/inboxes" && !personRoute && !inboxRoute && !respondIoRoute) return false;
 
   const accounts = await options.registry.list();
   const inboxes = accounts.map(account => inboxIdOf(account.bridge.name, account.accountName));
   if (path === "/api/inboxes" && request.method === "GET") {
     const readers = await options.readers.readers(inboxes);
+    const respondIo = await options.respondIo.inboxes();
     sendJson(response, 200, {
       inboxes: accounts.map((account, index) => ({
         bridge: account.bridge.name,
         accountName: account.accountName,
         displayName: account.displayName,
         readers: (readers.get(inboxes[index]!) ?? []).map(uidOf),
+        respondIo: respondIo.has(inboxes[index]!),
       })),
     });
+    return true;
+  }
+
+  // Only WhatsApp numbers go to Respond.io; a Telegram inbox answers 404.
+  const respondIoInbox = respondIoRoute?.[1] === "whatsapp" && inboxIdOf("whatsapp", respondIoRoute[2] ?? "");
+  if (respondIoInbox && inboxes.includes(respondIoInbox) && request.method === "PUT") {
+    const body = respondIoSwitchSchema.safeParse(JSON.parse((await readBody(request)) || "{}"));
+    if (!body.success) {
+      sendJson(response, 400, { error: "enabled must be true or false" });
+      return true;
+    }
+    await options.respondIo.set(respondIoInbox, body.data.enabled);
+    console.log(`${respondIoInbox} ${body.data.enabled ? "goes to" : "no longer goes to"} Respond.io, set by Directory`);
+    options.onReadersChanged();
+    sendJson(response, 200, { enabled: (await options.respondIo.inboxes()).has(respondIoInbox) });
     return true;
   }
 
@@ -92,3 +113,4 @@ function uidOf(userId: MatrixUserId): string {
 
 const personInboxesSchema = z.object({ inboxes: z.array(z.string()).max(500) });
 const inboxReadersSchema = z.object({ readers: z.array(z.string()).max(500) });
+const respondIoSwitchSchema = z.object({ enabled: z.boolean() });

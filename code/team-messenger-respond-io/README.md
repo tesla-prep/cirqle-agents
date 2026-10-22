@@ -11,7 +11,10 @@ WhatsApp ── mautrix-whatsapp ── private chat (Matrix) ── @respond-io
                 staff in Element ──┘    └── receipts, delivery statuses ───┘
 ```
 
-One Respond.io Custom Channel (ID type **Phone Number**) is one WhatsApp number.
+Which numbers go to Respond.io is switched per inbox in Directory («Messenger
+inboxes», off until turned on). All of them go to one Respond.io Custom Channel
+(ID type **Phone Number**); a contact who talks to two of our numbers is answered
+in the chat that was active last.
 
 | What happens in the chat | Respond.io gets |
 | --- | --- |
@@ -33,9 +36,11 @@ back. Edits, reactions and notices are not sent.
 
 ## How it reads the chats
 
-The relay bot joins `@respond-io` to every private chat of the inboxes in its
-`TEAM_MESSENGER_RESPOND_IO_INBOXES` (and removes it everywhere else), the same
-way it joins Learning Center's reader. The homeserver pushes those chats'
+The relay bot joins `@respond-io` to every private chat of the switched-on
+inboxes (and removes it everywhere else, within seconds of switching off), the
+same way it joins Learning Center's reader. Directory switches an inbox with
+`PUT /api/inboxes/whatsapp/<name>/respond-io {"enabled": true|false}` on the
+relay bot; `GET /api/inboxes` reports `respondIo` for each. The homeserver pushes those chats'
 events and receipts to this adapter as the `respond-io` appservice.
 
 - The contact is the bridge's puppet named in `m.bridge` (`<number>@s.whatsapp.net`
@@ -45,8 +50,8 @@ events and receipts to this adapter as the `respond-io` appservice.
   hidden id (LID); the number comes from the bridge's `whatsmeow_lid_map`
   (database mounted read-only). Until the bridge learns it, that chat's events
   are logged and skipped.
-- A manager can answer only a contact who already has a chat with the number:
-  starting a new one from Respond.io answers 404.
+- A manager can answer only a contact who already has a chat with a
+  switched-on number: starting a new one from Respond.io answers 404.
 
 ## Files
 
@@ -86,11 +91,9 @@ fetches the file when the message arrives.
    and failed.
 4. In Respond.io: Settings → Channels → Add Channel → Custom Channel. API Base
    URL `https://connect.cirqlecirqle.com/respond-io`, ID type Phone Number. Put
-   the Channel ID and API Token it shows into `RESPOND_IO_CHANNELS` with the
-   inbox name (`whatsapp/<name>` from `/api/inboxes`).
-5. Relay bot: `TEAM_MESSENGER_RESPOND_IO_INBOXES=whatsapp/<name>`, then
-   restart both. Within a reconcile the adapter's user is in every private chat
-   of that number.
+   the Channel ID and API Token it shows into `RESPOND_IO_CHANNEL_ID` and
+   `RESPOND_IO_API_TOKEN`, then restart the adapter.
+5. Switch numbers on in Directory → «Messenger inboxes».
 
 The API Token is a secret: it lives only in `data/respond-io.env`.
 

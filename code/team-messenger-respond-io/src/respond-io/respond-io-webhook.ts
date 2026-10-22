@@ -1,9 +1,7 @@
 import type { RespondIoContact, RespondIoContactId, RespondIoEvent } from "./respond-io-messages.js";
 
-/** One Respond.io Custom Channel: one of our WhatsApp numbers. */
+/** The Respond.io Custom Channel (ID type Phone Number) our QR-linked numbers' chats go to. */
 export interface RespondIoChannel {
-  /** Directory's inbox name, `whatsapp/<name>`. */
-  inbox: string;
   channelId: string;
   /** The channel's API token: signs our webhook calls and Respond.io's calls to `/message`. */
   apiToken: string;

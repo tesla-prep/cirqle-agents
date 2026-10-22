@@ -18,7 +18,7 @@ const maxAttachmentBytes = 100 * 1024 * 1024;
  * A manager's message from Respond.io goes into the contact's private chat as
  * the adapter's user; relay mode sends it out from our number. Its Matrix event
  * id is the `mId`, which the bridge's receipts later refer to. The chat must
- * already exist: a contact who never wrote to the number gets 404.
+ * already exist in an inbox switched on for Respond.io: otherwise 404.
  */
 export async function sendManagerMessage(
   configuration: RespondIoAdapterConfiguration,
@@ -30,9 +30,11 @@ export async function sendManagerMessage(
   const parsed = managerMessageRequestSchema.safeParse(parseJson(requestBody));
   if (!parsed.success) return { status: 400, body: { error: "unsupported message" } };
   const request = parsed.data;
-  const [numberOwner, channel] = [...configuration.channels].find(([, entry]) => entry.channelId === request.channelId) ?? [];
-  if (!numberOwner || !channel || !tokenMatches(authorization, channel.apiToken)) return { status: 401, body: { error: "unauthorized" } };
-  const chat = await chats.chatWith(numberOwner, request.contactId as RespondIoContactId);
+  const channel = configuration.channel;
+  if (request.channelId !== channel.channelId || !tokenMatches(authorization, channel.apiToken)) {
+    return { status: 401, body: { error: "unauthorized" } };
+  }
+  const chat = await chats.chatWith(request.contactId as RespondIoContactId);
   if (!chat) return { status: 404, body: { error: "this contact has no WhatsApp chat with our number yet" } };
   const message = request.message;
   const content =
