@@ -30,7 +30,6 @@ import { bearerMatches, readBody, send, sendJson } from "./http-exchange.js";
 import type { NewRespondIoChat } from "../respond-io-chats.js";
 import { handleInboxReaderApi } from "./inbox-reader-routes.js";
 import { handleTeacherSignIn, handleTelegramNumberApi } from "./telegram-number-routes.js";
-import { newChatWidgetPageHtml } from "../new-chat-room/new-chat-widget.js";
 
 export interface ConnectionServerOptions {
   host: string;
@@ -75,7 +74,6 @@ export interface ConnectionServerOptions {
  *   /api/inboxes...    Directory (bearer token): who reads which account, and which go to Respond.io (inbox-reader-routes.ts)
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
- *   /widget/new-chat   the form Element pins above «➕ Новый чат» (new-chat-widget.ts)
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
  *   /api/respond-io/chats  the Respond.io adapter (its own token): opens a private chat for a manager's first message
  *   /_matrix/client/... Element's people search and createRoom, from nginx on the Matrix host only
@@ -120,10 +118,6 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       }
       // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
       send(response, 200, "text/plain; charset=utf-8", options.relink.pendingCode(ownerOf("whatsapp", accountName)) ?? "");
-      return;
-    }
-    if (path === "/widget/new-chat" && request.method === "GET") {
-      send(response, 200, "text/html; charset=utf-8", newChatWidgetPageHtml);
       return;
     }
     const teacherRoute = path.match(/^\/teacher\/([A-Za-z0-9_.-]+)(\/status|\/start)?$/);

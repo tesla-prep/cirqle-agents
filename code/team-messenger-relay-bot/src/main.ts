@@ -14,7 +14,6 @@ import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
 import { readWhatsAppPortalLogins, readWhatsAppPortalRelay } from "./whatsapp-portal-logins.js";
-import { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
 import { TelegramNumberRecords } from "./telegram-numbers/telegram-number-records.js";
@@ -45,13 +44,6 @@ const provisioning = {
 };
 const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
-const newChatRooms: NewChatRooms = new NewChatRooms(
-  client,
-  configuration.serverName,
-  configuration.connection.publicUrl,
-  provisioning,
-  (account, room): Promise<void> => setup.acceptBridgeInvite(account, room),
-);
 // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
 const staffClient = new MatrixAppserviceClient(
   configuration.homeserverUrl,
@@ -68,7 +60,6 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
   readers,
   provisioning,
   new BridgeCommandRooms(client, configuration),
-  newChatRooms,
   staffClient,
   (bridge, room) => {
     const database = configuration.connection.whatsappBridgeDatabase;
@@ -119,7 +110,6 @@ startAppserviceServer({
   onEvent: event => {
     reactions.handle(event);
     const message = staffTextMessage(event, configuration.serverName);
-    if (message && newChatRooms.isNewChatRoom(message.room)) void newChatRooms.handle(message.room, message.text);
     if (message && elementChats.isAskingForNumber(message.room)) {
       void elementChats.answerNumber(message.room, message.sender, message.text);
     }

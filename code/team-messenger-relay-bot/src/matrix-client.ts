@@ -54,6 +54,10 @@ export class MatrixAppserviceClient {
     await this.call("POST", `/rooms/${encodeURIComponent(room)}/leave`, { asUser, body: reason ? { reason } : {} });
   }
 
+  async kick(room: MatrixRoomId, userId: MatrixUserId, asUser: MatrixUserId): Promise<void> {
+    await this.call("POST", `/rooms/${encodeURIComponent(room)}/kick`, { asUser, body: { user_id: userId } });
+  }
+
   async setDisplayName(asUser: MatrixUserId, name: string): Promise<void> {
     await this.call("PUT", `/profile/${encodeURIComponent(asUser)}/displayname`, { asUser, body: { displayname: name } });
   }

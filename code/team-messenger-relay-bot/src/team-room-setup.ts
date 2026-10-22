@@ -27,7 +27,7 @@ import { directChatsWith, type PrivateChat } from "./staff-direct-chats.js";
 import { chatReaders, planStaffMembership } from "./staff-membership.js";
 import type { TeamStaffRegistry } from "./team-staff-registry.js";
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
-import type { NewChatRooms } from "./new-chat-room/new-chat-rooms.js";
+import { retireNewChatRoom } from "./retired-new-chat-rooms.js";
 
 /** Owner's room account data: which bridge login staff messages are relayed through. */
 const relayMarker = "com.cirqle.team_messenger.relay";
@@ -50,7 +50,7 @@ const relayMarkerSchema = z.object({ login: z.string() });
  * the account shows up in the sidebar. Read-only channels and the owner's
  * management room are left alone. A Telegram account's chat with Telegram
  * itself carries login codes, so everyone but the owner is removed from it.
- * Each account also gets a «➕ Новый чат» room (new-chat-rooms.ts) with its readers.
+ * The accounts' old «➕ Новый чат» rooms are retired (retired-new-chat-rooms.ts).
  * Private chats are listed under «People» for the readers in them (staff-direct-chats.ts).
  */
 export class TeamRoomSetup {
@@ -67,7 +67,6 @@ export class TeamRoomSetup {
     private readonly readers: InboxReaderRegistry,
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
     private readonly bridgeCommands: BridgeCommandRooms,
-    private readonly newChatRooms: NewChatRooms,
     /** Acts as staff, through Learning Center's appservice, to write their `m.direct`. */
     private readonly staffClient: MatrixAppserviceClient,
     /** The logins in a bridged group, when the bridge's database says (WhatsApp). */
@@ -112,8 +111,8 @@ export class TeamRoomSetup {
         );
         if (privateChat) privateChats.push(privateChat);
       }
-      await this.setUpNewChatRoom(account, readers.get(account.ownerId) ?? new Set()).catch(error =>
-        console.error(`${account.ownerId}: new chat room setup failed`, error instanceof Error ? error.message : error),
+      await this.retireNewChatRoom(account).catch(error =>
+        console.error(`${account.ownerId}: retiring «➕ Новый чат» failed`, error instanceof Error ? error.message : error),
       );
     }
     await this.listUnderPeople(privateChats);
@@ -137,13 +136,9 @@ export class TeamRoomSetup {
     }
   }
 
-  /** The account's «➕ Новый чат» room, in the space of each of its logins, with exactly its readers (it is not indexed). */
-  private async setUpNewChatRoom(account: ConnectedAccount, readers: ReadonlySet<MatrixUserId>): Promise<void> {
-    let room: MatrixRoomId | undefined;
-    for (const login of await this.provisioning[account.bridge.name].logins(account.ownerId)) {
-      room = await this.newChatRooms.ensure(account, login.spaceRoom);
-    }
-    if (room) await this.inRoomQueue(room, () => this.applyMembership(room, account.ownerId, readers));
+  private async retireNewChatRoom(account: ConnectedAccount): Promise<void> {
+    const spaces = (await this.provisioning[account.bridge.name].logins(account.ownerId)).map(login => login.spaceRoom);
+    await retireNewChatRoom(this.client, account, spaces, this.adminRoom, this.team.serverName);
   }
 
   /**

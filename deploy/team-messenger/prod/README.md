@@ -262,12 +262,13 @@ Rollback: put `team-messenger-whatsapp:before-<date>` as the image in
 `compose.yaml` and run `docker compose up -d mautrix-whatsapp`; the old bridge
 reads the same database.
 
-Staff create a channel in an account's «➕ Новый чат» room with
-`канал Название`; the bot answers with the channel's room, where text, photos
-and videos go out as channel posts. WhatsApp has no Channels on some numbers
+Staff create a channel with Element's own «New room», set to public (relay
+bot README, «Element's own buttons»); Element opens the channel's room, where
+text, photos and videos go out as channel posts. WhatsApp has no Channels on some numbers
 (on 2026-10-22 a +7 number, whose app shows «Статус» instead of «Обновления»);
-there the bot answers «Не получилось: Internal error creating group». Staff reactions reach the channel only
-through the number's own reaction (the bridge drops reactions of relayed users).
+there Element shows «Internal error creating group» (or the bot says it, when it asked which number).
+Staff reactions reach the channel through the number: the relay bot repeats them
+as the account (the bridge drops reactions of relayed users).
 
 ## Limits worth knowing
 
