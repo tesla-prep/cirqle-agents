@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 
-import type { RespondIoAdapterConfiguration } from "./config.js";
+import { contactAllowed, type RespondIoAdapterConfiguration } from "./config.js";
 import type { AdapterMatrixClient } from "./matrix/adapter-matrix-client.js";
 import type { MatrixEventId } from "./matrix/matrix-ids.js";
 import { fileNameFromUrl, matrixAttachmentContentOf, matrixContentOf } from "./respond-io/matrix-content-of.js";
@@ -34,7 +34,7 @@ export async function sendManagerMessage(
   if (request.channelId !== channel.channelId || !tokenMatches(authorization, channel.apiToken)) {
     return { status: 401, body: { error: "unauthorized" } };
   }
-  const chat = await chats.chatWith(request.contactId as RespondIoContactId);
+  const chat = contactAllowed(configuration, request.contactId) ? await chats.chatWith(request.contactId as RespondIoContactId) : undefined;
   if (!chat) return { status: 404, body: { error: "this contact has no WhatsApp chat with our number yet" } };
   const message = request.message;
   const content =

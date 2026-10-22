@@ -1,4 +1,4 @@
-import type { RespondIoAdapterConfiguration } from "./config.js";
+import { contactAllowed, type RespondIoAdapterConfiguration } from "./config.js";
 import { readReceiptsOf, type appserviceTransactionSchema } from "./matrix/appservice-transaction.js";
 import type { MatrixRoomId } from "./matrix/matrix-ids.js";
 import { signFileLink } from "./media-links.js";
@@ -81,6 +81,7 @@ export class ChatsToRespondIo {
       console.log(`${room}: skipped ${events.length} event(s), WhatsApp has not told the bridge this contact's number yet`);
       return;
     }
+    if (!contactAllowed(this.configuration, contactId)) return;
     const withMessage = events.some(event => event.type !== "message_status");
     const contact = withMessage ? { phone: contactId, ...(chat.contactName ? { firstName: chat.contactName.slice(0, 50) } : {}) } : undefined;
     await postToRespondIo(this.configuration.webhookUrl, this.configuration.channel, contactId, events, contact).then(

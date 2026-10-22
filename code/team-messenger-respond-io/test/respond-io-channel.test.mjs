@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { contactAllowed, contactDigits } from "../dist/config.js";
 import { openFileLink, signFileLink } from "../dist/media-links.js";
 import {
   chatAuthorOf,
@@ -160,4 +161,13 @@ test("a manager's message becomes the Matrix message the bridge sends from our n
     }),
     { msgtype: "m.image", body: "Prices", filename: "Price list.png", url: "mxc://s/up", info: { mimetype: "image/png", size: 10 } },
   );
+});
+
+test("a pilot list lets only its numbers through; an empty list lets everyone", () => {
+  const onlyContacts = contactDigits(" +1 302 618-0314, ");
+  assert.deepEqual([...onlyContacts], ["13026180314"]);
+  assert.equal(contactAllowed({ onlyContacts }, "+13026180314"), true);
+  assert.equal(contactAllowed({ onlyContacts }, "+79648986389"), false);
+  assert.equal(contactDigits(""), null);
+  assert.equal(contactAllowed({ onlyContacts: null }, "+79648986389"), true);
 });
