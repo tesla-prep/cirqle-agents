@@ -53,6 +53,9 @@ events and receipts to this adapter as the `respond-io` appservice.
 - A manager can answer only a contact who already has a chat with a
   switched-on number: starting a new one from Respond.io answers 404.
 
+For a pilot or a test, `RESPOND_IO_ONLY_CONTACTS=+13026180314,…` limits both
+directions to chats with these numbers; empty means every private chat.
+
 ## Files
 
 Chat files go to Respond.io as links `<base>/files/<signed link>`: the link

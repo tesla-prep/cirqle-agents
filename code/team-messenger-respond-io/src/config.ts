@@ -18,6 +18,8 @@ export interface RespondIoAdapterConfiguration {
   /** The one Custom Channel every number switched on in Directory goes to. */
   channel: RespondIoChannel;
   whatsappBridgeDatabase: string;
+  /** For a pilot or a test: only chats with these numbers (digits) go to Respond.io and can be answered from it; null is everyone. */
+  onlyContacts: ReadonlySet<string> | null;
 }
 
 const environmentSchema = z.object({
@@ -34,6 +36,7 @@ const environmentSchema = z.object({
   RESPOND_IO_CHANNEL_ID: z.string().min(1),
   RESPOND_IO_API_TOKEN: z.string().min(16),
   TEAM_MESSENGER_WHATSAPP_BRIDGE_DB: z.string().min(1),
+  RESPOND_IO_ONLY_CONTACTS: z.string().default(""),
 });
 
 export function loadRespondIoAdapterConfiguration(environment: NodeJS.ProcessEnv = process.env): RespondIoAdapterConfiguration {
@@ -52,5 +55,16 @@ export function loadRespondIoAdapterConfiguration(environment: NodeJS.ProcessEnv
     webhookUrl: env.RESPOND_IO_WEBHOOK_URL,
     channel: { channelId: env.RESPOND_IO_CHANNEL_ID, apiToken: env.RESPOND_IO_API_TOKEN },
     whatsappBridgeDatabase: env.TEAM_MESSENGER_WHATSAPP_BRIDGE_DB,
+    onlyContacts: contactDigits(env.RESPOND_IO_ONLY_CONTACTS),
   };
+}
+
+/** `+1 302 618-0314, +79648986389` as digits; empty means every contact. */
+export function contactDigits(list: string): ReadonlySet<string> | null {
+  const numbers = list.split(",").map(phone => phone.replace(/\D/g, "")).filter(Boolean);
+  return numbers.length ? new Set(numbers) : null;
+}
+
+export function contactAllowed(configuration: Pick<RespondIoAdapterConfiguration, "onlyContacts">, contactId: string): boolean {
+  return !configuration.onlyContacts || configuration.onlyContacts.has(contactId.replace(/\D/g, ""));
 }
