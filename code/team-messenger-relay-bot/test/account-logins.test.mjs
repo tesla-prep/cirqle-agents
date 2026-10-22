@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { primaryLogin, relayLoginFor } from "../dist/account-logins.js";
+import { portalReceiver, privateChatContact } from "../dist/bridged-room-kind.js";
+import { directChatsWith } from "../dist/staff-direct-chats.js";
+
+const server = "messenger.test";
+const company = { id: "16463313251", name: "+16463313251", loggedOut: true };
+const andrey = { id: "13026180314", name: "+13026180314", loggedOut: false };
+
+test("an account with two numbers is shown as, and opens chats through, the connected one", () => {
+  assert.equal(primaryLogin([company, andrey]), andrey);
+  assert.equal(primaryLogin([andrey, company]), andrey);
+  assert.equal(primaryLogin([company]), company);
+  assert.equal(primaryLogin([]), undefined);
+});
+
+test("a private chat is relayed through the number it belongs to, whatever the bridge lists first", () => {
+  for (const logins of [[company, andrey], [andrey, company]]) {
+    const chat = { receiver: andrey.id, loginsInChat: undefined };
+    assert.equal(relayLoginFor(logins, chat, company.id), andrey);
+  }
+  assert.equal(relayLoginFor([andrey], { receiver: "unknown", loginsInChat: undefined }, undefined), undefined);
+});
+
+test("a group is relayed through a number that is in it, connected first, and keeps a working relay", () => {
+  const both = [company, andrey];
+  assert.equal(relayLoginFor(both, { receiver: undefined, loginsInChat: [andrey.id] }, company.id), andrey);
+  assert.equal(relayLoginFor(both, { receiver: undefined, loginsInChat: [company.id] }, undefined), company);
+  assert.equal(relayLoginFor(both, { receiver: undefined, loginsInChat: [company.id, andrey.id] }, company.id), andrey);
+  const relinked = { ...company, loggedOut: false };
+  assert.equal(relayLoginFor([relinked, andrey], { receiver: undefined, loginsInChat: undefined }, relinked.id), relinked);
+  assert.equal(relayLoginFor(both, { receiver: undefined, loginsInChat: [] }, undefined), undefined);
+});
+
+test("reads the owning login and the contact of a bridged private chat", () => {
+  const bridge = (roomType, receiver) => ({
+    type: "m.bridge",
+    state_key: `${server}/whatsapp`,
+    content: { "com.beeper.room_type": roomType, channel: { "fi.mau.receiver": receiver } },
+  });
+  const member = (userId, membership) => ({ type: "m.room.member", state_key: userId, content: { membership } });
+  const contact = `@whatsapp_lid-195799069757505:${server}`;
+  const dm = [
+    bridge("dm", andrey.id),
+    member(`@account_whatsapp_main:${server}`, "join"),
+    member(`@whatsappbot:${server}`, "join"),
+    member(`@anna:${server}`, "join"),
+    member(contact, "join"),
+  ];
+  assert.equal(portalReceiver(dm), andrey.id);
+  assert.equal(privateChatContact(dm), contact);
+  assert.equal(portalReceiver([bridge("group", "")]), undefined);
+  assert.equal(privateChatContact([bridge("group", ""), member(contact, "join")]), undefined);
+  assert.equal(privateChatContact([bridge("dm", andrey.id), member(contact, "leave")]), undefined);
+});
+
+test("adds private chats to m.direct without dropping what the person already has", () => {
+  const contact = `@whatsapp_lid-1:${server}`;
+  const own = { [`@petr:${server}`]: ["!own"] };
+  assert.deepEqual(directChatsWith(own, [{ room: "!client", contact }]), { ...own, [contact]: ["!client"] });
+  assert.equal(directChatsWith({ [contact]: ["!client"] }, [{ room: "!client", contact }]), undefined);
+  assert.deepEqual(directChatsWith(undefined, [{ room: "!client", contact }]), { [contact]: ["!client"] });
+});

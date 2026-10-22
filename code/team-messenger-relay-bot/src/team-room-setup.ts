@@ -1,7 +1,14 @@
 import { z } from "zod";
 
 import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
-import { bridgedRoomKind, staffToRaiseForRemoval, type RoomStateEvent } from "./bridged-room-kind.js";
+import { relayLoginFor } from "./account-logins.js";
+import {
+  bridgedRoomKind,
+  portalReceiver,
+  privateChatContact,
+  staffToRaiseForRemoval,
+  type RoomStateEvent,
+} from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { inboxIdOf, type InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
@@ -15,6 +22,7 @@ import {
   type MatrixRoomId,
   type MatrixUserId,
 } from "./matrix-ids.js";
+import { directChatsWith, type PrivateChat } from "./staff-direct-chats.js";
 import { chatReaders, planStaffMembership } from "./staff-membership.js";
 import type { TeamStaffRegistry } from "./team-staff-registry.js";
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
@@ -42,6 +50,7 @@ const relayMarkerSchema = z.object({ login: z.string() });
  * management room are left alone. A Telegram account's chat with Telegram
  * itself carries login codes, so everyone but the owner is removed from it.
  * Each account also gets a «➕ Новый чат» room (new-chat-rooms.ts) with its readers.
+ * Private chats are listed under «People» for the readers in them (staff-direct-chats.ts).
  */
 export class TeamRoomSetup {
   private readonly roomQueues = new Map<MatrixRoomId, Promise<void>>();
@@ -56,6 +65,10 @@ export class TeamRoomSetup {
     private readonly provisioning: Record<BridgeName, BridgeProvisioningClient>,
     private readonly bridgeCommands: BridgeCommandRooms,
     private readonly newChatRooms: NewChatRooms,
+    /** Acts as staff, through Learning Center's appservice, to write their `m.direct`. */
+    private readonly staffClient: MatrixAppserviceClient,
+    /** The logins in a bridged group, when the bridge's database says (WhatsApp). */
+    private readonly loginsInChat: (bridge: BridgeName, room: MatrixRoomId) => string[] | undefined,
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -69,36 +82,59 @@ export class TeamRoomSetup {
 
   async acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
     const readers = await this.readersByOwner();
-    await this.inRoomQueue(room, async () => {
+    const privateChat = await this.inRoomQueue(room, async () => {
       await this.client.join(room, account.ownerId);
-      await this.setUp(account, room, readers);
+      return this.setUp(account, room, readers);
     });
+    if (privateChat) await this.listUnderPeople([privateChat]);
   }
 
   async reconcile(): Promise<void> {
     const readers = await this.readersByOwner();
+    const privateChats: PrivateChatOfReaders[] = [];
     for (const account of await this.registry.list()) {
       const invites = await this.client.pendingInvites(account.ownerId);
       for (const [room, inviter] of invites) {
         if (inviter === account.bridge.botId) await this.acceptBridgeInvite(account, room);
       }
       for (const room of await this.client.joinedRooms(account.ownerId)) {
-        await this.inRoomQueue(room, () => this.setUp(account, room, readers)).catch(error =>
+        const privateChat = await this.inRoomQueue(room, () => this.setUp(account, room, readers)).catch(error =>
           console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
         );
+        if (privateChat) privateChats.push(privateChat);
       }
       await this.setUpNewChatRoom(account, readers.get(account.ownerId) ?? new Set()).catch(error =>
         console.error(`${account.ownerId}: new chat room setup failed`, error instanceof Error ? error.message : error),
       );
     }
+    await this.listUnderPeople(privateChats);
   }
 
-  /** The account's «➕ Новый чат» room, in its space, with exactly its readers (it is not indexed). */
+  /** Adds bridged private chats to each reader's `m.direct`, so Element shows them under «People». */
+  private async listUnderPeople(privateChats: readonly PrivateChatOfReaders[]): Promise<void> {
+    const chatsByReader = new Map<MatrixUserId, PrivateChat[]>();
+    for (const { readers, ...chat } of privateChats) {
+      for (const userId of readers) chatsByReader.set(userId, [...(chatsByReader.get(userId) ?? []), chat]);
+    }
+    for (const [userId, chats] of chatsByReader) {
+      try {
+        const direct = directChatsWith(await this.staffClient.userAccountData(userId, "m.direct"), chats);
+        if (!direct) continue;
+        await this.staffClient.setUserAccountData(userId, "m.direct", direct);
+        console.log(`${userId}: private chats listed under People`);
+      } catch (error) {
+        console.error(`${userId}: listing private chats failed`, error instanceof Error ? error.message : error);
+      }
+    }
+  }
+
+  /** The account's «➕ Новый чат» room, in the space of each of its logins, with exactly its readers (it is not indexed). */
   private async setUpNewChatRoom(account: ConnectedAccount, readers: ReadonlySet<MatrixUserId>): Promise<void> {
-    const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
-    if (!login) return;
-    const room = await this.newChatRooms.ensure(account, login.spaceRoom);
-    await this.inRoomQueue(room, () => this.applyMembership(room, account.ownerId, readers));
+    let room: MatrixRoomId | undefined;
+    for (const login of await this.provisioning[account.bridge.name].logins(account.ownerId)) {
+      room = await this.newChatRooms.ensure(account, login.spaceRoom);
+    }
+    if (room) await this.inRoomQueue(room, () => this.applyMembership(room, account.ownerId, readers));
   }
 
   /**
@@ -127,11 +163,11 @@ export class TeamRoomSetup {
     account: ConnectedAccount,
     room: MatrixRoomId,
     readersByOwner: ReadonlyMap<MatrixUserId, ReadonlySet<MatrixUserId>>,
-  ): Promise<void> {
+  ): Promise<PrivateChatOfReaders | undefined> {
     const state = await this.client.roomState(room, account.ownerId);
     const kind = bridgedRoomKind(state, account.ownerId);
-    if (kind === "other" || kind === "read-only-portal") return;
-    if (kind === "portal") await this.ensureRelay(account, room);
+    if (kind === "other" || kind === "read-only-portal") return undefined;
+    if (kind === "portal") await this.ensureRelay(account, room, state);
     // Learning Center's reader is in every chat a reader can see, so GBrain indexes it.
     const people =
       kind === "telegram-service-chat"
@@ -140,6 +176,9 @@ export class TeamRoomSetup {
     await this.applyMembership(room, account.ownerId, people);
     if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, people);
     if (kind === "space") await this.nameAccountSpace(account, room, state);
+    const contact = kind === "portal" ? privateChatContact(state) : undefined;
+    const reader = learningCenterReaderId(this.team.serverName);
+    return contact ? { room, contact, readers: [...people].filter(userId => userId !== reader) } : undefined;
   }
 
   /** In a group the account administers, staff get the kick level, so «Удалить из чата» works in Element. */
@@ -173,13 +212,18 @@ export class TeamRoomSetup {
 
   /**
    * Staff messages in this chat go out through the account's login, without a name prefix.
-   * Re-done when the account is reconnected under a different login.
+   * Re-done when the account is reconnected under a different login, and in a
+   * group when its relay login is logged out and another of the account's logins is in it.
    */
-  private async ensureRelay(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
-    const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
-    if (!login) return;
+  private async ensureRelay(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
     const marker = relayMarkerSchema.safeParse(await this.client.roomAccountData(room, relayMarker, account.ownerId));
-    if (marker.success && marker.data.login === login.id) return;
+    const currentRelay = marker.success ? marker.data.login : undefined;
+    const login = relayLoginFor(
+      await this.provisioning[account.bridge.name].logins(account.ownerId),
+      { receiver: portalReceiver(state), loginsInChat: this.loginsInChat(account.bridge.name, room) },
+      currentRelay,
+    );
+    if (!login || login.id === currentRelay) return;
     await this.bridgeCommands.runIn(account.bridge, room, `set-relay ${login.id}`);
     await this.client.setRoomAccountData(room, relayMarker, account.ownerId, { login: login.id });
     console.log(`relay set in ${room} through ${login.name} (${account.ownerId})`);
@@ -187,26 +231,33 @@ export class TeamRoomSetup {
 
   /**
    * The bridge names the account's space after the phone number or nick; staff
-   * should see the name given in Directory instead. Only the space the bridge
-   * reports for this login is renamed, never a Telegram group's own space.
+   * should see the name given in Directory instead. Only a space the bridge
+   * reports for one of the account's logins is renamed, never a Telegram group's
+   * own space; with several logins each space also names its number.
    */
   private async nameAccountSpace(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
-    const [login] = await this.provisioning[account.bridge.name].logins(account.ownerId);
-    if (login?.spaceRoom !== room) return;
+    const logins = await this.provisioning[account.bridge.name].logins(account.ownerId);
+    const login = logins.find(entry => entry.spaceRoom === room);
+    if (!login) return;
     const registered = (await this.registry.list()).find(
       entry => entry.bridge.name === account.bridge.name && entry.accountName === account.accountName,
     );
     if (!registered) return;
-    const name = accountSpaceName(account.bridge.name, registered.displayName);
+    const name = accountSpaceName(account.bridge.name, registered.displayName) + (logins.length > 1 ? ` (${login.name})` : "");
     if (state.find(event => event.type === "m.room.name")?.content.name === name) return;
     await this.client.setRoomName(room, name, account.ownerId);
     console.log(`${room}: space named "${name}"`);
   }
 
   /** Transactions and periodic reconciliation may touch the same room at once. */
-  private inRoomQueue(room: MatrixRoomId, work: () => Promise<void>): Promise<void> {
+  private inRoomQueue<Outcome>(room: MatrixRoomId, work: () => Promise<Outcome>): Promise<Outcome> {
     const next = (this.roomQueues.get(room) ?? Promise.resolve()).then(work, work);
-    this.roomQueues.set(room, next.catch(() => undefined));
+    this.roomQueues.set(room, next.then(() => undefined, () => undefined));
     return next;
   }
+}
+
+/** A private chat and the readers in it, who should see it under «People». */
+interface PrivateChatOfReaders extends PrivateChat {
+  readers: MatrixUserId[];
 }

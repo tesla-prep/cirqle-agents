@@ -1,0 +1,38 @@
+import type { BridgeLogin } from "./account-connection/bridge-provisioning-client.js";
+
+/**
+ * An account usually has one bridge login, but connecting another number
+ * through the account's link adds a login beside the old one (2026-10-22:
+ * «Main #1» got +13026180314 next to its logged-out +16463313251). The bridge
+ * lists logins in random order, so every choice between them is made here, the
+ * same way each time.
+ */
+function byId(logins: readonly BridgeLogin[]): BridgeLogin[] {
+  return [...logins].sort((a, b) => a.id.localeCompare(b.id));
+}
+
+/** The login new chats are opened through and the account is shown as: a connected one when there is one. */
+export function primaryLogin(logins: readonly BridgeLogin[]): BridgeLogin | undefined {
+  const sorted = byId(logins);
+  return sorted.find(login => !login.loggedOut) ?? sorted[0];
+}
+
+/**
+ * The login staff messages in one chat go out through:
+ *
+ *   private chat ──> the login it belongs to (the bridge refuses any other as relay)
+ *   group        ──> one of the account's logins in the group: the current relay
+ *                    while it is connected, else a connected one, else any
+ *
+ * `loginsInChat` is undefined when the bridge does not say who is in the group;
+ * then every login of the account is a candidate.
+ */
+export function relayLoginFor(
+  logins: readonly BridgeLogin[],
+  chat: { receiver: string | undefined; loginsInChat: readonly string[] | undefined },
+  currentRelay: string | undefined,
+): BridgeLogin | undefined {
+  if (chat.receiver) return logins.find(login => login.id === chat.receiver);
+  const candidates = chat.loginsInChat ? logins.filter(login => chat.loginsInChat!.includes(login.id)) : logins;
+  return candidates.find(login => login.id === currentRelay && !login.loggedOut) ?? primaryLogin(candidates);
+}

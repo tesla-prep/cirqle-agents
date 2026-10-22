@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { MatrixAppserviceClient } from "../matrix-client.js";
 import type { BridgeName, ConnectedAccount, MatrixRoomId } from "../matrix-ids.js";
+import { primaryLogin } from "../account-logins.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import { newChatHelp, newChatTopic, parseNewChatCommand } from "./new-chat-commands.js";
 import { newChatWidget, newChatWidgetId, widgetEventType, widgetLayoutEventType } from "./new-chat-widget.js";
@@ -101,8 +102,12 @@ export class NewChatRooms {
     try {
       if (command.kind === "help") {
         await reply([command.problem, newChatHelp(account.bridge.name)].filter(Boolean).join("\n\n"));
-      } else if (command.kind === "chat") {
-        const person = await provisioning.resolvePerson(account.ownerId, command.person, true);
+        return;
+      }
+      // With two numbers in one account, new chats go through the connected one.
+      const loginId = primaryLogin(await provisioning.logins(account.ownerId))?.id;
+      if (command.kind === "chat") {
+        const person = await provisioning.resolvePerson(account.ownerId, command.person, true, loginId);
         if (!person?.dm_room_mxid) {
           await reply(`${command.person} не найден в ${network}.`);
           return;
@@ -110,16 +115,19 @@ export class NewChatRooms {
         await this.prepareChat(account, person.dm_room_mxid as MatrixRoomId);
         await reply(`Чат с ${person.name || command.person}: ${roomLink(person.dm_room_mxid)}`);
       } else {
-        const found = await Promise.all(command.people.map(person => provisioning.resolvePerson(account.ownerId, person, false)));
+        const found = await Promise.all(
+          command.people.map(person => provisioning.resolvePerson(account.ownerId, person, false, loginId)),
+        );
         const missing = command.people.filter((_, index) => !found[index]);
         if (missing.length) {
           await reply(`Не найдены в ${network}: ${missing.join(", ")}. Группа не создана.`);
           return;
         }
-        const group = await provisioning.createGroup(account.ownerId, {
-          name: command.name,
-          participants: found.map(person => person!.mxid ?? person!.id),
-        });
+        const group = await provisioning.createGroup(
+          account.ownerId,
+          { name: command.name, participants: found.map(person => person!.mxid ?? person!.id) },
+          loginId,
+        );
         await this.prepareChat(account, group.mxid as MatrixRoomId);
         const failed = Object.keys(group.failed_participants ?? {});
         await reply(
