@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import QRCode from "qrcode";
 import { z } from "zod";
 
-import { primaryLogin } from "../account-logins.js";
+import { anotherNumberMessage, heldByAnotherNumber, primaryLogin } from "../account-logins.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import type { InboxReaderRegistry } from "../inbox-readers.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
@@ -18,6 +18,7 @@ import {
 } from "../matrix-ids.js";
 import {
   BridgeLoginError,
+  type BridgeLogin,
   type BridgeLoginStep,
   type BridgeProvisioningClient,
 } from "./bridge-provisioning-client.js";
@@ -53,6 +54,8 @@ export interface ConnectionServerOptions {
   whatsappBridgeDatabase: string | null;
   /** Learning Center's token for `/api/whatsapp/lid-phones`, which the admin token does not open. */
   lidPhonesApiToken: string | null;
+  /** Element's people search and createRoom, which nginx sends here (element-chats/client-api-proxy.ts). */
+  clientApi: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
 }
 
 /**
@@ -67,12 +70,14 @@ export interface ConnectionServerOptions {
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /widget/new-chat   the form Element pins above «➕ Новый чат» (new-chat-widget.ts)
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
+ *   /_matrix/client/... Element's people search and createRoom, from nginx on the Matrix host only
  *
  * Relay and staff access are set up afterwards by the relay bot when the bridge
  * opens the account's chats.
  */
 export function startConnectionServer(options: ConnectionServerOptions): Server {
-  const pendingLogins = new Map<MatrixUserId, BridgeLoginStep>();
+  /** Each login in progress, with the logins the account had when it started. */
+  const pendingLogins = new Map<MatrixUserId, { step: BridgeLoginStep; before: BridgeLogin[] }>();
   const telegramNumberRoutes = {
     pool: options.telegramNumbers,
     publicUrl: options.publicUrl,
@@ -89,6 +94,10 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
 
   async function handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
     const path = new URL(request.url ?? "/", "http://connection").pathname;
+    if (path.startsWith("/_matrix/client/")) {
+      await options.clientApi(request, response);
+      return;
+    }
     if (path.startsWith("/api/")) {
       await handleAdminApi(request, response, path);
       return;
@@ -149,11 +158,12 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     owner: MatrixUserId,
     flow: "qr" | "phone",
   ): Promise<ConnectionView> {
-    const login = primaryLogin(await provisioning.logins(owner));
+    const before = await provisioning.logins(owner);
+    const login = primaryLogin(before);
     if (login && !login.loggedOut) return { state: "connected", accountName: login.name };
     const previous = pendingLogins.get(owner);
-    if (previous) await provisioning.cancelLogin(owner, previous).catch(() => undefined);
-    return remember(provisioning, owner, await provisioning.startLogin(owner, flow));
+    if (previous) await provisioning.cancelLogin(owner, previous.step).catch(() => undefined);
+    return remember(provisioning, owner, before, await provisioning.startLogin(owner, flow));
   }
 
   async function next(
@@ -163,12 +173,23 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
   ): Promise<ConnectionView> {
     const pending = pendingLogins.get(owner);
     if (!pending) return { state: "error", message: "Вход не начат. Обновите страницу." };
-    return remember(provisioning, owner, await provisioning.continueLogin(owner, pending, fields));
+    // WhatsApp names a login by its number, so a different one is refused before it is linked.
+    const phone = pending.step.user_input?.fields.find(field => field.type === "phone_number");
+    const typed = phone && fields?.[phone.id]?.replace(/\D/g, "");
+    const held = typed ? heldByAnotherNumber(pending.before, typed) : undefined;
+    if (held && provisioning === options.provisioning.whatsapp) {
+      pendingLogins.delete(owner);
+      await provisioning.cancelLogin(owner, pending.step).catch(() => undefined);
+      console.log(`${owner}: refused +${typed}, the account holds ${held.name}`);
+      return { state: "error", message: anotherNumberMessage(held) };
+    }
+    return remember(provisioning, owner, pending.before, await provisioning.continueLogin(owner, pending.step, fields));
   }
 
   async function remember(
     provisioning: BridgeProvisioningClient,
     owner: MatrixUserId,
+    before: BridgeLogin[],
     step: BridgeLoginStep,
     passwordFilled = false,
   ): Promise<ConnectionView> {
@@ -177,14 +198,23 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     const password = passwordField && (await options.telegramNumbers.cloudPasswordFor(owner));
     if (passwordField && password) {
       const next = await provisioning.continueLogin(owner, step, { [passwordField.id]: password });
-      return remember(provisioning, owner, next, true);
+      return remember(provisioning, owner, before, next, true);
     }
     if (step.type !== "complete") {
-      pendingLogins.set(owner, step);
+      pendingLogins.set(owner, { step, before });
       return connectionViewFor(step);
     }
     pendingLogins.delete(owner);
-    const login = primaryLogin(await provisioning.logins(owner));
+    const after = await provisioning.logins(owner);
+    // A QR shows the number only once it is linked: a different one is logged out again at once.
+    for (const added of after.filter(login => !before.some(entry => entry.id === login.id))) {
+      const held = heldByAnotherNumber(before, added.id);
+      if (!held) continue;
+      await provisioning.logout(owner, added.id);
+      console.log(`${owner}: logged ${added.name} out again, the account holds ${held.name}`);
+      return { state: "error", message: anotherNumberMessage(held) };
+    }
+    const login = primaryLogin(after);
     console.log(`${owner} connected as ${login?.name ?? "?"}`);
     options.onConnected(owner);
     return { state: "connected", accountName: login?.name ?? "" };

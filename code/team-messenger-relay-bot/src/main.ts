@@ -17,6 +17,9 @@ import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
 import { TelegramNumberRecords } from "./telegram-numbers/telegram-number-records.js";
 import { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import { handleClientApi } from "./element-chats/client-api-proxy.js";
+import { ElementChats } from "./element-chats/element-chats.js";
+import { ReactionMirror } from "./element-chats/reaction-mirror.js";
 import { startConnectionServer } from "./account-connection/connection-server.js";
 
 const configuration = loadRelayBotConfiguration();
@@ -47,6 +50,12 @@ const newChatRooms: NewChatRooms = new NewChatRooms(
   provisioning,
   (account, room): Promise<void> => setup.acceptBridgeInvite(account, room),
 );
+// Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
+const staffClient = new MatrixAppserviceClient(
+  configuration.homeserverUrl,
+  configuration.learningCenter.appserviceToken,
+  learningCenterReaderId(configuration.serverName),
+);
 const setup: TeamRoomSetup = new TeamRoomSetup(
   client,
   configuration,
@@ -57,12 +66,7 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
   provisioning,
   new BridgeCommandRooms(client, configuration),
   newChatRooms,
-  // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
-  new MatrixAppserviceClient(
-    configuration.homeserverUrl,
-    configuration.learningCenter.appserviceToken,
-    learningCenterReaderId(configuration.serverName),
-  ),
+  staffClient,
   (bridge, room) => {
     const database = configuration.connection.whatsappBridgeDatabase;
     return bridge === "whatsapp" && database ? readWhatsAppPortalLogins(database, room) : undefined;
@@ -81,6 +85,19 @@ const telegramNumbers = new TelegramNumberPool({
   onAccountsChanged: () => void reconcile(),
 });
 
+const elementChats = new ElementChats({
+  client,
+  staffClient,
+  serverName: configuration.serverName,
+  adminRoom,
+  provisioning,
+  registry,
+  staff,
+  readers,
+  prepareChat: (account, room) => setup.acceptBridgeInvite(account, room),
+});
+const reactions = new ReactionMirror(client, configuration.serverName, room => setup.portalOwner(room));
+
 startAppserviceServer({
   ...configuration.listen,
   homeserverToken: configuration.homeserverToken,
@@ -88,7 +105,11 @@ startAppserviceServer({
     const account = setup.accountForBridgeInvite(invite.invitee, invite.inviter);
     if (account) await setup.acceptBridgeInvite(account, invite.room);
   },
+  onContactInvite: invite => {
+    void elementChats.handleInvite(invite).catch(error => console.error("contact invite failed", invite, error));
+  },
   onEvent: event => {
+    reactions.handle(event);
     const message = staffTextMessage(event, configuration.serverName);
     if (message && newChatRooms.isNewChatRoom(message.room)) void newChatRooms.handle(message.room, message.text);
   },
@@ -108,6 +129,8 @@ startConnectionServer({
   telegramNumbers,
   whatsappBridgeDatabase: configuration.connection.whatsappBridgeDatabase,
   lidPhonesApiToken: configuration.connection.lidPhonesApiToken,
+  clientApi: (request, response) =>
+    handleClientApi(request, response, { homeserverUrl: configuration.homeserverUrl, chats: elementChats }),
   onConnected: owner => telegramNumbers.accountConnected(owner),
   onStaffChanged: (userId, granted) => {
     const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();

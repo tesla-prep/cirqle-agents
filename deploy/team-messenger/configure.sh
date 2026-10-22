@@ -118,6 +118,9 @@ namespaces:
   users:
     - exclusive: true
       regex: '@account_.*:${SERVER_NAME//./\\.}'
+    # Contacts staff pick in Element's own search (element-chats/new-chat-users.ts).
+    - exclusive: true
+      regex: '@newchat_.*:${SERVER_NAME//./\\.}'
 EOF
 
 echo "Configured $(pwd). Start with: docker compose up -d"

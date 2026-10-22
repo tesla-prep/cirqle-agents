@@ -7,7 +7,10 @@ export const appserviceTransactionSchema = z.object({
   events: z.array(
     z.object({
       type: z.string(),
+      event_id: z.string().optional(),
       room_id: z.string(),
+      /** The redacted event, in room versions before 11 (later ones carry it in content). */
+      redacts: z.string().optional(),
       sender: z.string(),
       state_key: z.string().optional(),
       content: z
@@ -35,6 +38,23 @@ export interface MembershipInvite {
   room: MatrixRoomId;
   invitee: MatrixUserId;
   inviter: MatrixUserId;
+}
+
+/** Invites of contacts staff picked in Element (`@newchat_*`, element-chats.ts). */
+export function contactInvites(transaction: AppserviceTransaction): (MembershipInvite & { isDirect: boolean })[] {
+  return transaction.events
+    .filter(
+      event =>
+        event.type === "m.room.member" &&
+        event.content.membership === "invite" &&
+        event.state_key?.startsWith("@newchat_"),
+    )
+    .map(event => ({
+      room: event.room_id as MatrixRoomId,
+      invitee: event.state_key as MatrixUserId,
+      inviter: event.sender as MatrixUserId,
+      isDirect: event.content.is_direct === true,
+    }));
 }
 
 /** Invites addressed to account owners (the appservice's `@account_*` users). */
