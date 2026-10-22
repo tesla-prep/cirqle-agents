@@ -22,3 +22,17 @@ export function readWhatsAppPortalLogins(databasePath: string, room: MatrixRoomI
     database.close();
   }
 }
+
+/**
+ * The login a bridged group is relayed through now (`portal.relay_login_id`),
+ * whichever of our accounts set it; undefined when none is set.
+ */
+export function readWhatsAppPortalRelay(databasePath: string, room: MatrixRoomId): string | undefined {
+  const database = new DatabaseSync(databasePath, { readOnly: true });
+  try {
+    const row = database.prepare("SELECT relay_login_id FROM portal WHERE mxid = ?").get(room);
+    return row?.relay_login_id ? String(row.relay_login_id) : undefined;
+  } finally {
+    database.close();
+  }
+}

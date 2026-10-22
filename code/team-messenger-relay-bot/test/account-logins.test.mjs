@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { primaryLogin, relayLoginFor } from "../dist/account-logins.js";
+import { anotherInboxRelays, primaryLogin, relayLoginFor } from "../dist/account-logins.js";
 import { portalReceiver, privateChatContact } from "../dist/bridged-room-kind.js";
 import { directChatsWith } from "../dist/staff-direct-chats.js";
 
@@ -62,4 +62,14 @@ test("adds private chats to m.direct without dropping what the person already ha
   assert.deepEqual(directChatsWith(own, [{ room: "!client", contact }]), { ...own, [contact]: ["!client"] });
   assert.equal(directChatsWith({ [contact]: ["!client"] }, [{ room: "!client", contact }]), undefined);
   assert.deepEqual(directChatsWith(undefined, [{ room: "!client", contact }]), { [contact]: ["!client"] });
+});
+
+test("a group two inboxes share keeps the number another inbox set while it is connected and in the group", () => {
+  const slava = { id: "79648986389", name: "+79648986389", loggedOut: false };
+  const group = { receiver: undefined, loginsInChat: [slava.id, andrey.id], relay: slava.id };
+  assert.equal(anotherInboxRelays([andrey], group, [slava.id]), true);
+  assert.equal(anotherInboxRelays([andrey], group, []), false, "the other number is logged out");
+  assert.equal(anotherInboxRelays([andrey], { ...group, loginsInChat: [andrey.id] }, [slava.id]), false, "it left the group");
+  assert.equal(anotherInboxRelays([slava], group, [andrey.id]), false, "its own number");
+  assert.equal(anotherInboxRelays([andrey], { ...group, receiver: andrey.id }, [slava.id]), false, "private chats go by receiver");
 });
