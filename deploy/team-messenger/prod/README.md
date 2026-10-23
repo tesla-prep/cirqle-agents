@@ -59,8 +59,11 @@ ssh root@87.99.156.47 'cp /opt/team-messenger/prod/nginx/team-messenger.conf /et
 Since 2026-10-22 the relay bot also answers Element's people search and
 createRoom (relay bot README, «Element's own buttons»): nginx sends those two
 paths to 127.0.0.1:9020, and `data/appservices/relay-bot.yaml` has a second
-exclusive namespace `@newchat_.*`. tuwunel reads appservice files only on start,
-so a change there needs `docker compose restart tuwunel`.
+exclusive namespace `@newchat_.*`. Since 2026-10-24 nginx also sends CIRQLE
+Messenger's «Leave group» (`/_matrix/client/unstable/com.cirqle/leave_group`),
+and the registration has `receive_ephemeral: true`, so staff read receipts and
+typing reach the bot. tuwunel reads appservice files only on start, so a change
+there needs `docker compose restart tuwunel`.
 
 Directory joins the external network `team-messenger`, so this stack must be up
 before `docker compose up` in `/opt/cirqle-sso`.
@@ -263,6 +266,15 @@ Rollback: put `team-messenger-whatsapp:before-<date>` as the image in
 `compose.yaml` and run `docker compose up -d mautrix-whatsapp`; the old bridge
 reads the same database.
 
+Contacts are named as on WhatsApp, without the bridge's default " (WA)"
+(`network.displayname_template`, set by `configure.sh`). A contact is renamed
+when the bridge next syncs it; `sync contacts` in each number's management room
+with the bridge bot renames everyone in its contact list at once.
+
+Both bridges send `com.beeper.message_send_status` (`matrix.message_status_events`,
+set by `configure.sh`), so CIRQLE Messenger can show what WhatsApp or Telegram
+refused.
+
 ### WhatsApp history
 
 A chat's history comes from the phone once, when the number is linked. Without
@@ -280,7 +292,7 @@ Staff create a channel with Element's own «New room», set to public (relay
 bot README, «Element's own buttons»); Element opens the channel's room, where
 text, photos and videos go out as channel posts. WhatsApp has no Channels on some numbers
 (on 2026-10-22 a +7 number, whose app shows «Статус» instead of «Обновления»);
-there Element shows «Internal error creating group» (or the bot says it, when it asked which number).
+there the relay bot answers that WhatsApp did not create the channel and to create it on the phone.
 Staff reactions reach the channel through the number: the relay bot repeats them
 as the account (the bridge drops reactions of relayed users).
 

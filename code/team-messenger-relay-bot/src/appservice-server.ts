@@ -5,14 +5,17 @@ import {
   accountOwnerInvites,
   contactInvites,
   appserviceTransactionSchema,
+  ephemeralEvents,
   type AppserviceEvent,
+  type EphemeralEvent,
   type MembershipInvite,
 } from "./appservice-transaction.js";
 
 /**
  * Receives events from the homeserver (Matrix Application Service API) and
  * hands invites for account owners to `onInvite`, then every event to
- * `onEvent` without waiting for it, so slow work never holds the transaction.
+ * `onEvent` and every receipt or typing notice to `onEphemeral` without
+ * waiting for them, so slow work never holds the transaction.
  * Failures are logged and the transaction is still acknowledged; periodic
  * reconciliation repairs misses.
  */
@@ -24,6 +27,8 @@ export function startAppserviceServer(options: {
   /** A contact invited in Element; handled without holding the transaction, since it may wait for more invites. */
   onContactInvite: (invite: MembershipInvite & { isDirect: boolean }) => void;
   onEvent: (event: AppserviceEvent) => void;
+  /** Read receipts and typing in rooms the appservice's users are in. */
+  onEphemeral: (event: EphemeralEvent) => void;
 }): Server {
   const handledTransactions = new Set<string>();
   const server = createServer((request, response) => {
@@ -42,8 +47,11 @@ export function startAppserviceServer(options: {
     const transaction = path.match(/^\/_matrix\/app\/v1\/transactions\/([^/]+)$/);
     if (request.method === "PUT" && transaction?.[1]) {
       const transactionId = decodeURIComponent(transaction[1]);
+      const body = appserviceTransactionSchema.parse(JSON.parse(await readBody(request)));
+      // tuwunel derives the id from the content, so the same typing notice a second
+      // time comes with an id already seen: receipts and typing are always handled.
+      for (const event of ephemeralEvents(body)) options.onEphemeral(event);
       if (!handledTransactions.has(transactionId)) {
-        const body = appserviceTransactionSchema.parse(JSON.parse(await readBody(request)));
         for (const invite of accountOwnerInvites(body)) {
           await options.onInvite(invite).catch(error => console.error("invite failed", invite, error));
         }

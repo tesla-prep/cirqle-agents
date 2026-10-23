@@ -180,10 +180,13 @@ Start chat with one (createRoom, is_direct) ──> bridge create_dm through tha
 New room with them in createRoom ──> bridge create_group under the room's name, answered the same way
 New room, public, no contacts   ──> WhatsApp channel with the room's name (create_group/channel), answered the
                                     same way: through the inbox whose space the room is created in, else the
-                                    person's only WhatsApp inbox; with several, the room is created and the
-                                    relay bot asks in it «С какого номера…», then the room points to the channel
+                                    person's only WhatsApp inbox; with several, a private room (no address, not
+                                    in the directory) is created and the relay bot asks in it «Which number…»,
+                                    then the room points to the channel; if WhatsApp refuses, the bot says so
+                                    and the room is emptied a minute later
 invite one into an existing room:
-  a chat of that inbox ──> the account invites the real contact; the bridge adds them
+  a chat of that inbox ──> the account invites the real contact; the bridge adds them, and the
+                           contact's @newchat_ user leaves with the outcome (below)
   any other room       ──> group (or chat) created with everyone invited within 3 s;
                            the room gets a tombstone pointing to it («The conversation continues here»)
                            and is emptied a minute later
@@ -196,15 +199,97 @@ invite one into an existing room:
   shown contact and names it, because Element checks that an invitee exists.
 - Only inboxes the person reads, with a connected number, are offered. A contact
   Element suggests by itself (`@whatsapp_…`) goes through the person's only inbox
-  of that messenger; with several, Element shows «Выберите в поиске строку с названием ящика».
+  of that messenger; with several, Element shows «Pick the line that names a number in the search…».
 - The tombstone is sent as the person who invited, through Learning Center's
   appservice (room version 12 makes the creator able to send it).
+
+Adding someone to a group ends with the picked `@newchat_…` user leaving the
+room, a state event CIRQLE Messenger reads (`m.room.member`, membership
+`leave`, sent by that user):
+
+```json
+{
+  "membership": "leave",
+  "reason": "They left this group recently, so WhatsApp won't add them back yet.",
+  "com.cirqle.add_member": {
+    "outcome": "failed",
+    "contact": "+14695551234",
+    "member": "@whatsapp_lid-195799069757505:matrix.cirqlecirqle.com",
+    "error": "recently_left",
+    "message": "They left this group recently, so WhatsApp won't add them back yet."
+  }
+}
+```
+
+`outcome` is `added` once the bridge reported success on the owner's invite,
+`failed` (with `error`: `not_found`, `privacy`, `recently_left`,
+`already_member`, `not_admin`, `not_connected` or `failed`, and a `message`
+for people; `reason` repeats it), or `unknown` when the bridge has not answered
+within a minute. The bot waits for the bridge's `com.beeper.message_send_status`
+on the invite, so a WhatsApp refusal (its participant codes 401, 403, 408, 409)
+is no longer lost.
+
+Messages staff see from these buttons are in English, like CIRQLE Messenger.
+
+## Leaving a group
+
+CIRQLE Messenger's «Leave group» makes the number leave the WhatsApp group for
+everyone who reads it (decided 2026-10-24, option B):
+
+```text
+POST /_matrix/client/unstable/com.cirqle/leave_group {"room_id": "!…"}  (nginx ──> relay bot, the person's token)
+  ──> the person reads a WhatsApp number that is in the room, the room is a WhatsApp group, and no other of our numbers is in it
+  ──> the account sends the bridge com.beeper.delete_chat {"com.cirqle.keep_on_phone": true}
+  ──> our bridge build leaves the group (WhatsApp's «Exit group»; the chat stays on the phone)
+      and deletes the portal: everyone is taken out of the room ("Deleting portal")
+  ──> 200 {} once the account is out of the room; 403 / 400 / 409 / 502 / 504 {"errcode", "error"} otherwise
+```
+
+Anyone who reads the number may do it; the client asks to confirm. The owner is
+no longer in the room, so reconciliation never brings staff back. Private chats,
+WhatsApp channels and Telegram chats are refused (400); a group another of our
+numbers is also in is refused (409), since the bridge would keep the room for
+that number. Without our bridge build the same event would also delete the chat
+on the phone.
+
+## Read receipts and typing
+
+The bridges carry read receipts and typing only for logged-in users, so clients
+never saw that staff read their message or were answering. The account owner
+repeats them (`element-chats/read-typing-mirror.ts`): when someone on staff
+reads a bridged chat (a public `m.read` receipt), the owner sends `m.read` on the
+same message, and WhatsApp shows blue ticks (the chat turns read on the number's
+phone as well); while someone on staff types, the owner types, renewed every
+20 s, and stops when they stop. Receipts and typing reach the bot because its
+registration has `receive_ephemeral: true`; tuwunel never pushes private
+receipts, so someone with read receipts off in Element is not repeated.
+Learning Center's and Respond.io's readers are not staff here.
+
+## The number in Matrix
+
+The account owner is how the number appears in Matrix: a mention of our own
+number in a group, a reaction repeated as the number, a member list. The bot
+names each owner after the inbox in Directory (instead of
+"account_whatsapp_wa-… 💕").
+
+Each account space also says whether its number is connected, for CIRQLE
+Messenger to mark a dead number (state `com.cirqle.team_messenger.inbox`, key
+`""`, sent by the owner):
+
+```json
+{ "connected": false, "number": "+16463313251", "state": "BAD_CREDENTIALS" }
+```
+
+`state` is the bridge's state for the login (`CONNECTED`, `TRANSIENT_DISCONNECT`,
+`BAD_CREDENTIALS`, …); `connected` stays true through short drops and turns
+false once WhatsApp or Telegram ended the session. It is updated on every
+reconciliation, so within `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
 
 Reactions: the bridges drop reactions from relayed users, so the account owner
 repeats each staff reaction on the same message and redacts it when the last
 staff reaction with that emoji is taken back (`reaction-mirror.ts`, pairs kept in
 the owner's room account data `com.cirqle.team_messenger.reaction_mirrors`). In
-Element the reaction shows twice ("you and account_…"); WhatsApp keeps one per person.
+Element the reaction shows twice ("you and <inbox name>"); WhatsApp keeps one per person.
 
 The connection page refuses a second number in an account that already has one
 (logged out or not): a typed WhatsApp number is refused before linking, a QR
@@ -321,7 +406,8 @@ can wake the screen but cannot type a PIN. Setup steps are in
 
 ## Requirements on the homeserver and bridges
 
-- the appservice registration `relay-bot.yaml` owns `@account_.*`;
+- the appservice registration `relay-bot.yaml` owns `@account_.*` and `@newchat_.*`
+  and receives ephemeral events (`receive_ephemeral: true`);
 - `@relay-bot` is a server admin (`!admin users make-user-admin`) and joined
   to `#admins:<server>`;
 - bridge permissions: `"*": relay`, `<server>: user`, `@relay-bot:<server>: admin`.

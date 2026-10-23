@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { anotherNumberMessage, heldByAnotherNumber } from "../dist/account-logins.js";
-import { ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
+import { AppserviceEventWaiter, bridgeAnswer } from "../dist/element-chats/bridge-answers.js";
+import { privateRoomBody } from "../dist/element-chats/client-api-proxy.js";
+import { addMemberOutcome, channelRefusal, ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
 import { contactIdentifier, newChatUserId, newChatUserName, parseNewChatUserId, puppetContact } from "../dist/element-chats/new-chat-users.js";
 import { planMirror, reactionChange } from "../dist/element-chats/reaction-mirror.js";
 
@@ -76,8 +78,9 @@ test("staff reactions are mirrored once per emoji and taken back with the last o
 
 const room = { invite: [], isDirect: false, isPublic: false, name: undefined, parentSpace: undefined };
 
-function chatsWith({ readers = [anna], loggedOut = false } = {}) {
+function chatsWith({ readers = [anna], loggedOut = false, inboxes = 1, members = [{ userId: anna, membership: "join" }], homeserver = {} } = {}) {
   const calls = [];
+  const events = new AppserviceEventWaiter();
   const account = {
     bridge: { name: "whatsapp", botId: `@whatsappbot:${server}`, commandPrefix: "!wa" },
     accountName: "wa-main",
@@ -106,20 +109,48 @@ function chatsWith({ readers = [anna], loggedOut = false } = {}) {
   const client = {
     ensureUser: async () => undefined,
     setDisplayName: async (user, name) => calls.push(["name", user, name]),
-    members: async () => [{ userId: anna, membership: "join" }],
+    members: async () => members,
+    roomState: async () => [{ type: "m.bridge", state_key: "whatsapp", content: {} }],
+    bridgedChatId: async () => "120363000000000001@g.us",
+    invite: async (room, user, asUser) => {
+      calls.push(["invite", room, user, asUser]);
+      homeserver.invite?.(events, room, user, asUser);
+    },
+    sendEvent: async (room, type, content, asUser) => {
+      calls.push(["event", room, type, content, asUser]);
+      const eventId = "$delete";
+      homeserver.event?.(events, room, eventId, asUser);
+      return eventId;
+    },
+    sendState: async (room, type, stateKey, content, asUser) => calls.push(["state", room, type, stateKey, content, asUser]),
+    leave: async (room, asUser, reason) => calls.push(["leave", room, asUser, reason]),
   };
+  const second = { ...account, accountName: "wa-second", displayName: "Second", ownerId: `@account_whatsapp_wa-second:${server}` };
+  const accounts = inboxes === 2 ? [account, second] : [account];
   const chats = new ElementChats({
     client,
     staffClient: {},
     serverName: server,
     adminRoom: "!admins",
     provisioning: { whatsapp: provisioning, telegram: provisioning },
-    registry: { list: async () => [account] },
+    registry: { list: async () => accounts },
     staff: { list: async () => [anna, `@boris:${server}`] },
-    readers: { readers: async () => new Map([["whatsapp/wa-main", readers]]) },
+    readers: { readers: async () => new Map([["whatsapp/wa-main", readers], ["whatsapp/wa-second", readers]]) },
     prepareChat: async (_account, room) => calls.push(["prepare", room]),
+    events,
   });
-  return { chats, calls };
+  return { chats, calls, events };
+}
+
+/** The bridge's answer to an event, as tuwunel pushes it to the relay bot. */
+function bridgeStatus(room, eventId, status, extra = {}) {
+  return {
+    type: "com.beeper.message_send_status",
+    event_id: `$status-${eventId}`,
+    room_id: room,
+    sender: `@whatsappbot:${server}`,
+    content: { status, "m.relates_to": { rel_type: "m.reference", event_id: eventId }, ...extra },
+  };
 }
 
 test("Start chat with a contact opens the real chat through the inbox's connected number", async () => {
@@ -168,3 +199,148 @@ test("a public New room becomes a WhatsApp channel through the space's or the on
   assert.deepEqual(await chatsWith({ readers: [] }).chats.openRoom(anna, channel), { kind: "create" });
   await assert.rejects(chats.openRoom(anna, { ...channel, name: " " }), ElementChatRefusal);
 });
+
+test("with several WhatsApp inboxes, the room that asks which number is created private", async () => {
+  const { chats } = chatsWith({ inboxes: 2 });
+  const outcome = await chats.openRoom(anna, { ...room, isPublic: true, name: "qa-канал" });
+  assert.equal(outcome.kind, "create");
+  assert.equal(outcome.privately, true);
+  const asked = JSON.parse(
+    privateRoomBody(
+      JSON.stringify({
+        preset: "public_chat",
+        visibility: "public",
+        room_alias_name: "qa-kanal",
+        name: "qa-канал",
+        initial_state: [
+          { type: "m.room.join_rules", state_key: "", content: { join_rule: "public" } },
+          { type: "m.room.history_visibility", state_key: "", content: { history_visibility: "world_readable" } },
+          { type: "m.space.parent", state_key: "!space-main", content: { via: [server] } },
+        ],
+      }),
+    ),
+  );
+  assert.deepEqual(asked, {
+    preset: "private_chat",
+    name: "qa-канал",
+    initial_state: [{ type: "m.space.parent", state_key: "!space-main", content: { via: [server] } }],
+  });
+});
+
+test("a channel WhatsApp refuses comes back as a refusal people can read", async () => {
+  const { chats } = chatsWith();
+  chats.deps.provisioning.whatsapp.createChannel = async () => {
+    throw new Error("Internal error creating group");
+  };
+  await assert.rejects(chats.openRoom(anna, { ...room, isPublic: true, name: "qa" }), error => {
+    assert.ok(error instanceof ElementChatRefusal);
+    assert.equal(error.message, channelRefusal("Main #1"));
+    return true;
+  });
+});
+
+test("Add member: the contact's stand-in leaves with how WhatsApp answered the owner's invite", async () => {
+  const contact = `@newchat_whatsapp_wa-main_=14695551234:${server}`;
+  const answers = {
+    added: [{ status: "SUCCESS" }, { outcome: "added", contact: "+14695551234", member: `@whatsapp_lid-1:${server}` }],
+    privacy: [
+      { status: "FAIL_RETRIABLE", internal_error: "failed to change participant: code 403" },
+      {
+        outcome: "failed",
+        contact: "+14695551234",
+        member: `@whatsapp_lid-1:${server}`,
+        error: "privacy",
+        message: "Their privacy settings don't let others add them to groups. Send them an invite link from the phone.",
+      },
+    ],
+  };
+  for (const [status, expected] of Object.values(answers)) {
+    const { chats, calls } = chatsWith({
+      homeserver: {
+        invite: (events, inRoom, user, asUser) => {
+          const invite = { type: "m.room.member", event_id: "$invite", room_id: inRoom, sender: asUser, state_key: user, content: { membership: "invite" } };
+          // Both arrive in one transaction: the answer is recognised by the invite seen just before it.
+          events.handle(invite);
+          events.handle(bridgeStatus(inRoom, "$invite", status.status, status));
+        },
+      },
+    });
+    await chats.handleInvite({ room: "!group", invitee: contact, inviter: anna, isDirect: false });
+    const told = calls.find(call => call[0] === "state");
+    assert.deepEqual(told.slice(1, 4), ["!group", "m.room.member", contact]);
+    assert.equal(told[5], contact);
+    assert.deepEqual(told[4]["com.cirqle.add_member"], expected);
+    assert.equal(told[4].membership, "leave");
+    assert.equal(told[4].reason, expected.message);
+  }
+});
+
+test("Add member outcomes name WhatsApp's refusals and say when the bridge is silent", () => {
+  const answer = (code, ok = false) => ({ eventId: "$i", ok, message: undefined, internalError: code ? `failed to change participant: code ${code}` : undefined });
+  assert.equal(addMemberOutcome("+1", "@m", answer("408")).error, "recently_left");
+  assert.equal(addMemberOutcome("+1", "@m", answer("409")).error, "already_member");
+  assert.equal(addMemberOutcome("+1", "@m", answer("401")).error, "not_admin");
+  assert.deepEqual(addMemberOutcome("+1", "@m", answer("500")), {
+    outcome: "failed",
+    contact: "+1",
+    member: "@m",
+    error: "failed",
+    message: "failed to change participant: code 500",
+  });
+  assert.equal(addMemberOutcome("+1", "@m", undefined).outcome, "unknown");
+  assert.equal(bridgeAnswer(bridgeStatus("!r", "$e", "PENDING")), undefined);
+  assert.deepEqual(bridgeAnswer(bridgeStatus("!r", "$e", "FAIL_PERMANENT", { message: "too old" })), {
+    eventId: "$e",
+    ok: false,
+    message: "too old",
+    internalError: undefined,
+  });
+});
+
+test("Leave group: the number leaves through the bridge and the room goes for everyone", async () => {
+  const ownerIn = [
+    { userId: anna, membership: "join" },
+    { userId: owner, membership: "join" },
+  ];
+  const { chats, calls } = chatsWith({
+    members: ownerIn,
+    homeserver: {
+      event: (events, inRoom) =>
+        setTimeout(() =>
+          events.handle({
+            type: "m.room.member",
+            event_id: "$kick",
+            room_id: inRoom,
+            sender: `@whatsappbot:${server}`,
+            state_key: owner,
+            content: { membership: "leave", reason: "Deleting portal" },
+          }),
+        ),
+    },
+  });
+  await chats.leaveGroup(anna, "!group");
+  assert.deepEqual(calls.at(-1), ["event", "!group", "com.beeper.delete_chat", { "com.cirqle.keep_on_phone": true }, owner]);
+});
+
+test("Leave group refuses what WhatsApp would not do and passes on the bridge's refusal", async () => {
+  const ownerIn = [{ userId: owner, membership: "join" }];
+  const failing = chatsWith({
+    members: ownerIn,
+    homeserver: { event: (events, inRoom, eventId) => events.handle(bridgeStatus(inRoom, eventId, "FAIL_RETRIABLE", { internal_error: "failed to leave group before deleting chat: 401" })) },
+  });
+  await assert.rejects(failing.chats.leaveGroup(anna, "!group"), error => error instanceof ElementChatRefusal && error.status === 502 && /401/.test(error.message));
+
+  const reader = chatsWith({ members: ownerIn, readers: [] });
+  await assert.rejects(reader.chats.leaveGroup(anna, "!group"), error => error instanceof ElementChatRefusal && error.status === 403);
+
+  const dm = chatsWith({ members: ownerIn });
+  dm.chats.deps.client.bridgedChatId = async () => "14695551234@s.whatsapp.net";
+  await assert.rejects(dm.chats.leaveGroup(anna, "!dm"), /Only WhatsApp groups/);
+  dm.chats.deps.client.bridgedChatId = async () => "120363000000000002@newsletter";
+  await assert.rejects(dm.chats.leaveGroup(anna, "!channel"), /channels/);
+
+  const shared = chatsWith({ members: [...ownerIn, { userId: `@account_whatsapp_wa-second:${server}`, membership: "join" }], inboxes: 2 });
+  await assert.rejects(shared.chats.leaveGroup(anna, "!group"), error => error.status === 409 && /Second/.test(error.message));
+  assert.equal(shared.calls.some(call => call[0] === "event"), false);
+});
+

@@ -27,11 +27,24 @@ import {
 import { directChatsWith, type PrivateChat } from "./staff-direct-chats.js";
 import { chatReaders, planStaffMembership } from "./staff-membership.js";
 import type { TeamStaffRegistry } from "./team-staff-registry.js";
-import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import type { BridgeLogin, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import { retireNewChatRoom } from "./retired-new-chat-rooms.js";
 
 /** Owner's room account data: which bridge login staff messages are relayed through. */
 const relayMarker = "com.cirqle.team_messenger.relay";
+/** State in each account space: whether its number is connected (inboxState). */
+const inboxStateEventType = "com.cirqle.team_messenger.inbox";
+const inboxStateSchema = z.object({ connected: z.boolean(), number: z.string(), state: z.string() });
+
+/**
+ * What CIRQLE Messenger shows about an account's number, from the bridge's
+ * login: `connected` stays true through short drops (the phone offline for a
+ * while) and turns false once WhatsApp or Telegram ended the session.
+ */
+export function inboxState(login: BridgeLogin): { connected: boolean; number: string; state: string } {
+  const state = login.state ?? "UNKNOWN";
+  return { connected: !login.loggedOut && state !== "LOGGED_OUT", number: login.name, state };
+}
 const relayMarkerSchema = z.object({ login: z.string() });
 
 /**
@@ -117,6 +130,9 @@ export class TeamRoomSetup {
       await this.retireNewChatRoom(account).catch(error =>
         console.error(`${account.ownerId}: retiring «➕ Новый чат» failed`, error instanceof Error ? error.message : error),
       );
+      await this.nameOwner(account).catch(error =>
+        console.error(`${account.ownerId}: naming the owner failed`, error instanceof Error ? error.message : error),
+      );
     }
     await this.listUnderPeople(privateChats);
   }
@@ -137,6 +153,17 @@ export class TeamRoomSetup {
         console.error(`${userId}: listing private chats failed`, error instanceof Error ? error.message : error);
       }
     }
+  }
+
+  /**
+   * The owner is who the number is in Matrix: a mention of our own number in a
+   * group, a reaction repeated as the number, a member list. It carries the
+   * inbox's name from Directory instead of "account_whatsapp_wa-… 💕".
+   */
+  private async nameOwner(account: ConnectedAccount): Promise<void> {
+    if ((await this.client.displayName(account.ownerId)) === account.displayName) return;
+    await this.client.setDisplayName(account.ownerId, account.displayName);
+    console.log(`${account.ownerId}: named "${account.displayName}"`);
   }
 
   private async retireNewChatRoom(account: ConnectedAccount): Promise<void> {
@@ -268,6 +295,16 @@ export class TeamRoomSetup {
     if (!login) return;
     await this.nameAccountSpace(account, room, state, login.name, logins.length);
     await this.listNumberUsers(account, room, state, login.id);
+    await this.publishInboxState(account, room, state, login);
+  }
+
+  /** Lets CIRQLE Messenger mark a number that is no longer connected (2026-10-24: «Main #1», no device since 10-22). */
+  private async publishInboxState(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[], login: BridgeLogin): Promise<void> {
+    const next = inboxState(login);
+    const current = inboxStateSchema.safeParse(state.find(event => event.type === inboxStateEventType && event.state_key === "")?.content).data;
+    if (current?.connected === next.connected && current.number === next.number && current.state === next.state) return;
+    await this.client.sendState(room, inboxStateEventType, "", { ...next }, account.ownerId);
+    console.log(`${room}: inbox ${next.number} ${next.connected ? "connected" : "not connected"} (${next.state})`);
   }
 
   /**

@@ -9,9 +9,17 @@ import {
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
-import { relayBotId, type BridgeName, type ConnectedAccount, type MatrixRoomId, type MatrixUserId } from "../matrix-ids.js";
-import { isServiceUser } from "../staff-membership.js";
+import {
+  parseAccountOwnerId,
+  relayBotId,
+  type BridgeName,
+  type ConnectedAccount,
+  type MatrixRoomId,
+  type MatrixUserId,
+} from "../matrix-ids.js";
+import { isServiceUser, type RoomMember } from "../staff-membership.js";
 import type { TeamStaffRegistry } from "../team-staff-registry.js";
+import { bridgeAnswer, type AppserviceEventWaiter, type BridgeAnswer } from "./bridge-answers.js";
 import {
   contactIdentifier,
   newChatUserId,
@@ -28,13 +36,41 @@ export interface DirectoryUser {
   display_name: string;
 }
 
-/** The person cannot have this chat; the message is shown to them. */
-export class ElementChatRefusal extends Error {}
+/** The person cannot have this chat or action; the message is shown to them. */
+export class ElementChatRefusal extends Error {
+  constructor(
+    message: string,
+    /** The HTTP status the client API answers with. */
+    readonly status = 400,
+  ) {
+    super(message);
+  }
+}
 
-/** What Element's createRoom becomes: the bridge's room instead, or the room as asked (with work to do in it once it exists). */
+/**
+ * What Element's createRoom becomes: the bridge's room instead, or the room as
+ * asked (with work to do in it once it exists). `privately`: created as a
+ * private room whatever Element asked, without an address or a directory entry.
+ */
 export type RoomRequestOutcome =
   | { kind: "opened"; room: MatrixRoomId }
-  | { kind: "create"; afterCreate?: (room: MatrixRoomId) => Promise<void> };
+  | { kind: "create"; afterCreate?: (room: MatrixRoomId) => Promise<void>; privately?: boolean };
+
+/**
+ * How adding a contact to a group ended, on the contact's `@newchat_…` leave
+ * event (`com.cirqle.add_member`), so CIRQLE Messenger can say so:
+ * `added` once WhatsApp or Telegram accepted, `failed` with a reason, or
+ * `unknown` when the bridge has not answered within a minute.
+ */
+export interface AddMemberOutcome {
+  outcome: "added" | "failed" | "unknown";
+  contact: string;
+  /** The contact's bridge user, once known. */
+  member?: string;
+  error?: "not_found" | "privacy" | "recently_left" | "already_member" | "not_admin" | "not_connected" | "failed";
+  /** Shown to staff as is. */
+  message?: string;
+}
 
 /** A WhatsApp inbox the person reads, with the spaces of its logins. */
 interface ChannelInbox {
@@ -52,6 +88,8 @@ export interface ContactInvite {
 }
 
 const networkNames: Record<BridgeName, string> = { whatsapp: "WhatsApp", telegram: "Telegram" };
+/** How long the bridge gets to answer adding someone to a group or leaving it. */
+const bridgeAnswerMs = 60_000;
 /** WhatsApp limits a channel name to 100 characters. */
 const channelNameMaxLength = 100;
 /** Element Web invites several people one request at a time; they become one group. */
@@ -94,6 +132,8 @@ export class ElementChats {
       readers: InboxReaderRegistry;
       /** Joins the owner to a chat the bridge opened and gives it relay and the inbox's readers. */
       prepareChat: (account: ConnectedAccount, room: MatrixRoomId) => Promise<void>;
+      /** What the homeserver pushes to the relay bot, such as the bridges' answers to the owners' events. */
+      events: AppserviceEventWaiter;
     },
   ) {}
 
@@ -182,15 +222,20 @@ export class ElementChats {
     // A public room in any other space, or for someone without a WhatsApp inbox, is just a room.
     if (!inboxes.length || (parentSpace && !inSpace)) return { kind: "create" };
     const title = name?.trim() ?? "";
-    if (!title) throw new ElementChatRefusal("Укажите название канала");
-    if (title.length > channelNameMaxLength) throw new ElementChatRefusal(`Название канала длиннее ${channelNameMaxLength} символов`);
+    if (!title) throw new ElementChatRefusal("Give the channel a name");
+    if (title.length > channelNameMaxLength) throw new ElementChatRefusal(`A channel name can be at most ${channelNameMaxLength} characters`);
     const inbox = inSpace ?? (inboxes.length === 1 ? inboxes[0] : undefined);
     if (inbox) return { kind: "opened", room: await this.openChannel(userId, inbox, title) };
-    return { kind: "create", afterCreate: room => this.askForNumber(room, userId, title, inboxes) };
+    // The room only carries the question, so it never becomes a public room with an address.
+    return { kind: "create", privately: true, afterCreate: room => this.askForNumber(room, userId, title, inboxes) };
   }
 
   private async openChannel(userId: MatrixUserId, inbox: ChannelInbox, name: string): Promise<MatrixRoomId> {
-    const created = await this.deps.provisioning.whatsapp.createChannel(inbox.account.ownerId, name, inbox.loginId);
+    const created = await this.deps.provisioning.whatsapp.createChannel(inbox.account.ownerId, name, inbox.loginId).catch((error: Error) => {
+      // The bridge answers every refusal from WhatsApp with "Internal error creating group".
+      console.error(`${inbox.account.ownerId}: creating channel «${name}» failed`, error.message);
+      throw new ElementChatRefusal(channelRefusal(inbox.account.displayName));
+    });
     const room = created.mxid as MatrixRoomId;
     await this.deps.prepareChat(inbox.account, room);
     await this.waitUntilJoined(room, userId, inbox.account.ownerId);
@@ -205,7 +250,7 @@ export class ElementChats {
     await this.deps.client.join(room);
     this.askingForNumber.set(room, { userId, name, inboxes });
     const choices = inboxes.map((inbox, index) => `${index + 1} — ${inbox.account.displayName}`);
-    await this.deps.client.sendNotice(room, [`С какого номера создать канал WhatsApp «${name}»? Ответьте цифрой:`, ...choices].join("\n"), bot);
+    await this.deps.client.sendNotice(room, [`Which number should create the WhatsApp channel «${name}»? Answer with its digit:`, ...choices].join("\n"), bot);
   }
 
   isAskingForNumber(room: MatrixRoomId): boolean {
@@ -219,19 +264,80 @@ export class ElementChats {
     const bot = relayBotId(this.deps.serverName);
     const inbox = asked.inboxes[Number(text.trim()) - 1];
     if (!inbox) {
-      await this.deps.client.sendNotice(room, `Ответьте цифрой от 1 до ${asked.inboxes.length}.`, bot);
+      await this.deps.client.sendNotice(room, `Answer with a digit from 1 to ${asked.inboxes.length}.`, bot);
       return;
     }
     this.askingForNumber.delete(room);
     try {
       const channel = await this.openChannel(asked.userId, inbox, asked.name);
-      await this.handOver(room, asked.userId, channel, "Канал WhatsApp создан");
+      await this.handOver(room, asked.userId, channel, "WhatsApp channel created");
       await this.deps.client.leave(room, bot).catch(() => undefined);
     } catch (error) {
-      const reason = error instanceof ElementChatRefusal || error instanceof BridgeLoginError ? error.message : "внутренняя ошибка";
+      const reason = error instanceof ElementChatRefusal || error instanceof BridgeLoginError ? error.message : "Something went wrong. Try again later.";
       console.error(`${room}: creating a channel for ${asked.userId} failed`, error instanceof Error ? error.message : error);
-      await this.deps.client.sendNotice(room, `Не получилось: ${reason}`, bot).catch(() => undefined);
+      await this.deps.client.sendNotice(room, `${reason}\nThis room closes in a minute.`, bot).catch(() => undefined);
+      const members = await this.deps.client.members(room, bot).catch(() => []);
+      setTimeout(() => {
+        void this.empty(room, members.map(member => member.userId)).then(() => this.deps.client.leave(room, bot).catch(() => undefined));
+      }, keepMovedRoomMs);
     }
+  }
+
+  /**
+   * «Leave group» (decided 2026-10-24, option B): the number leaves the
+   * WhatsApp group for everyone who reads it. The owner sends the bridge
+   * `com.beeper.delete_chat` with `com.cirqle.keep_on_phone`: our bridge build
+   * leaves the group and keeps the chat on the phone, like WhatsApp's «Exit
+   * group», then deletes the portal, which takes everyone out of the room. The
+   * owner is no longer in it, so reconciliation never brings staff back.
+   *
+   * Anyone who reads the number may do it; CIRQLE Messenger asks to confirm.
+   * A group another of our numbers is also in is refused: the bridge would
+   * keep the room for that number, and staff of both would be left guessing.
+   */
+  async leaveGroup(userId: MatrixUserId, room: MatrixRoomId): Promise<void> {
+    const accounts = (await this.accountsReadBy(userId)).filter(account => account.bridge.name === "whatsapp");
+    let owner: MatrixUserId | undefined;
+    let members: RoomMember[] = [];
+    for (const account of accounts) {
+      members = await this.deps.client.members(room, account.ownerId).catch(() => []);
+      if (members.some(member => member.userId === account.ownerId && member.membership === "join")) {
+        owner = account.ownerId;
+        break;
+      }
+    }
+    if (!owner) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
+    const chatId = await this.deps.client.bridgedChatId(room, owner);
+    if (!chatId?.endsWith("@g.us")) {
+      throw new ElementChatRefusal(chatId?.endsWith("@newsletter") ? "WhatsApp channels can't be left from CIRQLE" : "Only WhatsApp groups can be left");
+    }
+    const registered = await this.deps.registry.list();
+    const otherNumbers = members
+      .filter(member => member.membership === "join" && member.userId !== owner && parseAccountOwnerId(member.userId, this.deps.serverName)?.bridge === "whatsapp")
+      .map(member => registered.find(account => account.ownerId === member.userId)?.displayName ?? member.userId);
+    if (otherNumbers.length) {
+      throw new ElementChatRefusal(`Another CIRQLE number is in this group too (${otherNumbers.join(", ")}). Leave it on the phone of the number that should go.`, 409);
+    }
+    // The bridge answers only a failure; success shows as the owner taken out of the room.
+    const sent: { id?: string } = {};
+    const early: BridgeAnswer[] = [];
+    const settled = this.deps.events.next(event => {
+      if (event.room_id !== room) return false;
+      if (event.type === "m.room.member" && event.state_key === owner && event.content.membership !== "join") return true;
+      const answer = bridgeAnswer(event);
+      if (!answer || answer.ok) return false;
+      if (sent.id === undefined) early.push(answer);
+      return answer.eventId === sent.id;
+    }, bridgeAnswerMs);
+    sent.id = await this.deps.client.sendEvent(room, "com.beeper.delete_chat", { "com.cirqle.keep_on_phone": true }, owner);
+    const failedEarly = early.find(answer => answer.eventId === sent.id);
+    const event = failedEarly ? undefined : await settled;
+    const failure = failedEarly ?? (event ? bridgeAnswer(event) : undefined);
+    if (failure) {
+      throw new ElementChatRefusal(`WhatsApp didn't let the number leave the group: ${failure.message ?? failure.internalError ?? "no reason given"}`, 502);
+    }
+    if (!event) throw new ElementChatRefusal("WhatsApp has not answered within a minute. Check the chat list in a while.", 504);
+    console.log(`${userId} made ${owner} leave ${room}`);
   }
 
   /** The room points to `target` in its creator's name, and is emptied a minute later. */
@@ -278,24 +384,56 @@ export class ElementChats {
     await this.moveRoom(invite.room, collected.inviter, collected.isDirect, [...collected.invitees]);
   }
 
-  /** In a chat of the contact's inbox: the account invites the real contact and the bridge adds them. */
+  /**
+   * In a chat of the contact's inbox: the account invites the real contact,
+   * the bridge adds them on WhatsApp or Telegram and answers with a status.
+   * The contact's `@newchat_…` user then leaves with the outcome
+   * (`com.cirqle.add_member`, see AddMemberOutcome; failures also as the
+   * reason). Nothing is posted in the chat itself: it would reach WhatsApp or Telegram.
+   */
   private async inviteIntoChat(invite: ContactInvite, contact: NewChatUser, owner: MatrixUserId): Promise<void> {
-    let outcome = "";
-    try {
-      const account = (await this.deps.registry.list()).find(entry => entry.ownerId === owner)!;
-      const loginId = await this.connectedLoginId(account);
-      const person = loginId
-        ? await this.deps.provisioning[contact.bridge].resolvePerson(owner, contact.identifier, false, loginId)
-        : undefined;
-      if (!person?.mxid) outcome = `${contact.identifier} не найден`;
-      else await this.deps.client.invite(invite.room, person.mxid as MatrixUserId, owner);
-    } catch (error) {
-      outcome = error instanceof BridgeLoginError ? error.message : "не получилось";
-      console.error(`${invite.room}: inviting ${contact.identifier} failed`, error instanceof Error ? error.message : error);
+    const outcome = await this.addMember(invite.room, contact, owner).catch((error: Error): AddMemberOutcome => {
+      console.error(`${invite.room}: inviting ${contact.identifier} failed`, error.message);
+      const message = error instanceof BridgeLoginError ? error.message : "Something went wrong. Try again later.";
+      return { outcome: "failed", contact: contact.identifier, error: "failed", message };
+    });
+    const content = {
+      membership: "leave",
+      ...(outcome.outcome === "failed" && outcome.message ? { reason: outcome.message } : {}),
+      "com.cirqle.add_member": { ...outcome },
+    };
+    await this.deps.client.sendState(invite.room, "m.room.member", invite.invitee, content, invite.invitee).catch(async (error: Error) => {
+      console.error(`${invite.room}: telling the outcome as ${invite.invitee} failed`, error.message);
+      await this.deps.client.leave(invite.room, invite.invitee, outcome.message).catch(() => undefined);
+    });
+    console.log(`${invite.room}: ${invite.inviter} added ${contact.identifier}: ${outcome.outcome}${outcome.message ? ` (${outcome.message})` : ""}`);
+  }
+
+  private async addMember(room: MatrixRoomId, contact: NewChatUser, owner: MatrixUserId): Promise<AddMemberOutcome> {
+    const network = networkNames[contact.bridge];
+    const account = (await this.deps.registry.list()).find(entry => entry.ownerId === owner)!;
+    const loginId = await this.connectedLoginId(account);
+    if (!loginId) {
+      return { outcome: "failed", contact: contact.identifier, error: "not_connected", message: `${account.displayName} is not connected to ${network}` };
     }
-    // Nothing is posted in the chat itself: it would reach WhatsApp or Telegram.
-    await this.deps.client.leave(invite.room, invite.invitee, outcome || undefined).catch(() => undefined);
-    console.log(`${invite.room}: ${invite.inviter} invited ${contact.identifier}${outcome ? `: ${outcome}` : ""}`);
+    const person = await this.deps.provisioning[contact.bridge].resolvePerson(owner, contact.identifier, false, loginId);
+    if (!person?.mxid) {
+      return { outcome: "failed", contact: contact.identifier, error: "not_found", message: `${contact.identifier} is not on ${network}` };
+    }
+    const member = person.mxid as MatrixUserId;
+    // The bridge answers the owner's invite event; its id is known only once the invite is back.
+    let inviteId: string | undefined;
+    const answered = this.deps.events.next(event => {
+      if (event.room_id !== room) return false;
+      if (event.type === "m.room.member" && event.state_key === member && event.sender === owner && event.content.membership === "invite") {
+        inviteId = event.event_id;
+        return false;
+      }
+      return inviteId !== undefined && bridgeAnswer(event)?.eventId === inviteId;
+    }, bridgeAnswerMs);
+    await this.deps.client.invite(room, member, owner);
+    const status = await answered;
+    return addMemberOutcome(contact.identifier, member, status ? bridgeAnswer(status) : undefined);
   }
 
   /**
@@ -317,18 +455,18 @@ export class ElementChats {
       await this.deps.prepareChat(account, chat);
       await this.waitUntilJoined(chat, inviter, account.ownerId);
       const members = await client.members(room, invitees[0]!);
-      const tombstone = { body: `Чат в ${networkNames[account.bridge.name]} открыт`, replacement_room: chat };
+      const tombstone = { body: `Chat opened in ${networkNames[account.bridge.name]}`, replacement_room: chat };
       await this.deps.staffClient.sendState(room, "m.room.tombstone", "", tombstone, inviter).catch(async error => {
         console.error(`${room}: tombstone failed`, error instanceof Error ? error.message : error);
-        await say(`Чат открыт: https://matrix.to/#/${chat}`);
+        await say(`Chat opened: https://matrix.to/#/${chat}`);
       });
       console.log(`${inviter} moved ${room} to ${chat} through ${account.ownerId}`);
       for (const invitee of invitees) await client.leave(room, invitee).catch(() => undefined);
       setTimeout(() => void this.empty(room, members.map(member => member.userId)), keepMovedRoomMs);
     } catch (error) {
-      const reason = error instanceof ElementChatRefusal || error instanceof BridgeLoginError ? error.message : "внутренняя ошибка";
+      const reason = error instanceof ElementChatRefusal || error instanceof BridgeLoginError ? error.message : "Something went wrong. Try again later.";
       console.error(`${room}: opening a chat for ${inviter} failed`, error instanceof Error ? error.message : error);
-      await say(`Не получилось: ${reason}`);
+      await say(reason);
       for (const invitee of invitees) await client.leave(room, invitee).catch(() => undefined);
     }
   }
@@ -344,7 +482,7 @@ export class ElementChats {
 
   private async openPrivateChat(account: ConnectedAccount, contact: NewChatUser, loginId: string): Promise<MatrixRoomId> {
     const person = await this.deps.provisioning[account.bridge.name].resolvePerson(account.ownerId, contact.identifier, true, loginId);
-    if (!person?.dm_room_mxid) throw new ElementChatRefusal(`${contact.identifier} не найден в ${networkNames[account.bridge.name]}`);
+    if (!person?.dm_room_mxid) throw new ElementChatRefusal(`${contact.identifier} is not on ${networkNames[account.bridge.name]}`);
     return person.dm_room_mxid as MatrixRoomId;
   }
 
@@ -357,7 +495,7 @@ export class ElementChats {
     const provisioning = this.deps.provisioning[account.bridge.name];
     const people = await Promise.all(contacts.map(contact => provisioning.resolvePerson(account.ownerId, contact.identifier, false, loginId)));
     const missing = contacts.filter((_, index) => !people[index]).map(contact => contact.identifier);
-    if (missing.length) throw new ElementChatRefusal(`не найдены в ${networkNames[account.bridge.name]}: ${missing.join(", ")}`);
+    if (missing.length) throw new ElementChatRefusal(`Not on ${networkNames[account.bridge.name]}: ${missing.join(", ")}`);
     const group = await provisioning.createGroup(
       account.ownerId,
       { name: name?.trim() || "Группа", participants: people.map(person => person!.mxid ?? person!.id) },
@@ -378,7 +516,7 @@ export class ElementChats {
       if (account.bridge.name === puppet.bridge && (await this.connectedLoginId(account))) inboxes.push(account);
     }
     if (inboxes.length !== 1) {
-      throw new ElementChatRefusal(`Выберите в поиске строку с названием ящика: с какого номера ${networkNames[puppet.bridge]} писать`);
+      throw new ElementChatRefusal(`Pick the line that names a number in the search: which ${networkNames[puppet.bridge]} number to write from`);
     }
     return { bridge: puppet.bridge, accountName: inboxes[0]!.accountName, identifier: puppet.identifier };
   }
@@ -387,14 +525,14 @@ export class ElementChats {
   private async accountFor(userId: MatrixUserId, contacts: readonly NewChatUser[]): Promise<{ account: ConnectedAccount; loginId: string }> {
     const first = contacts[0]!;
     if (contacts.some(contact => contact.bridge !== first.bridge || contact.accountName !== first.accountName)) {
-      throw new ElementChatRefusal("Все участники должны быть из одного ящика");
+      throw new ElementChatRefusal("Everyone must be from the same number");
     }
     const account = (await this.accountsReadBy(userId)).find(
       entry => entry.bridge.name === first.bridge && entry.accountName === first.accountName,
     );
-    if (!account) throw new ElementChatRefusal("У вас нет доступа к этому ящику");
+    if (!account) throw new ElementChatRefusal("You don't have access to this number", 403);
     const loginId = await this.connectedLoginId(account);
-    if (!loginId) throw new ElementChatRefusal(`${account.displayName}: номер не подключён`);
+    if (!loginId) throw new ElementChatRefusal(`${account.displayName} is not connected`);
     return { account, loginId };
   }
 
@@ -428,6 +566,33 @@ export class ElementChats {
     }
     console.error(`${room}: ${userId} has not joined after 20 s`);
   }
+}
+
+/**
+ * WhatsApp has no channels on some numbers (2026-10-22: a +7 number), and the
+ * bridge answers every refusal with "Internal error creating group", so the
+ * text cannot say more than that.
+ */
+export function channelRefusal(inbox: string): string {
+  return `WhatsApp did not create the channel on ${inbox}. Some numbers can't have channels: create it on the phone, then post to it from CIRQLE.`;
+}
+
+/** WhatsApp's codes for a participant it would not add (whatsmeow's participant change errors). */
+const participantRefusals: Record<string, Pick<AddMemberOutcome, "error" | "message">> = {
+  "401": { error: "not_admin", message: "The number is not an admin of this group." },
+  "403": { error: "privacy", message: "Their privacy settings don't let others add them to groups. Send them an invite link from the phone." },
+  "408": { error: "recently_left", message: "They left this group recently, so WhatsApp won't add them back yet." },
+  "409": { error: "already_member", message: "They are already in this group." },
+};
+
+/** How adding `contact` ended, from the bridge's answer to the owner's invite (undefined: no answer in time). */
+export function addMemberOutcome(contact: string, member: string, answer: BridgeAnswer | undefined): AddMemberOutcome {
+  if (!answer) return { outcome: "unknown", contact, member, message: "No answer yet. Check the member list in a minute." };
+  if (answer.ok) return { outcome: "added", contact, member };
+  const code = answer.internalError?.match(/code (\d+)/)?.[1];
+  const known = code ? participantRefusals[code] : undefined;
+  if (known) return { outcome: "failed", contact, member, ...known };
+  return { outcome: "failed", contact, member, error: "failed", message: answer.message ?? answer.internalError ?? "The number could not add them." };
 }
 
 /** The contact's phone number when the bridge knows it. */

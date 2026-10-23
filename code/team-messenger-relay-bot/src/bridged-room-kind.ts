@@ -15,7 +15,7 @@ export interface RoomStateEvent {
     name?: string | undefined;
     membership?: string | undefined;
     "com.beeper.room_type"?: string | undefined;
-    channel?: { "fi.mau.receiver"?: string | undefined } | undefined;
+    channel?: { id?: string | undefined; "fi.mau.receiver"?: string | undefined } | undefined;
   };
 }
 
