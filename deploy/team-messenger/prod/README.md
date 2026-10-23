@@ -263,6 +263,19 @@ Rollback: put `team-messenger-whatsapp:before-<date>` as the image in
 `compose.yaml` and run `docker compose up -d mautrix-whatsapp`; the old bridge
 reads the same database.
 
+### WhatsApp history
+
+A chat's history comes from the phone once, when the number is linked. Without
+a full sync WhatsApp sends about three months, and for older chats often only
+the last message; with `network.history_sync.request_full_sync` (set by
+`configure.sh`, `days_limit: 365`) it sends about a year. The bridge puts up to
+`backfill.max_initial_messages` (1000) of them into each new chat. Tuwunel has
+no batch sending, so the bridge cannot add older messages to a chat that already
+exists: a number linked before the change keeps its history, and relinking it
+only brings messages newer than the last one bridged. Fuller history for such a
+number needs its chats recreated (`delete-portal`) before relinking, which
+changes their room IDs.
+
 Staff create a channel with Element's own «New room», set to public (relay
 bot README, «Element's own buttons»); Element opens the channel's room, where
 text, photos and videos go out as channel posts. WhatsApp has no Channels on some numbers
