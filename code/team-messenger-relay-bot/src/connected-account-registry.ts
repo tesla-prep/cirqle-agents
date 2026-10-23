@@ -49,8 +49,17 @@ export class ConnectedAccountRegistry {
 
   async register(account: RegisteredAccount): Promise<void> {
     await this.client.ensureUser(accountOwnerId(account.bridge, account.accountName, this.serverName));
+    await this.write(withRegisteredAccount(await this.read(), account));
+  }
+
+  /** Directory deleted the inbox (inbox-deletion.ts): the account leaves the list. */
+  async remove(bridge: BridgeName, accountName: string): Promise<void> {
+    await this.write(withoutAccount(await this.read(), bridge, accountName));
+  }
+
+  private async write(accounts: RegisteredAccount[]): Promise<void> {
     await this.client.setOwnAccountData(registryEventType, {
-      accounts: withRegisteredAccount(await this.read(), account).map(entry => ({
+      accounts: accounts.map(entry => ({
         bridge: entry.bridge,
         accountName: entry.accountName,
         displayName: entry.displayName,
@@ -62,6 +71,10 @@ export class ConnectedAccountRegistry {
     const stored = await this.client.ownAccountData(registryEventType);
     return stored === undefined ? [] : registrySchema.parse(stored).accounts;
   }
+}
+
+function withoutAccount(accounts: RegisteredAccount[], bridge: BridgeName, accountName: string): RegisteredAccount[] {
+  return accounts.filter(entry => entry.bridge !== bridge || entry.accountName !== accountName);
 }
 
 /** Adds the account, or updates its display name when it is already listed. */

@@ -5,6 +5,7 @@ import { z } from "zod";
 
 import { anotherNumberMessage, heldByAnotherNumber, primaryLogin } from "../account-logins.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import type { InboxDeletion } from "../inbox-deletion.js";
 import type { InboxReaderRegistry } from "../inbox-readers.js";
 import type { RespondIoInboxRegistry } from "../respond-io-inboxes.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
@@ -52,6 +53,8 @@ export interface ConnectionServerOptions {
   onConnected: (owner: MatrixUserId) => void;
   relink: WhatsAppRelink;
   telegramNumbers: TelegramNumberPool;
+  /** Directory's Delete of an inbox that is not connected (inbox-deletion.ts). */
+  deletion: InboxDeletion;
   /** The WhatsApp bridge database (read-only); `/api/whatsapp/lid-phones` is off without it. */
   whatsappBridgeDatabase: string | null;
   /** Learning Center's token for `/api/whatsapp/lid-phones`, which the admin token does not open. */
@@ -69,7 +72,7 @@ export interface ConnectionServerOptions {
  *
  *   /connect/<token>   public page: scan a QR or enter a pairing code; the
  *                      bridge logs the account in under its owner
- *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect
+ *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect, delete
  *   /api/staff...      Directory (bearer token): who may sign in to the messenger
  *   /api/inboxes...    Directory (bearer token): who reads which account, and which go to Respond.io (inbox-reader-routes.ts)
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
@@ -305,6 +308,12 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     const relinkLink = path.match(/^\/api\/accounts\/whatsapp\/([^/]+)\/relink-link$/)?.[1];
     if (request.method === "GET" && relinkLink && accountNamePattern.test(relinkLink)) {
       sendJson(response, 200, { url: `${options.publicUrl}/relink/${createRelinkToken(relinkLink, options.connectionSecret)}` });
+      return;
+    }
+    const deleted = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)$/);
+    if (request.method === "DELETE" && deleted?.[2] && accountNamePattern.test(deleted[2])) {
+      const result = await options.deletion.delete(deleted[1] as BridgeName, deleted[2]);
+      sendJson(response, result.status, result.body);
       return;
     }
     const action = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)\/(invite|disconnect)$/);

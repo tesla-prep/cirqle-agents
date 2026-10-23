@@ -42,6 +42,11 @@ export function withReaderInboxes(
   return inboxes.reduce((next, inbox) => withReader(next, inbox, staff, userId, chosen.has(inbox)), lists);
 }
 
+/** A deleted inbox's list goes; were it kept, a new inbox under the same name would inherit it. */
+function withoutInbox(lists: InboxReaderLists, inbox: InboxId): InboxReaderLists {
+  return Object.fromEntries(Object.entries(lists).filter(([id]) => id !== inbox)) as InboxReaderLists;
+}
+
 export function withInboxReaders(lists: InboxReaderLists, inbox: InboxId, readers: readonly MatrixUserId[]): InboxReaderLists {
   return { ...lists, [inbox]: [...new Set(readers)] };
 }
@@ -78,6 +83,10 @@ export class InboxReaderRegistry {
 
   setReader(inbox: InboxId, userId: MatrixUserId, isReader: boolean): Promise<void> {
     return this.update((lists, staff) => withReader(lists, inbox, staff, userId, isReader));
+  }
+
+  removeInbox(inbox: InboxId): Promise<void> {
+    return this.update(lists => withoutInbox(lists, inbox));
   }
 
   private async lists(): Promise<InboxReaderLists> {

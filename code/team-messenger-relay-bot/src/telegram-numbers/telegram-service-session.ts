@@ -113,6 +113,11 @@ export class TelegramServiceConnection {
       }));
   }
 
+  /** Ends this session in Telegram: the number was deleted from Directory. */
+  async signOut(): Promise<void> {
+    await this.call(() => this.client.logOut());
+  }
+
   async endDevice(device: TelegramDevice): Promise<void> {
     try {
       await this.call(() => this.client.call({ _: "account.resetAuthorization", hash: Long.fromString(device.hash) }));

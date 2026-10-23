@@ -5,6 +5,7 @@ import { staffTextMessage } from "./appservice-transaction.js";
 import { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { InboxDeletion } from "./inbox-deletion.js";
 import { InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
@@ -84,6 +85,19 @@ const telegramNumbers = new TelegramNumberPool({
   onAccountsChanged: () => void reconcile(),
 });
 
+const deletion = new InboxDeletion({
+  client,
+  serverName: configuration.serverName,
+  adminRoom,
+  registry,
+  readers,
+  respondIo,
+  provisioning,
+  relink,
+  telegramNumbers,
+  onDeleted: () => void reconcile(),
+});
+
 const elementChats = new ElementChats({
   client,
   staffClient,
@@ -129,6 +143,7 @@ startConnectionServer({
   onReadersChanged: () => void reconcile(),
   relink,
   telegramNumbers,
+  deletion,
   whatsappBridgeDatabase: configuration.connection.whatsappBridgeDatabase,
   lidPhonesApiToken: configuration.connection.lidPhonesApiToken,
   respondIoApiToken: configuration.connection.respondIoApiToken,
@@ -156,6 +171,7 @@ console.log(
 
 async function reconcile(): Promise<void> {
   await setup.reconcile().catch(error => console.error("reconcile failed", error));
+  await deletion.cleanUp().catch(error => console.error("cleaning up deleted inboxes failed", error));
 }
 /**
  * Lets the company MCP act as exactly the current staff (see learning-center-appservice.ts).
