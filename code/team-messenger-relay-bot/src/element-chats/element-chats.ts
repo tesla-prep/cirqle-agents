@@ -421,6 +421,10 @@ export class ElementChats {
       return { outcome: "failed", contact: contact.identifier, error: "not_found", message: `${contact.identifier} is not on ${network}` };
     }
     const member = person.mxid as MatrixUserId;
+    // Matrix refuses to invite someone already in the room, so the bridge never gets asked.
+    if ((await this.deps.client.members(room, owner)).some(entry => entry.userId === member && entry.membership === "join")) {
+      return { outcome: "failed", contact: contact.identifier, member, error: "already_member", message: "They are already in this group." };
+    }
     // The bridge answers the owner's invite event; its id is known only once the invite is back.
     let inviteId: string | undefined;
     const answered = this.deps.events.next(event => {

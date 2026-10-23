@@ -344,3 +344,14 @@ test("Leave group refuses what WhatsApp would not do and passes on the bridge's 
   assert.equal(shared.calls.some(call => call[0] === "event"), false);
 });
 
+
+test("Add member of someone already in the group says so without asking the bridge", async () => {
+  const contact = `@newchat_whatsapp_wa-main_=14695551234:${server}`;
+  const { chats, calls } = chatsWith({ members: [{ userId: anna, membership: "join" }, { userId: `@whatsapp_lid-1:${server}`, membership: "join" }] });
+  await chats.handleInvite({ room: "!group", invitee: contact, inviter: anna, isDirect: false });
+  assert.equal(calls.some(call => call[0] === "invite"), false);
+  const told = calls.find(call => call[0] === "state");
+  assert.equal(told[4]["com.cirqle.add_member"].error, "already_member");
+  assert.equal(told[4].reason, "They are already in this group.");
+});
+
