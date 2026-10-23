@@ -10,7 +10,7 @@ import { InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
 import { openRespondIoChat } from "./respond-io-chats.js";
-import { RespondIoInboxRegistry } from "./respond-io-inboxes.js";
+import { RespondIoInboxRegistry, respondIoReaderId } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
@@ -23,6 +23,8 @@ import { BridgeProvisioningClient } from "./account-connection/bridge-provisioni
 import { handleClientApi } from "./element-chats/client-api-proxy.js";
 import { ElementChats } from "./element-chats/element-chats.js";
 import { ReactionMirror } from "./element-chats/reaction-mirror.js";
+import { ReadTypingMirror } from "./element-chats/read-typing-mirror.js";
+import { AppserviceEventWaiter } from "./element-chats/bridge-answers.js";
 import { startConnectionServer } from "./account-connection/connection-server.js";
 
 const configuration = loadRelayBotConfiguration();
@@ -106,6 +108,7 @@ const deletion = new InboxDeletion({
   onDeleted: () => void reconcile(),
 });
 
+const appserviceEvents = new AppserviceEventWaiter();
 const elementChats = new ElementChats({
   client,
   staffClient,
@@ -116,8 +119,15 @@ const elementChats = new ElementChats({
   staff,
   readers,
   prepareChat: (account, room) => setup.acceptBridgeInvite(account, room),
+  events: appserviceEvents,
 });
 const reactions = new ReactionMirror(client, configuration.serverName, room => setup.portalOwner(room));
+const readsAndTyping = new ReadTypingMirror(
+  client,
+  configuration.serverName,
+  room => setup.portalOwner(room),
+  new Set([learningCenterReaderId(configuration.serverName), respondIoReaderId(configuration.serverName)]),
+);
 
 startAppserviceServer({
   ...configuration.listen,
@@ -130,12 +140,14 @@ startAppserviceServer({
     void elementChats.handleInvite(invite).catch(error => console.error("contact invite failed", invite, error));
   },
   onEvent: event => {
+    appserviceEvents.handle(event);
     reactions.handle(event);
     const message = staffTextMessage(event, configuration.serverName);
     if (message && elementChats.isAskingForNumber(message.room)) {
       void elementChats.answerNumber(message.room, message.sender, message.text);
     }
   },
+  onEphemeral: event => readsAndTyping.handle(event),
 });
 startConnectionServer({
   ...configuration.connection.listen,

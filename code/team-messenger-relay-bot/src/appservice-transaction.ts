@@ -3,7 +3,14 @@ import { z } from "zod";
 import type { MatrixRoomId, MatrixUserId } from "./matrix-ids.js";
 import { isServiceUser } from "./staff-membership.js";
 
+/** Read receipts and typing (MSC2409), pushed when the registration has `receive_ephemeral`. */
+const ephemeralSchema = z.array(
+  z.object({ type: z.string(), room_id: z.string().optional(), content: z.record(z.string(), z.unknown()) }).loose(),
+);
+
 export const appserviceTransactionSchema = z.object({
+  ephemeral: ephemeralSchema.optional(),
+  "de.sorunome.msc2409.ephemeral": ephemeralSchema.optional(),
   events: z.array(
     z.object({
       type: z.string(),
@@ -22,6 +29,12 @@ export const appserviceTransactionSchema = z.object({
 
 export type AppserviceTransaction = z.infer<typeof appserviceTransactionSchema>;
 export type AppserviceEvent = AppserviceTransaction["events"][number];
+export type EphemeralEvent = z.infer<typeof ephemeralSchema>[number];
+
+/** tuwunel sends the stable `ephemeral`; older homeservers the MSC2409 name. */
+export function ephemeralEvents(transaction: AppserviceTransaction): EphemeralEvent[] {
+  return [...(transaction.ephemeral ?? []), ...(transaction["de.sorunome.msc2409.ephemeral"] ?? [])];
+}
 
 /** A plain text message a person (not a bridge, bot or owner) wrote on this server. */
 export function staffTextMessage(

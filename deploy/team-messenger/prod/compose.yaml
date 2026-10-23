@@ -30,6 +30,8 @@ services:
       # Bridge containers get new IPs on restart; a cached address breaks delivery.
       TUWUNEL_DNS_CACHE_ENTRIES: "0"
       TUWUNEL_WELL_KNOWN__CLIENT: https://matrix.cirqlecirqle.com
+      # tuwunel appends " 💕" to every new user's display name by default.
+      TUWUNEL_NEW_USER_DISPLAYNAME_SUFFIX: ""
     volumes:
       - ./data/tuwunel:/var/lib/tuwunel
       - ./data/appservices:/appservices:ro

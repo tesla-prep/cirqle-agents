@@ -15,6 +15,8 @@ export interface BridgeLogin {
    * The bridge keeps such a login, so its id still names the account.
    */
   loggedOut: boolean;
+  /** The bridge's state for the login, such as CONNECTED, TRANSIENT_DISCONNECT or BAD_CREDENTIALS. */
+  state?: string | undefined;
 }
 
 /**
@@ -38,6 +40,7 @@ export class BridgeProvisioningClient {
       name: login.name || login.id,
       spaceRoom: login.space_room as MatrixRoomId | undefined,
       loggedOut: login.state?.state_event === "BAD_CREDENTIALS",
+      state: login.state?.state_event,
     }));
   }
 

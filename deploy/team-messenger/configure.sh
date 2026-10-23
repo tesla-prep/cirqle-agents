@@ -79,6 +79,11 @@ yq -i "
   .backfill.max_initial_messages = 1000
 " whatsapp/config.yaml
 
+# Contacts are named as on WhatsApp, without the bridge's default " (WA)": the
+# inbox beside each chat already says which messenger it is. Changing it renames
+# every contact as the bridge next syncs them (after a restart, `sync contacts`).
+yq -i '.network.displayname_template = "{{or .BusinessName .PushName .Phone .RedactedPhone \"Unknown user\"}}"' whatsapp/config.yaml
+
 if [ -n "${TELEGRAM_API_ID:-}" ]; then
   yq -i ".network.api_id = ${TELEGRAM_API_ID} | .network.api_hash = \"${TELEGRAM_API_HASH}\"" telegram/config.yaml
 fi
@@ -126,6 +131,9 @@ as_token: $TEAM_MESSENGER_AS_TOKEN
 hs_token: $TEAM_MESSENGER_HS_TOKEN
 sender_localpart: relay-bot
 rate_limited: false
+# Staff read receipts and typing, which the owner repeats (element-chats/read-typing-mirror.ts).
+receive_ephemeral: true
+de.sorunome.msc2409.push_ephemeral: true
 namespaces:
   users:
     - exclusive: true

@@ -4,6 +4,7 @@ import { z } from "zod";
 
 import { BridgeLoginError } from "../account-connection/bridge-provisioning-client.js";
 import { readBody } from "../account-connection/http-exchange.js";
+import type { JsonObject } from "../matrix-client.js";
 import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
 import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./element-chats.js";
 
@@ -14,6 +15,9 @@ import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./ele
  *   POST /_matrix/client/v3/createRoom             a chat or group with contacts, or a public room as a
  *                                                  WhatsApp channel, is opened by the bridge; any other
  *                                                  room is created by the homeserver as asked
+ *   POST /_matrix/client/unstable/com.cirqle/leave_group  {"room_id"}: the number leaves the WhatsApp
+ *                                                  group for everyone (ElementChats.leaveGroup);
+ *                                                  200 {} or an error with a message for people
  *
  * Each request is passed on with the person's own token, so the homeserver
  * still decides who they are and what they may do.
@@ -29,6 +33,20 @@ export async function handleClientApi(
   const userId = request.method === "POST" ? await whoAmI(request, options.homeserverUrl) : undefined;
   if (!userId || !body) {
     await pass();
+    return;
+  }
+  if (path === leaveGroupPath) {
+    const room = z.object({ room_id: z.string().startsWith("!") }).safeParse(JSON.parse(body)).data?.room_id;
+    if (!room) {
+      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id is missing" }));
+      return;
+    }
+    try {
+      await options.chats.leaveGroup(userId, room as MatrixRoomId);
+      reply(response, 200, "{}");
+    } catch (error) {
+      refuse(response, error as Error, `leaving ${room} for ${userId}`);
+    }
     return;
   }
   if (/\/user_directory\/search$/.test(path)) {
@@ -66,7 +84,7 @@ export async function handleClientApi(
         reply(response, 200, JSON.stringify({ room_id: outcome.room }));
         return;
       }
-      const created = await forward(request, body, options.homeserverUrl);
+      const created = await forward(request, outcome.privately ? privateRoomBody(body) : body, options.homeserverUrl);
       reply(response, created.status, created.text, created.contentType);
       const createdRoom = z.object({ room_id: z.string() }).safeParse(created.ok ? JSON.parse(created.text) : undefined).data;
       if (outcome.afterCreate && createdRoom) {
@@ -75,14 +93,41 @@ export async function handleClientApi(
         );
       }
     } catch (error) {
-      const refused = error instanceof ElementChatRefusal || error instanceof BridgeLoginError;
-      if (!refused) console.error(`createRoom for ${userId} failed`, error);
-      reply(response, refused ? 400 : 500, JSON.stringify({ errcode: "M_UNKNOWN", error: refused ? error.message : "Не получилось открыть чат" }));
+      refuse(response, error as Error, `createRoom for ${userId}`);
     }
     return;
   }
   await pass();
 }
+
+const leaveGroupPath = "/_matrix/client/unstable/com.cirqle/leave_group";
+
+/** A refusal is shown to the person as is; anything else is logged and answered in general terms. */
+function refuse(response: ServerResponse, error: Error, what: string): void {
+  const refused = error instanceof ElementChatRefusal || error instanceof BridgeLoginError;
+  if (!refused) console.error(`${what} failed`, error);
+  const status = error instanceof ElementChatRefusal ? error.status : refused ? 400 : 500;
+  const errcode = status === 403 ? "M_FORBIDDEN" : "M_UNKNOWN";
+  reply(response, status, JSON.stringify({ errcode, error: refused ? error.message : "Something went wrong. Try again later." }));
+}
+
+/** Element's «public room» request, as a private room: no directory entry, no address, invite only. */
+export function privateRoomBody(body: string): string {
+  const room = JSON.parse(body) as JsonObject;
+  delete room.visibility;
+  delete room.room_alias_name;
+  room.preset = "private_chat";
+  if (Array.isArray(room.initial_state)) {
+    room.initial_state = room.initial_state.filter(event => {
+      const type = event && typeof event === "object" && !Array.isArray(event) ? event.type : undefined;
+      return typeof type !== "string" || !publicStateTypes.has(type);
+    });
+  }
+  return JSON.stringify(room);
+}
+
+/** State that would open a room to anyone: who may join, guests, readable history. */
+const publicStateTypes = new Set(["m.room.join_rules", "m.room.guest_access", "m.room.history_visibility"]);
 
 const searchSchema = z.object({ search_term: z.string() });
 const homeserverResultsSchema = z.object({ results: z.array(z.unknown()), limited: z.boolean().optional() }).loose();

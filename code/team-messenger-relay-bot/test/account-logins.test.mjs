@@ -4,6 +4,7 @@ import test from "node:test";
 import { anotherInboxRelays, primaryLogin, relayLoginFor } from "../dist/account-logins.js";
 import { portalReceiver, privateChatContact } from "../dist/bridged-room-kind.js";
 import { directChatsWith } from "../dist/staff-direct-chats.js";
+import { inboxState } from "../dist/team-room-setup.js";
 
 const server = "messenger.test";
 const company = { id: "16463313251", name: "+16463313251", loggedOut: true };
@@ -73,3 +74,11 @@ test("a group two inboxes share keeps the number another inbox set while it is c
   assert.equal(anotherInboxRelays([slava], group, [andrey.id]), false, "its own number");
   assert.equal(anotherInboxRelays([andrey], { ...group, receiver: andrey.id }, [slava.id]), false, "private chats go by receiver");
 });
+
+test("an account space says whether its number is still connected, through short drops too", () => {
+  assert.deepEqual(inboxState({ ...company, state: "BAD_CREDENTIALS" }), { connected: false, number: "+16463313251", state: "BAD_CREDENTIALS" });
+  assert.deepEqual(inboxState({ ...andrey, state: "TRANSIENT_DISCONNECT" }), { connected: true, number: "+13026180314", state: "TRANSIENT_DISCONNECT" });
+  assert.equal(inboxState({ ...andrey, state: "LOGGED_OUT" }).connected, false);
+  assert.deepEqual(inboxState(andrey), { connected: true, number: "+13026180314", state: "UNKNOWN" });
+});
+

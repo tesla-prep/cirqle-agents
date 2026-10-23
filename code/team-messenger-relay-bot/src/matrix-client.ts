@@ -62,6 +62,23 @@ export class MatrixAppserviceClient {
     await this.call("PUT", `/profile/${encodeURIComponent(asUser)}/displayname`, { asUser, body: { displayname: name } });
   }
 
+  /** The user's global display name, or undefined when none is set. */
+  async displayName(userId: MatrixUserId): Promise<string | undefined> {
+    const value = await this.call("GET", `/profile/${encodeURIComponent(userId)}/displayname`, { allowNotFound: true });
+    return value === notFound ? undefined : z.object({ displayname: z.string().optional() }).parse(value).displayname;
+  }
+
+  /** A public read receipt (`m.read`) on `eventId`, which the bridges carry to WhatsApp and Telegram. */
+  async sendReadReceipt(room: MatrixRoomId, eventId: string, asUser: MatrixUserId): Promise<void> {
+    const path = `/rooms/${encodeURIComponent(room)}/receipt/m.read/${encodeURIComponent(eventId)}`;
+    await this.call("POST", path, { asUser, body: {} });
+  }
+
+  async setTyping(room: MatrixRoomId, asUser: MatrixUserId, typing: boolean, timeoutMs: number): Promise<void> {
+    const path = `/rooms/${encodeURIComponent(room)}/typing/${encodeURIComponent(asUser)}`;
+    await this.call("PUT", path, { asUser, body: typing ? { typing, timeout: timeoutMs } : { typing } });
+  }
+
   /** Sends any room event and returns its ID. */
   async sendEvent(room: MatrixRoomId, type: string, content: JsonObject, asUser: MatrixUserId): Promise<string> {
     const response = await this.call("PUT", `/rooms/${encodeURIComponent(room)}/send/${type}/${randomUUID()}`, { asUser, body: content });
@@ -104,6 +121,15 @@ export class MatrixAppserviceClient {
       if (memberEvent) invites.set(room as MatrixRoomId, memberEvent.sender as MatrixUserId);
     }
     return invites;
+  }
+
+  /**
+   * The network chat a bridged room stands for, as the bridge records it in
+   * `m.bridge` (`channel.id`): "120363…@g.us" for a WhatsApp group,
+   * "…@newsletter" for a channel. Undefined for any other room.
+   */
+  async bridgedChatId(room: MatrixRoomId, asUser: MatrixUserId): Promise<string | undefined> {
+    return (await this.roomState(room, asUser)).find(event => event.type === "m.bridge")?.content.channel?.id;
   }
 
   async roomState(room: MatrixRoomId, asUser: MatrixUserId): Promise<RoomStateEvent[]> {
@@ -307,7 +333,7 @@ const stateSchema = z.array(
       name: z.string().optional(),
       membership: z.string().optional(),
       "com.beeper.room_type": z.string().optional(),
-    }),
+    }).loose(),
   }),
 );
 const powerLevelUsersSchema = z.object({ users: z.record(z.string(), z.number()).optional() });
