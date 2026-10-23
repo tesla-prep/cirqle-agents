@@ -7,6 +7,7 @@ deployed by hand as described below.
 | Address | What | Local port |
 | --- | --- | --- |
 | https://chat.cirqlecirqle.com | Element, where staff read and answer | 127.0.0.1:8085 |
+| https://chat.cirqlecirqle.com/next/ | CIRQLE Messenger, the WhatsApp-style Element ([tesla-prep/element-web](https://github.com/tesla-prep/element-web), branch `cirqle`, CIRQLE.md), static files in `/opt/team-messenger/prod/element-next/webapp` until the owner switches staff over | — |
 | https://matrix.cirqlecirqle.com | Matrix client API (tuwunel, server name `matrix.cirqlecirqle.com`, federation off) | 127.0.0.1:8008 |
 | https://connect.cirqlecirqle.com/connect/... | Connection page for teachers and WhatsApp numbers; `/api` is not exposed | 127.0.0.1:9020 |
 | https://connect.cirqlecirqle.com/relink/... | Where each WhatsApp phone's macro picks up a pairing code ([setup](../whatsapp-relink-phone.md)) | 127.0.0.1:9020 |
