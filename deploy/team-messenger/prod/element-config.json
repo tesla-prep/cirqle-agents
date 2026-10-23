@@ -11,5 +11,9 @@
   "brand": "CIRQLE Messenger",
   "sso_redirect_options": {
     "immediate": true
+  },
+  "setting_defaults": {
+    "RoomList.showMessagePreview": true,
+    "RoomList.showSections": false
   }
 }
