@@ -17,20 +17,30 @@ const annotationSchema = z.object({
   "m.relates_to": z.object({ rel_type: z.literal("m.annotation"), event_id: z.string(), key: z.string() }),
 });
 
-/** A staff reaction to mirror, or one taken back. */
+/**
+ * A staff reaction to mirror, one taken back, or a mirror the bridge took
+ * back itself: WhatsApp and Telegram keep one reaction per person, so when a
+ * colleague's newer mirror replaced it, the bridge redacts the older one.
+ */
 export type ReactionChange =
   | { kind: "added"; staff: string; target: string; key: string }
-  | { kind: "removed"; staff: string };
+  | { kind: "removed"; staff: string }
+  | { kind: "replaced"; mirror: string };
 
-/** Reads a staff member's reaction or redaction out of an appservice event; undefined for anything else. */
+const bridgeBot = /^@(whatsapp|telegram)bot:/;
+
+/** Reads a staff member's reaction or redaction, or a bridge's redaction, out of an appservice event; undefined for anything else. */
 export function reactionChange(event: AppserviceEvent, serverName: string, owner: MatrixUserId): ReactionChange | undefined {
   const sender = event.sender as MatrixUserId;
+  const redacted = event.redacts ?? (typeof event.content.redacts === "string" ? event.content.redacts : undefined);
+  if (event.type === "m.room.redaction" && redacted && bridgeBot.test(sender) && sender.endsWith(`:${serverName}`)) {
+    return { kind: "replaced", mirror: redacted };
+  }
   if (sender === owner || !sender.endsWith(`:${serverName}`) || isServiceUser(sender) || !event.event_id) return undefined;
   if (event.type === "m.reaction") {
     const relation = annotationSchema.safeParse(event.content).data?.["m.relates_to"];
     return relation ? { kind: "added", staff: event.event_id, target: relation.event_id, key: relation.key } : undefined;
   }
-  const redacted = event.redacts ?? (typeof event.content.redacts === "string" ? event.content.redacts : undefined);
   return event.type === "m.room.redaction" && redacted ? { kind: "removed", staff: redacted } : undefined;
 }
 
@@ -43,6 +53,7 @@ export function planMirror(
   mirrors: readonly ReactionMirrorEntry[],
   change: ReactionChange,
 ): { send?: { target: string; key: string }; redact?: string; reuse?: string } {
+  if (change.kind === "replaced") return {};
   if (change.kind === "added") {
     const same = mirrors.find(entry => entry.target === change.target && entry.key === change.key);
     return same ? { reuse: same.mirror } : { send: { target: change.target, key: change.key } };
@@ -61,6 +72,8 @@ export function planMirror(
  *
  *   staff 👍 on a message ──> owner 👍 on the same message ──> bridge ──> WhatsApp
  *   staff takes 👍 back   ──> owner's 👍 redacted          ──> bridge removes it
+ *   colleague ❤️ after it  ──> owner ❤️, bridge redacts owner's 👍 ──> 👍 forgotten here,
+ *                             so a later 👍 is sent again instead of "sharing" the dead one
  *
  * In Element both show, as "you and <account>". WhatsApp keeps one reaction
  * per person, so two different emoji from staff end as the later one.
@@ -91,6 +104,13 @@ export class ReactionMirror {
   private async apply(room: MatrixRoomId, owner: MatrixUserId, change: ReactionChange): Promise<void> {
     const stored = mirrorsSchema.safeParse(await this.client.roomAccountData(room, mirrorsType, owner));
     const mirrors = stored.data?.mirrors ?? [];
+    if (change.kind === "replaced") {
+      if (!mirrors.some(entry => entry.mirror === change.mirror)) return;
+      await this.client.setRoomAccountData(room, mirrorsType, owner, {
+        mirrors: mirrors.filter(entry => entry.mirror !== change.mirror),
+      });
+      return;
+    }
     if (change.kind === "removed" && !mirrors.some(entry => entry.staff === change.staff)) return;
     const plan = planMirror(mirrors, change);
     let next: ReactionMirrorEntry[];
