@@ -6,8 +6,7 @@ deployed by hand as described below.
 
 | Address | What | Local port |
 | --- | --- | --- |
-| https://chat.cirqlecirqle.com | Element, where staff read and answer | 127.0.0.1:8085 |
-| https://chat.cirqlecirqle.com/next/ | CIRQLE Messenger, the WhatsApp-style Element ([tesla-prep/element-web](https://github.com/tesla-prep/element-web), branch `cirqle`, CIRQLE.md), static files in `/opt/team-messenger/prod/element-next/webapp` until the owner switches staff over | — |
+| https://chat.cirqlecirqle.com | CIRQLE Messenger, the WhatsApp-style Element where staff read and answer ([tesla-prep/element-web](https://github.com/tesla-prep/element-web), branch `cirqle`, CIRQLE.md): static files in `/opt/team-messenger/prod/element-next/webapp`. Until 2026-10-24 it lived at `/next/`; `/next/...` now answers 301 to the same path here, and `/next/sw.js` serves `nginx/next-sw-unregister.js` (copied to `/opt/team-messenger/prod/element-next/`). The stock Element container (127.0.0.1:8085) is no longer served and stays only as a rollback: put back `/opt/team-messenger/backups/2026-10-24-root-switch/team-messenger.conf` and reload nginx | — |
 | https://matrix.cirqlecirqle.com | Matrix client API (tuwunel, server name `matrix.cirqlecirqle.com`, federation off) | 127.0.0.1:8008 |
 | https://connect.cirqlecirqle.com/connect/... | Connection page for teachers and WhatsApp numbers; `/api` is not exposed | 127.0.0.1:9020 |
 | https://connect.cirqlecirqle.com/relink/... | Where each WhatsApp phone's macro picks up a pairing code ([setup](../whatsapp-relink-phone.md)) | 127.0.0.1:9020 |
@@ -201,7 +200,7 @@ connected, so the service session signs in within a minute.
 ## Sign-in
 
 https://chat.cirqlecirqle.com sends people straight to Keycloak
-(`sso_redirect_options.immediate` in `element-config.json`). Password login is
+(`sso_redirect_options.immediate` in the client's `config.json`, element-web `cirqle/config.json`; `element-config.json` is the stock container's). Password login is
 off (`TUWUNEL_LOGIN_WITH_PASSWORD=false`), so Keycloak is the only way in. For
 an emergency login as `admin`, set it to `true`, run
 `docker compose up -d tuwunel`, and set it back afterwards.
