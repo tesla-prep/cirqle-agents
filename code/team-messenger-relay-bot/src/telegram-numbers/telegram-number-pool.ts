@@ -213,6 +213,34 @@ export class TelegramNumberPool {
     return { accountName: record.accountName, issuedAt: record.teacher.issuedAt, expiresAt };
   }
 
+  /** Issued to a teacher, so Directory may not delete it before taking it back. */
+  async isIssued(accountName: TelegramNumberAccountName): Promise<boolean> {
+    return Boolean((await this.options.records.get(accountName))?.teacher);
+  }
+
+  /**
+   * Directory deleted the number's inbox (inbox-deletion.ts): the service
+   * session signs out of Telegram if it still can, and the record goes with its
+   * session and cloud password, so the periodic check never signs it in again.
+   */
+  async remove(accountName: TelegramNumberAccountName): Promise<void> {
+    await this.inNumberQueue(accountName, async () => {
+      const record = await this.options.records.get(accountName);
+      if (!record) return;
+      if (record.teacher) throw new TelegramNumberPoolError("Take the number back from the teacher before deleting it.");
+      if (record.serviceSessionSince) {
+        await this.withService(record, connection => connection.signOut()).catch(error =>
+          console.error(`${record.phone}: signing the service session out failed`, describe(error)),
+        );
+      }
+      await this.options.records.update(accountName, () => undefined);
+      console.log(`${record.phone} deleted from the pool`);
+    });
+    this.observations.delete(accountName);
+    this.setupAttempts.delete(accountName);
+    this.bridgeAttempts.delete(accountName);
+  }
+
   /** Takes the number back: the school profile returns, and the teacher's devices are ended. */
   async takeBack(uid: string): Promise<boolean> {
     const found = (await this.options.records.list()).find(entry => entry.teacher?.uid === uid);

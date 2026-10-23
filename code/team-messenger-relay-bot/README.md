@@ -26,6 +26,7 @@ Directory API, all with `Authorization: Bearer $TEAM_MESSENGER_ADMIN_API_TOKEN`:
 | `POST /api/accounts/{telegram\|whatsapp}/{name}/invite` with `{"displayName": "Анна Иванова", "validHours": 72}` | `{"url", "expiresAt"}`; also adds the account to the list |
 | `GET /api/accounts` | every account with `displayName` and `connectedAs` (null when not connected) |
 | `POST /api/accounts/{telegram\|whatsapp}/{name}/disconnect` | logs the account out of the bridge |
+| `DELETE /api/accounts/{telegram\|whatsapp}/{name}` | deletes an inbox that is not connected (see "Deleting an inbox"); `{"deleted": true}`, 404 for an unknown one, 409 with the reason for a connected one or a Telegram number still issued to a teacher |
 | `GET /api/staff` | `{"staff": ["ivan.petrov", ...]}`, the Directory uids who may use the messenger |
 | `POST /api/staff/{uid}/grant` | adds the person, creates their Matrix account if missing, and joins them right away to the chats of every inbox they read |
 | `POST /api/staff/{uid}/revoke` | removes the person from every chat right away |
@@ -46,6 +47,25 @@ the homeserver (`com.cirqle.team_messenger.accounts` and
 `com.cirqle.team_messenger.staff`), so neither changes config or restarts
 anything. Until Directory first changes the staff list, it is
 `TEAM_MESSENGER_STAFF` from the environment.
+
+## Deleting an inbox
+
+A dead or test number is deleted in Directory («Messenger inboxes» → Delete…)
+once it is not connected; a teacher's Telegram number is taken back first
+(`inbox-deletion.ts`):
+
+```text
+noted in com.cirqle.team_messenger.deleted_accounts
+  ──> a WhatsApp relink waiting for the phone is cancelled; a pool number's service session signs out and its record goes
+  ──> out of the account list, the reader lists and Respond.io: nothing reconciles, relinks or lists it again
+  ──> every pass (right away, then after each reconcile): staff, Learning Center's reader and Respond.io's user
+      are taken out of its chats and its space; the bridge login is logged out
+  ──> a pass with nothing left to do drops the note
+```
+
+The rooms are not purged: the account owner and the bridge's contacts stay in
+them, so the history is kept on the server. A group another of our inboxes is in
+is left to that inbox's pass, which keeps only its own readers there.
 
 ## Who reads which inbox
 

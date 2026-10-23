@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
-import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import type { BridgeLoginStep, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import { accountNamePattern, type MatrixUserId } from "./matrix-ids.js";
 
 /**
@@ -56,6 +56,13 @@ export class WhatsAppRelink {
     return this.attempts.get(owner)?.inProgress === true;
   }
 
+  /** Directory deleted the account: a relink waiting for the phone is cancelled, and none starts again. */
+  async forget(owner: MatrixUserId): Promise<void> {
+    const step = this.attempts.get(owner)?.step;
+    this.attempts.delete(owner);
+    if (step) await this.provisioning.cancelLogin(owner, step).catch(() => undefined);
+  }
+
   private async relink(owner: MatrixUserId, phoneNumber: string, failures: number): Promise<void> {
     const attempt: RelinkAttempt = { inProgress: true, failures, nextTryAt: new Date(0) };
     this.attempts.set(owner, attempt);
@@ -66,6 +73,7 @@ export class WhatsAppRelink {
         throw new Error(`unexpected login step ${step.type}`);
       }
       attempt.code = step.display_and_wait.data;
+      attempt.step = step;
       console.log(`${owner}: relinking ${phoneNumber}, waiting for the phone to enter the code`);
       const done = await this.provisioning.continueLogin(owner, step);
       if (done.type !== "complete") throw new Error(`unexpected login step ${done.type}`);
@@ -81,6 +89,7 @@ export class WhatsAppRelink {
     } finally {
       attempt.inProgress = false;
       delete attempt.code;
+      delete attempt.step;
     }
   }
 }
@@ -88,6 +97,8 @@ export class WhatsAppRelink {
 interface RelinkAttempt {
   inProgress: boolean;
   code?: string;
+  /** The login step waiting for the code, so a deleted account's relink can be cancelled. */
+  step?: BridgeLoginStep;
   codeServedAt?: Date;
   failures: number;
   nextTryAt: Date;
