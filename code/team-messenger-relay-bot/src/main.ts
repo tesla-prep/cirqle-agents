@@ -14,6 +14,7 @@ import { RespondIoInboxRegistry } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
+import { readWhatsAppLidPhones } from "./whatsapp-lid-phones.js";
 import { readWhatsAppPortalLogins, readWhatsAppPortalRelay } from "./whatsapp-portal-logins.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
@@ -71,6 +72,13 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
     return bridge === "whatsapp" && database ? readWhatsAppPortalRelay(database, room) : undefined;
   },
   respondIo,
+  (bridge, loginId) => {
+    const database = configuration.connection.whatsappBridgeDatabase;
+    if (bridge !== "whatsapp" || !database) return [];
+    return readWhatsAppLidPhones(database)
+      .filter(pair => pair.phone === `+${loginId}`)
+      .map(pair => pair.lid);
+  },
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),

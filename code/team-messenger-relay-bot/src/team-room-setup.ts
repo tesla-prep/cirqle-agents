@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { anotherInboxRelays, relayLoginFor } from "./account-logins.js";
+import { listsNumberUsers, numberUsers, numberUsersEventType } from "./account-number-users.js";
 import {
   bridgedRoomKind,
   portalReceiver,
@@ -75,6 +76,8 @@ export class TeamRoomSetup {
     private readonly portalRelay: (bridge: BridgeName, room: MatrixRoomId) => string | undefined,
     /** The WhatsApp inboxes switched to Respond.io in Directory (respond-io-inboxes.ts). */
     private readonly respondIo: RespondIoInboxRegistry,
+    /** The LIDs WhatsApp gave a login's own number, when the bridge's database says (WhatsApp). */
+    private readonly numberLids: (bridge: BridgeName, loginId: string) => string[],
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -187,7 +190,7 @@ export class TeamRoomSetup {
     if (contact && respondIoInboxes.has(inboxIdOf(account.bridge.name, account.accountName))) people.add(respondIo);
     await this.applyMembership(room, account.ownerId, people);
     if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, people);
-    if (kind === "space") await this.nameAccountSpace(account, room, state);
+    if (kind === "space") await this.setUpAccountSpace(account, room, state);
     const services = new Set([learningCenterReaderId(this.team.serverName), respondIo]);
     return contact ? { room, contact, readers: [...people].filter(userId => !services.has(userId)) } : undefined;
   }
@@ -256,23 +259,51 @@ export class TeamRoomSetup {
   }
 
   /**
-   * The bridge names the account's space after the phone number or nick; staff
-   * should see the name given in Directory instead. Only a space the bridge
-   * reports for one of the account's logins is renamed, never a Telegram group's
-   * own space; with several logins each space also names its number.
+   * Only a space the bridge reports for one of the account's logins is the
+   * account's, never a Telegram group's own space.
    */
-  private async nameAccountSpace(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
+  private async setUpAccountSpace(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
     const logins = await this.provisioning[account.bridge.name].logins(account.ownerId);
     const login = logins.find(entry => entry.spaceRoom === room);
     if (!login) return;
+    await this.nameAccountSpace(account, room, state, login.name, logins.length);
+    await this.listNumberUsers(account, room, state, login.id);
+  }
+
+  /**
+   * The bridge names the account's space after the phone number or nick; staff
+   * should see the name given in Directory instead. With several logins each
+   * space also names its number.
+   */
+  private async nameAccountSpace(
+    account: ConnectedAccount,
+    room: MatrixRoomId,
+    state: RoomStateEvent[],
+    loginName: string,
+    loginCount: number,
+  ): Promise<void> {
     const registered = (await this.registry.list()).find(
       entry => entry.bridge.name === account.bridge.name && entry.accountName === account.accountName,
     );
     if (!registered) return;
-    const name = accountSpaceName(account.bridge.name, registered.displayName) + (logins.length > 1 ? ` (${login.name})` : "");
+    const name = accountSpaceName(account.bridge.name, registered.displayName) + (loginCount > 1 ? ` (${loginName})` : "");
     if (state.find(event => event.type === "m.room.name")?.content.name === name) return;
     await this.client.setRoomName(room, name, account.ownerId);
     console.log(`${room}: space named "${name}"`);
+  }
+
+  /** Lists the number's own bridge users in its space, so Element puts what the owner sends from the phone on our side. */
+  private async listNumberUsers(
+    account: ConnectedAccount,
+    room: MatrixRoomId,
+    state: RoomStateEvent[],
+    loginId: string,
+  ): Promise<void> {
+    const users = numberUsers(account.bridge.name, loginId, this.numberLids(account.bridge.name, loginId), this.team.serverName);
+    const listed = state.find(event => event.type === numberUsersEventType && event.state_key === "")?.content;
+    if (listsNumberUsers(listed, users)) return;
+    await this.client.sendState(room, numberUsersEventType, "", { user_ids: users }, account.ownerId);
+    console.log(`${room}: number users ${users.join(" ")}`);
   }
 
   /** The account owner of a bridged chat staff write in; undefined for any other room. */

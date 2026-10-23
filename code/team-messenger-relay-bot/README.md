@@ -246,7 +246,10 @@ The per-account spaces get the same membership, so each account shows up
 in the sidebar. The bot renames each account's space (the one the bridge reports
 as `space_room`) from "WhatsApp (+7…)" / "Telegram (nick)" to
 "WhatsApp · <name from Directory>", with the number added when the account has
-several logins. Logging an account out makes the bridge delete
+several logins. It also lists the account's own bridge users in its space
+(`com.cirqle.team_messenger.number_users`: the number's ghost and, for WhatsApp,
+its LID ghost from the bridge's `whatsmeow_lid_map`), so CIRQLE Messenger puts
+what the owner sends from the phone on our side. Logging an account out makes the bridge delete
 that space; the chats stay and show under Home. Read-only channels and the owner's management room are skipped.
 The bot reconciles every account on start, after every staff or reader change,
 and every `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
