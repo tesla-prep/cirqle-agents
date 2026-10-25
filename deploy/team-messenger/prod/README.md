@@ -13,6 +13,7 @@ deployed by hand as described below.
 | https://connect.cirqlecirqle.com/teacher/... | Where a teacher signs in to the Telegram number issued to them | 127.0.0.1:9020 |
 | http://relay-bot:9020/api | Directory API, only on the Docker network `team-messenger` | — |
 | https://connect.cirqlecirqle.com/respond-io/... | Respond.io Custom Channel: managers' messages and signed chat file links ([adapter](../../../code/team-messenger-respond-io/README.md)) | 127.0.0.1:9030 |
+| https://matrix.cirqlecirqle.com/_matrix/push/v1/notify | Sygnal, the push gateway of CIRQLE Messenger's notifications (see «Push notifications») | 127.0.0.1:5000 |
 
 DNS lives in Vercel (team CIRQLE). nginx vhosts are in
 `/etc/nginx/conf.d/team-messenger.conf`, and the certificates come from certbot
@@ -30,6 +31,7 @@ webroot, one per host.
       tuwunel.env         # registration switch and Keycloak SSO client secret
       relay-bot.env       # tokens, provisioning secrets, starting staff list, API token
       respond-io.env      # Respond.io adapter: appservice tokens, file link secret, channel tokens
+      sygnal/             # Web Push VAPID key pair: vapid_private_key.pem (600), vapid_public_key.txt
       accounts.txt        # passwords of the bootstrap Matrix accounts
       tuwunel/ whatsapp/ telegram/ appservices/
 ```
@@ -39,8 +41,8 @@ webroot, one per host.
 From the repository root:
 
 ```sh
-rsync -a deploy/team-messenger/configure.sh root@87.99.156.47:/opt/team-messenger/
-rsync -a deploy/team-messenger/prod/{compose.yaml,element-config.json,nginx} root@87.99.156.47:/opt/team-messenger/prod/
+rsync -a deploy/team-messenger/{configure.sh,sygnal-keys.sh} root@87.99.156.47:/opt/team-messenger/
+rsync -a deploy/team-messenger/prod/{compose.yaml,element-config.json,sygnal.yaml,nginx} root@87.99.156.47:/opt/team-messenger/prod/
 rsync -a package.json package-lock.json root@87.99.156.47:/opt/team-messenger/prod/release/
 rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfig.json,src,assets} \
   root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-relay-bot/
@@ -295,10 +297,64 @@ there the relay bot answers that WhatsApp did not create the channel and to crea
 Staff reactions reach the channel through the number: the relay bot repeats them
 as the account (the bridge drops reactions of relayed users).
 
+## Push notifications
+
+CIRQLE Messenger shows customers' new messages on staff's phones and computers
+even when it is closed (Web Push; element-web CIRQLE.md, «Notifications»). Each
+device that turns it on registers a pusher on tuwunel; for every customer message
+tuwunel posts the notification to Sygnal, which encrypts it for that browser's
+push service (Google's FCM for Chrome and Android, Apple for Safari and iPhone,
+Mozilla, Windows):
+
+```text
+tuwunel ── https://matrix.cirqlecirqle.com/_matrix/push/v1/notify ── nginx ──> sygnal 127.0.0.1:5000 ──> FCM / Apple / Mozilla / Windows ──> browser
+```
+
+tuwunel refuses pusher addresses in private ranges, so it reaches Sygnal through
+nginx at the public address, not over the Docker network. Sygnal's config is
+`sygnal.yaml` (app id `com.cirqlecirqle.chat.web`, only the browsers' push
+services as endpoints, messages kept by the push service for a day). Which
+messages notify is decided by push rules CIRQLE Messenger keeps on each account
+(`com.cirqle.*`): customers' messages notify, staff, the numbers themselves and
+bots do not, which also stops them from making a chat unread.
+
+**VAPID keys.** The browser accepts pushes signed with the key it subscribed with.
+`sygnal-keys.sh prod` makes the pair once in `data/sygnal/` and keeps it on every
+later run; never replace it, every subscribed device would stop getting
+notifications until it is turned on again. The public key, base64url of the
+uncompressed point, is in `data/sygnal/vapid_public_key.txt`; element-web's
+`cirqle/deploy.sh` reads it over ssh into the client's `config.json`
+(`cirqle_push.vapid_public_key`). A client deployed without it has no
+notifications and shows nothing about them.
+
+First install, server before client:
+
+```sh
+# after the rsync of «Update» (sygnal-keys.sh, sygnal.yaml, compose.yaml, nginx/)
+ssh root@87.99.156.47 'cd /opt/team-messenger && ./sygnal-keys.sh prod'
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose up -d --no-deps sygnal'
+ssh root@87.99.156.47 'cp /opt/team-messenger/prod/nginx/team-messenger.conf /etc/nginx/conf.d/ && nginx -t && systemctl reload nginx'
+# Sygnal answers through nginx (an empty notification is refused with 400):
+curl -s -o /dev/null -w '%{http_code}
+' -X POST https://matrix.cirqlecirqle.com/_matrix/push/v1/notify -d '{}'
+# then the client: element-web ./cirqle/deploy.sh
+```
+
+Always `docker compose up -d --no-deps sygnal` for Sygnal alone, never a bare
+`docker compose up`, which may recreate tuwunel and the bridges. `docker compose
+logs sygnal` shows each notification tuwunel sent (`POST /_matrix/push/v1/notify`)
+and what the push service answered.
+
+Rollback: remove the `location = /_matrix/push/v1/notify` block from
+`/etc/nginx/conf.d/team-messenger.conf`, `nginx -t && systemctl reload nginx`, then
+`docker compose stop sygnal`. tuwunel's posts then fail and the devices simply get
+nothing; the client keeps working. Put the location back and `docker compose up -d
+--no-deps sygnal` to bring it back with the same keys.
+
 ## Limits worth knowing
 
 - Memory limits: tuwunel 1 GB, Telegram bridge 768 MB, WhatsApp bridge 512 MB,
-  relay bot 256 MB, Element 64 MB. A spike here cannot starve Keycloak.
+  relay bot 256 MB, Sygnal 128 MB (about 55 MB in use), Element 64 MB. A spike here cannot starve Keycloak.
 - The disk is 40 GB, shared with SSO. Media of every bridged chat lands in
   `data/tuwunel`, so watch `df -h /`.
 - The Telegram app keys (my.telegram.org app "claude") belong to whichever

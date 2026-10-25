@@ -7,7 +7,8 @@
 #                                  ├──> tuwunel ── matrix.cirqlecirqle.com ── Element (chat.)
 #   Telegram ── mautrix-telegram ──┘       │
 #                                          ├──> relay-bot ── connect.cirqlecirqle.com, Directory /api
-#                                          └──> respond-io ── connect.cirqlecirqle.com/respond-io ── Respond.io
+#                                          ├──> respond-io ── connect.cirqlecirqle.com/respond-io ── Respond.io
+#                                          └──> matrix.cirqlecirqle.com/_matrix/push ── sygnal ── browsers' push services
 #
 # Memory limits keep a spike here from starving Keycloak and Vaultwarden on the same box.
 name: team-messenger
@@ -94,6 +95,21 @@ services:
       - ./data/whatsapp:/whatsapp-bridge:ro
     ports:
       - "127.0.0.1:9030:9030"
+
+  # Push gateway for CIRQLE Messenger's notifications (README «Push notifications»).
+  # tuwunel refuses private addresses for pushers, so it reaches Sygnal through
+  # nginx at https://matrix.cirqlecirqle.com/_matrix/push/v1/notify.
+  sygnal:
+    image: matrixdotorg/sygnal:v0.17.0
+    restart: unless-stopped
+    mem_limit: 128m
+    environment:
+      SYGNAL_CONF: /sygnal.yaml
+    volumes:
+      - ./sygnal.yaml:/sygnal.yaml:ro
+      - ./data/sygnal:/data:ro
+    ports:
+      - "127.0.0.1:5000:5000"
 
   element:
     image: ghcr.io/element-hq/element-web:v1.12.30

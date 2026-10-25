@@ -1,0 +1,42 @@
+# Sygnal, the push gateway for CIRQLE Messenger's notifications (Web Push).
+# tuwunel posts every notification to https://matrix.cirqlecirqle.com/_matrix/push/v1/notify,
+# nginx passes it to 127.0.0.1:5000, and Sygnal encrypts it for the push service
+# of the browser the pusher names (Chrome/Android: FCM, Safari/iPhone: Apple,
+# Firefox: Mozilla, Edge: Windows). No secrets here: the VAPID key is in
+# data/sygnal/ (deploy/team-messenger/sygnal-keys.sh). Local stand: the same file.
+log:
+  setup:
+    version: 1
+    formatters:
+      normal:
+        format: "%(asctime)s [%(process)d] %(levelname)-5s %(name)s %(message)s"
+    handlers:
+      stdout:
+        class: logging.StreamHandler
+        formatter: normal
+        stream: ext://sys.stdout
+    root:
+      handlers: [stdout]
+      level: INFO
+    disable_existing_loggers: false
+  access:
+    x_forwarded_for: true
+
+http:
+  bind_addresses: ["0.0.0.0"]
+  port: 5000
+
+apps:
+  # app_id of CIRQLE Messenger's pushers (element-web cirqle/config.json, cirqle_push)
+  com.cirqlecirqle.chat.web:
+    type: webpush
+    vapid_private_key: /data/vapid_private_key.pem
+    vapid_contact_email: administrator@cirqleacademy.com
+    # Only the browsers' own push services: a pusher cannot make Sygnal post elsewhere.
+    allowed_endpoints:
+      - fcm.googleapis.com
+      - "*.push.apple.com"
+      - updates.push.services.mozilla.com
+      - "*.notify.windows.com"
+    # A chat message a day old is no news; the push service drops it after that.
+    ttl: 86400

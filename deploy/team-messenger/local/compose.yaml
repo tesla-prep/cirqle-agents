@@ -4,7 +4,8 @@
 #   WhatsApp ── mautrix-whatsapp ──┐
 #                                  ├──> tuwunel (Matrix) ──> Element :8080 / Cinny :8081
 #   Telegram ── mautrix-telegram ──┘          │
-#                                             └──> relay bot on the host :9010
+#                                             ├──> relay bot on the host :9010
+#                                             └──> sygnal (push gateway) ──> browsers' push services
 name: team-messenger
 
 services:
@@ -25,6 +26,9 @@ services:
       TUWUNEL_MAX_REQUEST_SIZE: "104857600"
       # Bridge containers get new IPs on restart; a cached address breaks delivery.
       TUWUNEL_DNS_CACHE_ENTRIES: "0"
+      # Pushers reach Sygnal on the Docker network (http://sygnal:5000), a private
+      # address tuwunel refuses by default. Production goes through nginx instead.
+      TUWUNEL_IP_RANGE_DENYLIST: "[]"
     volumes:
       - ./data/tuwunel:/var/lib/tuwunel
       - ./data/appservices:/appservices:ro
@@ -50,6 +54,17 @@ services:
       - ./data/telegram:/data
     ports:
       - "127.0.0.1:29317:29317"
+
+  # Push gateway for CIRQLE Messenger's notifications, with production's config;
+  # ../configure.sh local (or ../sygnal-keys.sh local) makes its VAPID key.
+  sygnal:
+    image: matrixdotorg/sygnal:v0.17.0
+    restart: unless-stopped
+    environment:
+      SYGNAL_CONF: /sygnal.yaml
+    volumes:
+      - ../prod/sygnal.yaml:/sygnal.yaml:ro
+      - ./data/sygnal:/data:ro
 
   element:
     image: ghcr.io/element-hq/element-web:latest

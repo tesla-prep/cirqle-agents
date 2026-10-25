@@ -9,6 +9,7 @@ Docker, for developing the relay bot without a server.
 | Element | http://127.0.0.1:8080 |
 | Cinny | http://127.0.0.1:8081 |
 | relay bot | runs on the host, port 9010 |
+| Sygnal (push gateway) | `http://sygnal:5000` on the Docker network only |
 
 ## Start
 
@@ -23,6 +24,24 @@ docker compose up -d
 `@relay-bot` the only bridge admin, turns encryption off (the knowledge-base
 export needs plaintext), raises the media limit to 100 MB, and writes the relay
 bot's environment to `data/relay-bot.env` (secrets included, mode 600).
+
+## Push notifications
+
+Sygnal runs with production's `../prod/sygnal.yaml` and a VAPID key that
+`configure.sh` (or just `../sygnal-keys.sh local`) makes in `data/sygnal/`. To
+try CIRQLE Messenger's notifications without the bridges:
+
+```sh
+../sygnal-keys.sh local
+docker compose up -d tuwunel sygnal
+```
+
+Serve an element-web build with `cirqle_push` in its `config.json` set to
+`"gateway_url": "http://sygnal:5000/_matrix/push/v1/notify"` (tuwunel reaches Sygnal
+on the Docker network; `TUWUNEL_IP_RANGE_DENYLIST` lets it) and
+`"vapid_public_key"` from `data/sygnal/vapid_public_key.txt`. Use Google Chrome:
+Chrome for Testing and Chromium builds without Google's keys have no push service.
+`docker compose logs -f sygnal` shows each notification tuwunel sends.
 
 ## One-time server setup
 
