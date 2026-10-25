@@ -143,4 +143,7 @@ namespaces:
       regex: '@newchat_.*:${SERVER_NAME//./\\.}'
 EOF
 
+# Sygnal's VAPID key pair for CIRQLE Messenger's notifications, made once.
+../sygnal-keys.sh "$(basename "$PWD")"
+
 echo "Configured $(pwd). Start with: docker compose up -d"
