@@ -1,5 +1,8 @@
 {
   "$schema": "https://unpkg.com/knip@6/schema.json",
+  "ignore": [
+    "deploy/team-messenger/prod/nginx/next-sw-unregister.js"
+  ],
   "workspaces": {
     "code/mcp-access-registry": {
       "entry": [

@@ -1,10 +1,4 @@
-/** The profile parents see while a number belongs to a teacher. */
-export function teacherProfile(teacher: { firstName: string; lastName: string }) {
-  return { firstName: teacher.firstName, lastName: teacher.lastName, bio: "Teacher at CIRQLE Academy" };
-}
-
-/** A free number shows the school, so a former teacher's parents never see a stranger's name. */
-export const freeNumberProfile = { firstName: "CIRQLE Academy", lastName: "", bio: "" };
+import { usernamePattern } from "./telegram-number-profile.js";
 
 /** How a free number is named in Element's sidebar ("Telegram · Свободный номер +447877300139"). */
 export function freeNumberDisplayName(phone: string): string {
@@ -27,9 +21,6 @@ function usernamePart(name: string): string {
     .replace(/[^a-z0-9]+/g, "_")
     .replace(/^_+|_+$/g, "");
 }
-
-/** Telegram usernames: 5–32 characters, a–z, 0–9 and "_", starting with a letter and not ending with "_". */
-const usernamePattern = /^[a-z][a-z0-9_]{3,30}[a-z0-9]$/;
 
 /**
  * Usernames to try in order: `anna_cirqle`, then `anna_ivanova_cirqle`, then

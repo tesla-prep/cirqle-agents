@@ -106,11 +106,11 @@ they leave. Directory drives it (section «Telegram» and the teacher's card):
 admin registers the number in the official Telegram app (any phone, login email subscriptions@cirqleacademy.com)
    └─> Directory «Добавить номер» ──> QR link ──> bridge session (chats in Element)
          └─> service session signs in with a code from the bridge's "Telegram" chat (777000),
-             sets a cloud password only the server knows, hides the number, school name and logo
-Directory «Выдать номер» ──> teacher's name, bio, Directory photo, username `anna_cirqle`; teacher reads the inbox; link for the teacher
+             sets a cloud password only the server knows, the default privacy, the free number's profile and logo
+Directory «Выдать номер» ──> teacher's name, the default teacher bio, Directory photo, username `anna_cirqle`; teacher reads the inbox; link for the teacher
 teacher opens /teacher/<link> ──> Start ──> password off (an hour at most) ──> number and login code on the page
    └─> teacher's device appears ──> device confirmed, password back
-Directory «Забрать номер» ──> school profile; teacher no longer reads the inbox; devices ended once the service session is a day old
+Directory «Забрать номер» ──> free profile and default privacy, username removed; teacher no longer reads the inbox; devices ended once the service session is a day old
 ```
 
 - Telegram lets a session end other sessions only 24 hours after it signed in.
@@ -135,6 +135,33 @@ Directory «Забрать номер» ──> school profile; teacher no longe
   Learning Center's reader are kept out of it, so codes reach neither Element
   nor GBrain; the teacher's page reads them as the account owner.
 
+### Profile and privacy of each number
+
+Directory edits each number on its own (Messenger inboxes → Edit profile…,
+Privacy…). The bot keeps per number the profile and privacy Directory set
+(`profile`, `privacy` in the number's record) and treats them differently:
+
+- **Profile** (name, bio, username, photo) is the teacher's to change. Every
+  check reads it (`users.getFullUser`, one call). A difference from Directory's
+  shows as `changedInTelegram` and becomes one `changed-in-telegram` event; the
+  bot never undoes it. Restore in Directory puts Directory's profile back, the
+  photo from its copy in Matrix media (`mxc://`, the logo needs none).
+- **Privacy** is the school's. Every 6 hours the check reads the 12 privacy
+  keys and the global settings, puts back what differs and writes a
+  `privacy-restored` event; it also keeps the account TTL at 24 months.
+- **Defaults** (`com.cirqle.team_messenger.telegram_defaults`): the free
+  number's name and bio, the teacher's bio and the starting privacy. They go
+  to a number when it is added (privacy), issued (teacher bio) and taken back
+  (free profile and privacy), and to every number with Apply to all: in the
+  background, one number at a time 3–5 s apart; a `FLOOD_WAIT` fails that
+  number with `retryAt`. Progress lives in memory only.
+- A number from before this existed keeps what Telegram has: the first check
+  takes Telegram's profile (with a copy of its photo) and privacy as its own,
+  and changes nothing.
+- Every change the bot makes or sees goes to the event log
+  (`com.cirqle.team_messenger.telegram_events`, the newest 100), which Directory
+  reads every few minutes and turns into History rows with was and now.
+
 Directory API for the pool, with the same bearer token:
 
 | Request | Result |
@@ -144,9 +171,25 @@ Directory API for the pool, with the same bearer token:
 | `POST /api/telegram/numbers/tg-<digits>/connect-link` | a new QR link |
 | `POST /api/telegram/numbers/tg-<digits>/cloud-password` | `{"cloudPassword": "…"}`, the current one (null before setup); Directory shows it to administrators and logs who looked |
 | `GET /api/telegram/teachers/{uid}` | `{"number": … or null}` |
-| `POST /api/telegram/teachers/{uid}/issue` with `{"firstName", "lastName", "photoJpegBase64"}` | a free number under the teacher's name; `{number, url, expiresAt}`; 409 with the reason when none is free |
+| `POST /api/telegram/teachers/{uid}/issue` with `{"actor", "firstName", "lastName", "photoJpegBase64"}` | a free number under the teacher's name; `{number, url, expiresAt}`; 409 with the reason when none is free |
 | `POST /api/telegram/teachers/{uid}/link` | a new link for the teacher (expired, signed out, another device) |
-| `POST /api/telegram/teachers/{uid}/take-back` | `{"takenBack": true}` |
+| `POST /api/telegram/teachers/{uid}/take-back` with `{"actor"}` | `{"takenBack": true}` |
+| `GET /api/telegram/numbers/tg-<digits>/profile` | `{set, current, changedInTelegram}`: Directory's profile (`photoSource` logo, directory, upload or telegram) and Telegram's, read live, with `photoJpegBase64` |
+| `PUT /api/telegram/numbers/tg-<digits>/profile` with `{"actor", "firstName", "lastName", "bio", "username", "photo": {"kind": "keep" \| "logo" \| "jpeg", "jpegBase64", "source": "directory" \| "upload"}}` | sets what differs at once; the same view. 409 with Telegram's reason (username taken, `Telegram asks to wait until 12:40 UTC.` with `retryAt`) |
+| `POST /api/telegram/numbers/tg-<digits>/profile/restore` with `{"actor"}` | puts Directory's profile back |
+| `GET /api/telegram/numbers/tg-<digits>/privacy` | `{set, current, checkedAt}`; `set` is null until the first check |
+| `PUT /api/telegram/numbers/tg-<digits>/privacy` with `{"actor", "settings"}` | sets what differs at once |
+| `GET`, `PUT /api/telegram/defaults` (`{"actor", "defaults"}`) | `{"defaults": {freeProfile, teacherBio, privacy}}` |
+| `GET /api/telegram/defaults/apply` | `{"rollout"}`: Apply to all with each number's `state` (waiting, applying, applied, failed), or null |
+| `POST /api/telegram/defaults/apply` with `{"actor", "scope": {"privacy", "freeProfiles", "teacherProfiles"}}` | starts it; 409 while one runs |
+| `GET /api/telegram/events?log=<log>&after=<id>` | `{log, events: [{id, at, actor, action, subject, changes: [{field, before, after}]}]}`; every event when `log` is another |
+
+Privacy settings: `phoneNumber`, `findByPhone` (everybody or contacts),
+`lastSeen`, `profilePhoto`, `bio`, `calls`, `callsPeerToPeer`, `groupInvites`,
+`forwards`, `birthday`, `giftsOnProfile`, `musicOnProfile` (everybody,
+contacts, nobody), `messagesFromNonContacts` (everybody or
+contacts-and-premium; `paid` is only read), `archiveNewChats`, `hideReadTime`.
+Voice messages and paid messages are left alone: limiting them needs Premium.
 
 ## Removing people from groups
 

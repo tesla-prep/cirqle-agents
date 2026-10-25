@@ -1,7 +1,9 @@
 import { z } from "zod";
 
 import type { JsonObject, MatrixAppserviceClient } from "../matrix-client.js";
+import type { TelegramNumberProfile } from "./telegram-number-profile.js";
 import type { SealedTelegramNumberSecrets } from "./telegram-number-secrets.js";
+import { defaultPrivacy, privacySettingsSchema, type TelegramPrivacySettings } from "./telegram-privacy-settings.js";
 
 /** `tg-<digits>`: the number's name in the account list, so its owner is `@account_telegram_tg-<digits>`. */
 export type TelegramNumberAccountName = string & { readonly brand: "TelegramNumberAccountName" };
@@ -32,6 +34,13 @@ export interface TelegramNumberRecord {
   endDevicesBefore?: string | undefined;
   /** The number was taken back, and its teacher's devices are not ended yet. */
   takenBackAt?: string | undefined;
+  /** The profile Directory keeps on the number; a number from before VLA-211 keeps the one Telegram had. */
+  profile?: TelegramNumberProfile | undefined;
+  /** The Telegram profile last seen changed there (written to History once), and when. */
+  profileChange?: { fingerprint: string; at: string } | undefined;
+  /** The number's privacy as Directory set it; the periodic check puts it back every 6 hours. */
+  privacy?: TelegramPrivacySettings | undefined;
+  privacyCheckedAt?: string | undefined;
 }
 
 export function telegramNumberAccountName(phone: string): TelegramNumberAccountName {
@@ -61,6 +70,25 @@ const recordsSchema = z.object({
         .optional(),
       endDevicesBefore: timestamp,
       takenBackAt: timestamp,
+      profile: z
+        .object({
+          firstName: z.string(),
+          lastName: z.string(),
+          bio: z.string(),
+          username: z.string().nullable(),
+          photo: z
+            .object({ telegramId: z.string(), source: z.enum(["logo", "directory", "upload", "telegram"]), mxc: z.string().optional() })
+            .nullable(),
+          setAt: z.string(),
+        })
+        .optional(),
+      profileChange: z.object({ fingerprint: z.string(), at: z.string() }).optional(),
+      // A privacy setting added later starts at the school's default.
+      privacy: z
+        .record(z.string(), z.unknown())
+        .transform(stored => privacySettingsSchema.parse({ ...defaultPrivacy, ...stored }))
+        .optional(),
+      privacyCheckedAt: timestamp,
     }),
   ),
 });

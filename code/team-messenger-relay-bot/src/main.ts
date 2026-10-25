@@ -18,6 +18,8 @@ import { readWhatsAppLidPhones } from "./whatsapp-lid-phones.js";
 import { readWhatsAppPortalLogins, readWhatsAppPortalRelay } from "./whatsapp-portal-logins.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
 import { TelegramNumberPool } from "./telegram-numbers/telegram-number-pool.js";
+import { TelegramNumberDefaultsStore } from "./telegram-numbers/telegram-number-defaults.js";
+import { TelegramNumberEvents } from "./telegram-numbers/telegram-number-events.js";
 import { TelegramNumberRecords } from "./telegram-numbers/telegram-number-records.js";
 import { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import { handleClientApi } from "./element-chats/client-api-proxy.js";
@@ -84,6 +86,9 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),
+  defaults: new TelegramNumberDefaultsStore(client),
+  events: new TelegramNumberEvents(client),
+  media: client,
   accounts: registry,
   readers,
   provisioning: provisioning.telegram,
