@@ -18,6 +18,9 @@ import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./ele
  *   POST /_matrix/client/unstable/com.cirqle/leave_group  {"room_id"}: the number leaves the WhatsApp
  *                                                  group for everyone (ElementChats.leaveGroup);
  *                                                  200 {} or an error with a message for people
+ *   POST /_matrix/client/unstable/com.cirqle/group_admin  {"room_id", "user_id", "admin"}: one of our numbers
+ *                                                  that is an admin of the WhatsApp group makes the member
+ *                                                  an admin or dismisses them (ElementChats.setGroupAdmin)
  *
  * Each request is passed on with the person's own token, so the homeserver
  * still decides who they are and what they may do.
@@ -46,6 +49,20 @@ export async function handleClientApi(
       reply(response, 200, "{}");
     } catch (error) {
       refuse(response, error as Error, `leaving ${room} for ${userId}`);
+    }
+    return;
+  }
+  if (path === groupAdminPath) {
+    const change = groupAdminSchema.safeParse(JSON.parse(body)).data;
+    if (!change) {
+      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id, user_id and admin are required" }));
+      return;
+    }
+    try {
+      await options.chats.setGroupAdmin(userId, change.room_id as MatrixRoomId, change.user_id as MatrixUserId, change.admin);
+      reply(response, 200, "{}");
+    } catch (error) {
+      refuse(response, error as Error, `group admin ${change.admin} for ${change.user_id} in ${change.room_id} by ${userId}`);
     }
     return;
   }
@@ -101,6 +118,8 @@ export async function handleClientApi(
 }
 
 const leaveGroupPath = "/_matrix/client/unstable/com.cirqle/leave_group";
+const groupAdminPath = "/_matrix/client/unstable/com.cirqle/group_admin";
+const groupAdminSchema = z.object({ room_id: z.string().startsWith("!"), user_id: z.string().startsWith("@"), admin: z.boolean() });
 
 /** A refusal is shown to the person as is; anything else is logged and answered in general terms. */
 function refuse(response: ServerResponse, error: Error, what: string): void {

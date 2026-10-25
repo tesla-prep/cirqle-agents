@@ -141,6 +141,8 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
     () => undefined,
     () => undefined,
     new RespondIoInboxRegistry(client),
+    () => [],
+    () => new Map(),
   );
   await setup.reconcile();
   const joined = room => [...rooms.get(room).members].filter(([, membership]) => membership === "join").map(([userId]) => userId).sort();
@@ -148,6 +150,56 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
   assert.deepEqual(joined("!wa-dm"), [anna, lcReader, petr, respondIo, user("whatsapp_2"), waOwner].sort());
   assert.deepEqual(joined("!tg"), [lcReader, petr, tgOwner].sort());
   assert.deepEqual(joined("!codes"), [tgOwner]);
+});
+
+test("reconcile lists the numbers of a WhatsApp number's LID contacts in its space", async () => {
+  const waOwner = user("account_whatsapp_main");
+  const member = userId => ({ type: "m.room.member", state_key: userId, content: { membership: "join" } });
+  const states = new Map([
+    ["!group", [{ type: "m.room.create", state_key: "", content: {} }, { type: "m.bridge", state_key: "x", content: { channel: { id: "1203@g.us" } } }, member(waOwner), member(user("whatsapp_lid-111"))]],
+    ["!dm", [{ type: "m.room.create", state_key: "", content: {} }, { type: "m.bridge", state_key: "x", content: { "com.beeper.room_type": "dm", channel: { id: "222@lid" } } }, member(waOwner), member(user("whatsapp_lid-222"))]],
+    ["!space", [{ type: "m.room.create", state_key: "", content: {} }]],
+  ]);
+  const accountData = {
+    "com.cirqle.team_messenger.accounts": { accounts: [{ bridge: "whatsapp", accountName: "main", displayName: "Main" }] },
+    "com.cirqle.team_messenger.staff": { staff: [] },
+  };
+  const sent = [];
+  const client = {
+    ownAccountData: async type => accountData[type],
+    pendingInvites: async () => new Map(),
+    joinedRooms: async () => ["!group", "!dm"],
+    roomState: async room => states.get(room),
+    members: async room => states.get(room).filter(event => event.type === "m.room.member").map(event => ({ userId: event.state_key, membership: "join" })),
+    roomAccountData: async () => ({ login: "login-1" }),
+    sendState: async (room, type, stateKey, content) => sent.push([room, type, stateKey, content]),
+    sendText: async () => undefined,
+    invite: async () => undefined,
+    userAccountData: async () => undefined,
+    displayName: async () => "Main",
+  };
+  const staff = new TeamStaffRegistry(client, new Set());
+  const login = { logins: async () => [{ id: "login-1", name: "+1", loggedOut: false, spaceRoom: "!space" }] };
+  const setup = new TeamRoomSetup(
+    client,
+    { serverName: server },
+    "!admins",
+    new ConnectedAccountRegistry(client, server),
+    staff,
+    new InboxReaderRegistry(client, staff),
+    { whatsapp: login, telegram: login },
+    { runIn: async () => undefined },
+    { userAccountData: async () => undefined, setUserAccountData: async () => undefined },
+    () => undefined,
+    () => undefined,
+    new RespondIoInboxRegistry(client),
+    () => [],
+    () => new Map([["111", "+14695551111"], ["222", "+14695552222"], ["333", "+14695553333"]]),
+  );
+  await setup.reconcile();
+  assert.deepEqual(sent, [
+    ["!space", "com.cirqle.team_messenger.contact_phones", "0", { phones: { "111@lid": "+14695551111", "222@lid": "+14695552222" } }],
+  ]);
 });
 
 function apiCall(method, path, body) {

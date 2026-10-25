@@ -195,9 +195,17 @@ Voice messages and paid messages are left alone: limiting them needs Premium.
 
 Staff remove people with Element's own «Remove from room»; the bridge carries out
 a relay user's invite or removal through the account. Removing needs the room's
-kick level, so in a group the account administers the bot raises staff to it
-(the bridges ignore Matrix power levels, so this changes nothing on WhatsApp or
-Telegram). WhatsApp groups only allow this since our bridge build lets a group
+kick level and deleting someone else's message for everyone its redact level,
+so in a group where the account may give them the bot raises staff to the
+higher of the two (the bridges ignore Matrix power levels, so this changes
+nothing on WhatsApp or Telegram). A staff redaction of someone else's message
+then goes out through the account: on WhatsApp as an admin's «Delete for
+everyone» (a refusal shows as the bridge's failed status on the redaction; the
+message is gone in Matrix either way), on Telegram as a delete for everyone.
+In practice: WhatsApp groups where the number is an admin (kick and redact 50);
+Telegram groups where the account is the creator (power level 95, which may
+change power levels at 85; kick 55, redact 44). Elsewhere staff stay at 0 and
+Matrix refuses the redaction. WhatsApp groups only allow this since our bridge build lets a group
 admin change Matrix power levels (github.com/tesla-prep/mautrix-whatsapp,
 CIRQLE.md). A group two of our inboxes are in keeps the relay number already set
 while it is connected and in the group, so the two inboxes' passes no longer
@@ -295,6 +303,31 @@ numbers is also in is refused (409), since the bridge would keep the room for
 that number. Without our bridge build the same event would also delete the chat
 on the phone.
 
+## Group admins
+
+CIRQLE Messenger's «Make group admin» and «Dismiss as admin» on a WhatsApp group
+member (VLA-214):
+
+```text
+POST /_matrix/client/unstable/com.cirqle/group_admin {"room_id": "!…", "user_id": "@whatsapp_…", "admin": true}
+     (nginx ──> relay bot, the person's token)
+  ──> a number the person reads is in the room, the room is a WhatsApp group,
+      and the number is an admin there (power level 50 or more) and connected
+  ──> bridge POST /_matrix/provision/v3/cirqle/group_admin?user_id=<owner>&login_id=<login>
+      {"room_id", "participant", "admin"}: our bridge build asks WhatsApp who is in the group,
+      promotes or demotes, and sets the member's power level in the room (50, or 0)
+  ──> 200 {} once WhatsApp accepted and the room shows the role (at most 20 s more)
+```
+
+Refusals come back as `{"errcode", "error"}` with a message for people: 403
+when none of the person's numbers is in the room, none of them is an admin of
+the group, or it is not connected; 400 for anything but a WhatsApp group,
+someone who is not a WhatsApp member of it, the number itself, or dismissing the
+group's creator; 502 when WhatsApp refused (its reason or participant code); 504
+when it has not answered within 30 s. `user_id` is a member's ghost or the
+owner of another of our numbers in the group. Matrix power levels can't do
+this by themselves: the number, at 50, can't lower another admin at 50.
+
 ## Read receipts and typing
 
 The bridges carry read receipts and typing only for logged-in users, so clients
@@ -327,6 +360,21 @@ Messenger to mark a dead number (state `com.cirqle.team_messenger.inbox`, key
 `BAD_CREDENTIALS`, …); `connected` stays true through short drops and turns
 false once WhatsApp or Telegram ended the session. It is updated on every
 reconciliation, so within `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
+
+WhatsApp names most people only by a hidden id (LID). Each WhatsApp account
+space lists the numbers of the number's LID contacts, for Contact info and group
+member lists (state `com.cirqle.team_messenger.contact_phones`, keys `"0"`,
+`"1"`, … of up to 1000 each, sent by the owner):
+
+```json
+{ "phones": { "195799069757505@lid": "+14695551234" } }
+```
+
+The contacts are the people of the number's private chats WhatsApp names by LID
+(`<lid>@lid`) and the LID members (`@whatsapp_lid-<lid>`) of its groups; the
+numbers come from the bridge's `whatsmeow_lid_map`
+(`TEAM_MESSENGER_WHATSAPP_BRIDGE_DB`; without it nothing is listed). Written on
+reconciliation when the list changed; a key no longer needed is left with no phones.
 
 Reactions: the bridges drop reactions from relayed users, so the account owner
 repeats each staff reaction on the same message and redacts it when the last
@@ -378,7 +426,9 @@ several logins. It also lists the account's own bridge users in its space
 (`com.cirqle.team_messenger.number_users`: the number's ghost and, for WhatsApp,
 its LID ghost from the bridge's `whatsmeow_lid_map`), so CIRQLE Messenger puts
 what the owner sends from the phone on our side. Logging an account out makes the bridge delete
-that space; the chats stay and show under Home. Read-only channels and the owner's management room are skipped.
+that space; the chats stay and show under Home. WhatsApp channels the number
+only follows get the readers (CIRQLE Messenger's Channels) but no relay, since
+nobody posts there; Telegram read-only channels and the owner's management room are skipped.
 The bot reconciles every account on start, after every staff or reader change,
 and every `TEAM_MESSENGER_RECONCILE_INTERVAL_MS`.
 

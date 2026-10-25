@@ -11,6 +11,7 @@ export interface RoomStateEvent {
     events_default?: number | undefined;
     invite?: number | undefined;
     kick?: number | undefined;
+    redact?: number | undefined;
     state_default?: number | undefined;
     name?: string | undefined;
     membership?: string | undefined;
@@ -23,13 +24,15 @@ export interface RoomStateEvent {
  * - `portal`: a bridged chat the account can write in; it gets relay and staff.
  * - `read-only-portal`: a bridged channel the account only reads (Telegram
  *   broadcast channels); nobody can answer there, so it is left alone.
+ * - `followed-channel`: a WhatsApp channel the number follows; its readers
+ *   read it there (CIRQLE Messenger's Channels), nobody posts.
  * - `space`: the per-account space; it gets staff so the account shows in the sidebar.
  * - `telegram-service-chat`: the account's chat with Telegram itself (user 777000),
  *   where login codes arrive; only the owner stays, so no person or index sees them.
  * - `other`: anything else, such as the owner's management room with the bridge
  *   bot or a space the owner cannot invite into.
  */
-export type BridgedRoomKind = "portal" | "read-only-portal" | "space" | "telegram-service-chat" | "other";
+export type BridgedRoomKind = "portal" | "read-only-portal" | "followed-channel" | "space" | "telegram-service-chat" | "other";
 
 /** The bridge's ghost of Telegram's service user, which sends login codes. */
 export function isTelegramServiceChat(state: RoomStateEvent[]): boolean {
@@ -65,14 +68,18 @@ export function bridgedRoomKind(state: RoomStateEvent[], owner: MatrixUserId): B
   if (create?.content.type === "m.space") return canInvite ? "space" : "other";
   if (!state.some(event => event.type === "m.bridge")) return "other";
   if (isTelegramServiceChat(state)) return "telegram-service-chat";
-  return canInvite && ownerLevel >= messageLevel ? "portal" : "read-only-portal";
+  if (canInvite && ownerLevel >= messageLevel) return "portal";
+  const chatId = state.find(event => event.type === "m.bridge")?.content.channel?.id;
+  return canInvite && chatId?.endsWith("@newsletter") ? "followed-channel" : "read-only-portal";
 }
 
 /**
  * Staff remove people from a group with Element's «Удалить из чата», which
- * needs the room's kick level; the bridge then removes them through the
- * account. Returns the staff to raise and the level, or nothing in private
- * chats and in groups where the account is not an admin.
+ * needs the room's kick level, and delete others' messages for everyone,
+ * which needs its redact level; the bridge then does both through the
+ * account (on WhatsApp an admin's «Delete for everyone»). Returns the staff to
+ * raise and the higher of the two levels, or nothing in private chats and in
+ * groups where the account cannot give that level.
  */
 export function staffToRaiseForRemoval(
   state: RoomStateEvent[],
@@ -83,9 +90,9 @@ export function staffToRaiseForRemoval(
   const bridge = state.find(event => event.type === "m.bridge")?.content;
   if (!powerLevels || bridge?.["com.beeper.room_type"] === "dm") return undefined;
   const levelOf = (userId: MatrixUserId): number => powerLevels.users?.[userId] ?? powerLevels.users_default ?? 0;
-  const kickLevel = powerLevels.kick ?? 50;
+  const level = Math.max(powerLevels.kick ?? 50, powerLevels.redact ?? 50);
   const changeLevel = powerLevels.events?.["m.room.power_levels"] ?? powerLevels.state_default ?? 50;
-  if (levelOf(owner) < Math.max(kickLevel, changeLevel)) return undefined;
-  const raise = [...staff].filter(userId => levelOf(userId) < kickLevel);
-  return raise.length ? { level: kickLevel, staff: raise } : undefined;
+  if (levelOf(owner) < Math.max(level, changeLevel)) return undefined;
+  const raise = [...staff].filter(userId => levelOf(userId) < level);
+  return raise.length ? { level, staff: raise } : undefined;
 }
