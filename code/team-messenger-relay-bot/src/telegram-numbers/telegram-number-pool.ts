@@ -5,7 +5,17 @@ import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import { accountOwnerId, parseAccountOwnerId, type MatrixUserId } from "../matrix-ids.js";
 import { staffUserId } from "../team-staff-registry.js";
 import type { BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
+import type { MatrixAppserviceClient } from "../matrix-client.js";
 import type { TelegramLoginCodes } from "./telegram-login-codes.js";
+import type { TelegramNumberDefaults, TelegramNumberDefaultsStore } from "./telegram-number-defaults.js";
+import type { TelegramNumberEventPage, TelegramNumberEvents } from "./telegram-number-events.js";
+import {
+  profileDifferences,
+  type CurrentTelegramProfile,
+  type TelegramNumberProfile,
+  type TelegramPhotoSource,
+  type TelegramProfileField,
+} from "./telegram-number-profile.js";
 import {
   telegramNumberAccountName,
   type TelegramNumberAccountName,
@@ -26,6 +36,14 @@ import {
   type TelegramNumberStatus,
 } from "./telegram-number-status.js";
 import {
+  poolErrorOf,
+  TelegramNumberPoolError,
+  TelegramNumberSettings,
+  type TelegramPhotoChoice,
+  type TelegramProfileTarget,
+} from "./telegram-number-settings.js";
+import { privacyChanges, type TelegramPrivacySettings } from "./telegram-privacy-settings.js";
+import {
   CloudPasswordUnknownError,
   signInServiceSession,
   TelegramServiceConnection,
@@ -33,12 +51,7 @@ import {
   TelegramSessionTooFreshError,
   type TelegramApp,
 } from "./telegram-service-session.js";
-import {
-  freeNumberDisplayName,
-  freeNumberProfile,
-  teacherProfile,
-  teacherUsernameCandidates,
-} from "./telegram-teacher-profile.js";
+import { freeNumberDisplayName, teacherUsernameCandidates } from "./telegram-teacher-profile.js";
 
 /** A number as Directory shows it. */
 export interface TelegramNumberView {
@@ -54,6 +67,41 @@ export interface TelegramNumberView {
   endsDevicesAt: string | null;
   /** Why the service session could not sign in. */
   problem: string | null;
+  /** The profile as Telegram has it; null until the service session read it. */
+  profile: { firstName: string; lastName: string; bio: string } | null;
+  /** What was changed in Telegram since Directory set the profile, and when the server saw it. */
+  changedInTelegram: { fields: TelegramProfileField[]; since: string } | null;
+}
+
+/** Edit profile: what Directory keeps on the number, and what Telegram has now with its photo. */
+export interface TelegramProfileView {
+  set: { firstName: string; lastName: string; bio: string; username: string | null; photoSource: TelegramPhotoSource | null } | null;
+  current: { firstName: string; lastName: string; bio: string; username: string | null; photoJpegBase64: string | null };
+  changedInTelegram: TelegramProfileField[];
+}
+
+/** A number's Privacy: what Directory set (null before anyone did) and what Telegram has now. */
+export interface TelegramPrivacyView {
+  set: TelegramPrivacySettings | null;
+  current: TelegramPrivacySettings;
+  checkedAt: string | null;
+}
+
+/** Edit profile's Save: the profile and the photo to put. */
+export interface TelegramProfileEdit {
+  firstName: string;
+  lastName: string;
+  bio: string;
+  username: string | null;
+  photo: Exclude<TelegramPhotoChoice, { kind: "stored" }>;
+}
+
+/** What Apply to all puts on each number from the defaults. */
+export interface TelegramDefaultsScope {
+  privacy: boolean;
+  freeProfiles: boolean;
+  /** Replaces what teachers changed: name and bio from the template, Directory's photo back. */
+  teacherProfiles: boolean;
 }
 
 /** What the teacher's sign-in page shows. */
@@ -71,12 +119,12 @@ export interface TeacherSignInLink {
   expiresAt: Date;
 }
 
-export class TelegramNumberPoolError extends Error {}
-
 const day = 24 * 3_600_000;
 /** The cloud password stays off for at most this long after the teacher presses Start. */
 const signInWindowMs = 3_600_000;
 const signInPollMs = 10_000;
+/** Privacy is read and put back this often; reading it is 13 calls per number. */
+const privacyCheckMs = 6 * 3_600_000;
 
 interface SetupAttempt {
   inProgress: boolean;
@@ -103,10 +151,15 @@ export class TelegramNumberPool {
   private readonly bridgeAttempts = new Map<TelegramNumberAccountName, SetupAttempt>();
   private readonly signInWatchers = new Set<TelegramNumberAccountName>();
   private readonly numberQueues = new Map<TelegramNumberAccountName, Promise<void>>();
+  private readonly settings: TelegramNumberSettings;
 
   constructor(
     private readonly options: {
       records: TelegramNumberRecords;
+      defaults: TelegramNumberDefaultsStore;
+      events: TelegramNumberEvents;
+      /** Copies of the photos Directory sets, to put them back. */
+      media: Pick<MatrixAppserviceClient, "uploadMedia" | "downloadMedia">;
       accounts: ConnectedAccountRegistry;
       readers: InboxReaderRegistry;
       provisioning: BridgeProvisioningClient;
@@ -119,7 +172,9 @@ export class TelegramNumberPool {
       /** The account list changed: rename the account's space in Element. */
       onAccountsChanged: () => void;
     },
-  ) {}
+  ) {
+    this.settings = new TelegramNumberSettings({ records: options.records, events: options.events, media: options.media, logo: options.logo });
+  }
 
   /** Adds a number registered in Telegram; the admin then connects it by QR code. */
   async add(phone: string, cloudPassword: string | undefined): Promise<TelegramNumberAccountName> {
@@ -153,11 +208,15 @@ export class TelegramNumberPool {
     return record && this.view(record, await this.observation(record));
   }
 
-  /** Gives the teacher a free number under their name; they sign in through the returned link. */
+  /**
+   * Gives the teacher a free number under their name, the teacher's bio from the defaults and their Directory photo; the
+   * number keeps its own privacy. They sign in through the returned link.
+   */
   async issue(
     uid: string,
     teacher: { firstName: string; lastName: string; photo: Uint8Array | undefined },
     linkValidHours: number,
+    actor: string,
   ): Promise<TeacherSignInLink> {
     const records = await this.options.records.list();
     if (records.some(record => record.teacher?.uid === uid)) throw new TelegramNumberPoolError("У сотрудника уже есть номер.");
@@ -166,12 +225,23 @@ export class TelegramNumberPool {
       const link = await this.inNumberQueue(candidate.accountName, async () => {
         const record = await this.options.records.get(candidate.accountName);
         if (!record || this.statusOf(record, await this.observation(record)) !== "free") return undefined;
-        await this.withService(record, async connection => {
-          await connection.setProfile(teacherProfile(teacher));
-          await connection.setUsername(teacherUsernameCandidates(teacher));
-          await connection.replacePhoto(teacher.photo ?? this.options.logo);
-        }).catch(error => {
-          throw new TelegramNumberPoolError(`Telegram не принял профиль учителя на ${record.phone}: ${describe(error)}`);
+        const { teacherBio } = await this.options.defaults.get();
+        await this.withService(record, connection =>
+          this.settings.applyProfile(
+            record,
+            connection,
+            {
+              firstName: teacher.firstName,
+              lastName: teacher.lastName,
+              bio: teacherBio,
+              username: null,
+              usernameCandidates: teacherUsernameCandidates(teacher),
+              photo: teacher.photo ? { kind: "jpeg", jpeg: teacher.photo, source: "directory" } : { kind: "logo" },
+            },
+            { actor, action: "profile", subject: uid },
+          ),
+        ).catch(error => {
+          throw new TelegramNumberPoolError(`Telegram не принял профиль учителя на ${record.phone}: ${describe(poolErrorOf(error))}`);
         });
         const issuedAt = new Date();
         const expiresAt = new Date(issuedAt.getTime() + linkValidHours * 3_600_000);
@@ -241,8 +311,11 @@ export class TelegramNumberPool {
     this.bridgeAttempts.delete(accountName);
   }
 
-  /** Takes the number back: the school profile returns, and the teacher's devices are ended. */
-  async takeBack(uid: string): Promise<boolean> {
+  /**
+   * Takes the number back: the free number's profile and privacy from the defaults return, the teacher's username goes,
+   * and the teacher's devices are ended.
+   */
+  async takeBack(uid: string, actor: string): Promise<boolean> {
     const found = (await this.options.records.list()).find(entry => entry.teacher?.uid === uid);
     if (!found) return false;
     await this.inNumberQueue(found.accountName, async () => {
@@ -258,8 +331,10 @@ export class TelegramNumberPool {
       // The number is taken back in the list even if Telegram fails now; the periodic check ends the devices.
       await this.withService(record, async (connection, secrets) => {
         await this.restoreCloudPassword(connection, secrets);
-        await connection.setProfile(freeNumberProfile);
-        await connection.replacePhoto(this.options.logo);
+        const defaults = await this.options.defaults.get();
+        const event = { actor, subject: uid };
+        await this.settings.applyProfile(record, connection, this.freeProfileTarget(defaults), { ...event, action: "profile" });
+        await this.settings.putPrivacy(record, connection, defaults.privacy, { ...event, action: "privacy" });
       }).catch(error => console.error(`${record.phone}: resetting the profile failed`, describe(error)));
       await this.endOldDevices(record.accountName).catch(error => console.error(`${record.phone}: ending devices failed`, describe(error)));
     });
@@ -323,6 +398,122 @@ export class TelegramNumberPool {
     return this.open(record).cloudPassword;
   }
 
+  /** Edit profile: what Directory keeps on the number and what Telegram has now, read from Telegram. */
+  async profileOf(accountName: TelegramNumberAccountName): Promise<TelegramProfileView> {
+    return this.inNumberQueue(accountName, async () => {
+      const record = await this.serviceable(accountName);
+      return this.withService(record, async connection => profileView(record.profile, await connection.profile(), await connection.photo())).catch(
+        error => {
+          throw poolErrorOf(error);
+        },
+      );
+    });
+  }
+
+  /** Edit profile's Save: sets it at once, calling Telegram only for what differs, and replaces what the teacher changed. */
+  async editProfile(accountName: TelegramNumberAccountName, edit: TelegramProfileEdit, actor: string): Promise<TelegramProfileView> {
+    return this.changeProfile(accountName, actor, "profile", () => edit);
+  }
+
+  /** Puts back the profile Directory set, after a change made in Telegram. */
+  async restoreProfile(accountName: TelegramNumberAccountName, actor: string): Promise<TelegramProfileView> {
+    return this.changeProfile(accountName, actor, "profile-restored", record => {
+      const kept = record.profile;
+      if (!kept) throw new TelegramNumberPoolError("Directory hasn't set a profile on this number yet.");
+      return { ...kept, photo: kept.photo ? { kind: "stored", photo: kept.photo } : { kind: "keep" } };
+    });
+  }
+
+  /** The number's privacy: what Directory set and what Telegram has now, read from Telegram. */
+  async privacyOf(accountName: TelegramNumberAccountName): Promise<TelegramPrivacyView> {
+    return this.inNumberQueue(accountName, async () => {
+      const record = await this.serviceable(accountName);
+      const current = await this.withService(record, connection => connection.privacy()).catch(error => {
+        throw poolErrorOf(error);
+      });
+      return { set: record.privacy ?? null, current, checkedAt: record.privacyCheckedAt ?? null };
+    });
+  }
+
+  /** Sets this number's privacy at once; from then on the periodic check keeps it. */
+  async setPrivacy(accountName: TelegramNumberAccountName, settings: TelegramPrivacySettings, actor: string): Promise<TelegramPrivacyView> {
+    return this.inNumberQueue(accountName, async () => {
+      const record = await this.serviceable(accountName);
+      await this.withService(record, connection =>
+        this.settings.putPrivacy(record, connection, settings, { actor, action: "privacy", subject: subjectOf(record) }),
+      ).catch(error => {
+        throw poolErrorOf(error);
+      });
+      return { set: settings, current: settings, checkedAt: new Date().toISOString() };
+    });
+  }
+
+  defaults(): Promise<TelegramNumberDefaults> {
+    return this.options.defaults.get();
+  }
+
+  /** New starting values; numbers keep theirs until Apply to all, issue or take-back. */
+  async setDefaults(next: TelegramNumberDefaults, actor: string): Promise<TelegramNumberDefaults> {
+    const before = await this.options.defaults.get();
+    await this.options.defaults.set(next);
+    const name = (profile: TelegramNumberDefaults["freeProfile"]) => `${profile.firstName} ${profile.lastName}`.trim();
+    const line = (field: string, was: string, now: string) => (was === now ? [] : [{ field, before: was || null, after: now || null }]);
+    await this.options.events.record({
+      actor,
+      action: "defaults",
+      subject: "telegram-defaults",
+      changes: [
+        ...line("Free number name", name(before.freeProfile), name(next.freeProfile)),
+        ...line("Free number bio", before.freeProfile.bio, next.freeProfile.bio),
+        ...line("Teacher bio", before.teacherBio, next.teacherBio),
+        ...privacyChanges(before.privacy, next.privacy),
+      ],
+    });
+    return next;
+  }
+
+  /**
+   * One number's part of Apply to all: the default privacy, the free profile on a free number, the template on a
+   * teacher's (their name, the default bio, Directory's photo back); each only if `scope` says so.
+   */
+  async applyDefaults(accountName: TelegramNumberAccountName, scope: TelegramDefaultsScope, actor: string): Promise<void> {
+    await this.inNumberQueue(accountName, async () => {
+      const record = await this.serviceable(accountName);
+      const defaults = await this.options.defaults.get();
+      const event = { actor, subject: subjectOf(record) };
+      const teacher = record.teacher;
+      await this.withService(record, async connection => {
+        if (scope.privacy) await this.settings.putPrivacy(record, connection, defaults.privacy, { ...event, action: "privacy" });
+        if (!teacher && scope.freeProfiles) {
+          await this.settings.applyProfile(record, connection, this.freeProfileTarget(defaults), { ...event, action: "profile" });
+        }
+        if (teacher && scope.teacherProfiles) {
+          const kept = record.profile;
+          await this.settings.applyProfile(
+            record,
+            connection,
+            {
+              firstName: teacher.firstName,
+              lastName: teacher.lastName,
+              bio: defaults.teacherBio,
+              username: kept?.username ?? this.observations.get(accountName)?.profile?.username ?? null,
+              photo: kept?.photo ? { kind: "stored", photo: kept.photo } : { kind: "keep" },
+            },
+            { ...event, action: "profile" },
+          );
+        }
+      }).catch(error => {
+        throw poolErrorOf(error);
+      });
+    });
+    await this.refresh(accountName);
+  }
+
+  /** The event log from Directory's last read, for History. */
+  events(log: string | undefined, afterId: number): Promise<TelegramNumberEventPage> {
+    return this.options.events.after(log, afterId);
+  }
+
   /** The bridge logged an account in: if it is a pool number, its service session signs in right away. */
   accountConnected(owner: MatrixUserId): void {
     const parsed = parseAccountOwnerId(owner, this.options.serverName);
@@ -369,11 +560,45 @@ export class TelegramNumberPool {
       await this.withService(record, (connection, secrets) => this.restoreCloudPassword(connection, secrets));
     }
     if (record.endDevicesBefore) await this.endOldDevices(accountName);
+    if (observation.frozen) return;
+    if (observation.profile) {
+      await this.settings.trackProfile(record, observation.profile, () => this.withService(record, connection => connection.photo()), subjectOf(record));
+    }
+    if (!record.privacyCheckedAt || Date.now() - Date.parse(record.privacyCheckedAt) >= privacyCheckMs) await this.checkPrivacy(accountName);
+  }
+
+  /**
+   * Reads the number's privacy and puts back what was changed in Telegram (the teacher can change it on their phone);
+   * a number from before VLA-211 takes what Telegram has as its own. A failure tries again in an hour.
+   */
+  private async checkPrivacy(accountName: TelegramNumberAccountName): Promise<void> {
+    const record = await this.options.records.get(accountName);
+    if (!record) return;
+    try {
+      await this.withService(record, async connection => {
+        if (!record.privacy) {
+          const current = await connection.privacy();
+          await this.options.records.update(accountName, stored => stored && { ...stored, privacy: current, privacyCheckedAt: new Date().toISOString() });
+          return;
+        }
+        const restored = await this.settings.putPrivacy(record, connection, record.privacy, {
+          actor: "system",
+          action: "privacy-restored",
+          subject: subjectOf(record),
+        });
+        if (restored.length) console.log(`${record.phone}: privacy put back (${restored.map(change => change.field).join(", ")})`);
+      });
+    } catch (error) {
+      console.error(`${record.phone}: checking privacy failed`, describe(error));
+      const retryAt = new Date(Date.now() - privacyCheckMs + 3_600_000).toISOString();
+      await this.options.records.update(accountName, stored => stored && { ...stored, privacyCheckedAt: retryAt });
+    }
   }
 
   /**
    * Signs the service session in with a code the bridge session receives, sets
-   * a cloud password only the server knows, and hides the number from everyone.
+   * a cloud password only the server knows, and puts the number's privacy on
+   * (the defaults for a new number), and on a free number the free profile.
    * Failures back off 5, 15, then 60 minutes, like WhatsApp relinking.
    */
   private async signInService(record: TelegramNumberRecord): Promise<void> {
@@ -404,11 +629,10 @@ export class TelegramNumberPool {
       if (updated) {
         await this.withService(updated, async connection => {
           await this.restoreCloudPassword(connection, secrets);
-          await connection.hidePhoneNumber();
-          if (!updated.teacher) {
-            await connection.setProfile(freeNumberProfile);
-            await connection.replacePhoto(this.options.logo);
-          }
+          const defaults = await this.options.defaults.get();
+          const event = { actor: "system", subject: subjectOf(updated) };
+          await this.settings.putPrivacy(updated, connection, updated.privacy ?? defaults.privacy, { ...event, action: "privacy" });
+          if (!updated.teacher) await this.settings.applyProfile(updated, connection, this.freeProfileTarget(defaults), { ...event, action: "profile" });
         });
       }
       this.setupAttempts.delete(record.accountName);
@@ -578,7 +802,7 @@ export class TelegramNumberPool {
       frozen: false,
       cloudPassword: "none",
       devices: [],
-      username: previous?.username ?? null,
+      profile: previous?.profile ?? null,
     };
     if (record.serviceSessionSince) {
       try {
@@ -586,7 +810,7 @@ export class TelegramNumberPool {
           observation.devices = await connection.devices();
           observation.cloudPassword = await connection.cloudPasswordState(secrets.cloudPassword);
           observation.frozen = await connection.isFrozen();
-          observation.username = await connection.username();
+          observation.profile = await connection.profile();
           observation.serviceSessionAlive = true;
         });
       } catch (error) {
@@ -631,6 +855,7 @@ export class TelegramNumberPool {
     const status = this.statusOf(record, observation);
     const teacher = record.teacher;
     const people = teacher ? teacherDevices(record, observation) : observation.devices.filter(device => !device.ours);
+    const changed = record.profile && observation.profile ? profileDifferences(record.profile, observation.profile) : [];
     return {
       accountName: record.accountName,
       phone: record.phone,
@@ -638,13 +863,15 @@ export class TelegramNumberPool {
       teacher: teacher
         ? { uid: teacher.uid, name: teacherName(teacher), linkExpiresAt: teacher.linkExpiresAt, signedInAt: teacher.signedInAt ?? null }
         : null,
-      username: observation.username,
+      username: observation.profile?.username ?? null,
       devices: people.map(device => ({ name: device.name, since: device.createdAt.toISOString() })),
       endsDevicesAt:
         status === "taking-back" && record.serviceSessionSince
           ? new Date(Date.parse(record.serviceSessionSince) + day).toISOString()
           : null,
       problem: this.setupAttempts.get(record.accountName)?.error ?? this.bridgeAttempts.get(record.accountName)?.error ?? null,
+      profile: observation.profile && { firstName: observation.profile.firstName, lastName: observation.profile.lastName, bio: observation.profile.bio },
+      changedInTelegram: changed.length ? { fields: changed, since: record.profileChange?.at ?? new Date().toISOString() } : null,
     };
   }
 
@@ -672,11 +899,64 @@ export class TelegramNumberPool {
     return sealTelegramNumberSecrets(secrets, this.options.secretsKey);
   }
 
+  private async changeProfile(
+    accountName: TelegramNumberAccountName,
+    actor: string,
+    action: "profile" | "profile-restored",
+    targetOf: (record: TelegramNumberRecord) => TelegramProfileTarget,
+  ): Promise<TelegramProfileView> {
+    const view = await this.inNumberQueue(accountName, async () => {
+      const record = await this.serviceable(accountName);
+      const target = targetOf(record);
+      return this.withService(record, async connection => {
+        const profile = await this.settings.applyProfile(record, connection, target, { actor, action, subject: subjectOf(record) });
+        return profileView(profile, await connection.profile(), await connection.photo());
+      }).catch(error => {
+        throw poolErrorOf(error);
+      });
+    });
+    await this.refresh(accountName);
+    return view;
+  }
+
+  /** The number, if its service session can act on it now. */
+  private async serviceable(accountName: TelegramNumberAccountName): Promise<TelegramNumberRecord> {
+    const record = await this.options.records.get(accountName);
+    if (!record) throw new TelegramNumberPoolError("Number not found.");
+    const observation = await this.observation(record);
+    if (!record.serviceSessionSince || !observation.serviceSessionAlive) throw new TelegramNumberPoolError("The server isn't signed in to this number yet.");
+    if (observation.frozen) throw new TelegramNumberPoolError("Telegram froze the account.");
+    return record;
+  }
+
+  private freeProfileTarget(defaults: TelegramNumberDefaults): TelegramProfileTarget {
+    return { ...defaults.freeProfile, username: null, photo: { kind: "logo" } };
+  }
+
   private inNumberQueue<Outcome>(accountName: TelegramNumberAccountName, work: () => Promise<Outcome>): Promise<Outcome> {
     const next = (this.numberQueues.get(accountName) ?? Promise.resolve()).then(work, work);
     this.numberQueues.set(accountName, next.then(() => undefined, () => undefined));
     return next;
   }
+}
+
+/** History rows go to the teacher's card while the number is theirs, else to the number. */
+function subjectOf(record: TelegramNumberRecord): string {
+  return record.teacher?.uid ?? record.accountName;
+}
+
+function profileView(set: TelegramNumberProfile | undefined, current: CurrentTelegramProfile, photo: Uint8Array | null): TelegramProfileView {
+  return {
+    set: set ? { firstName: set.firstName, lastName: set.lastName, bio: set.bio, username: set.username, photoSource: set.photo?.source ?? null } : null,
+    current: {
+      firstName: current.firstName,
+      lastName: current.lastName,
+      bio: current.bio,
+      username: current.username,
+      photoJpegBase64: photo ? Buffer.from(photo).toString("base64") : null,
+    },
+    changedInTelegram: set ? profileDifferences(set, current) : [],
+  };
 }
 
 function teacherName(teacher: { firstName: string; lastName: string }): string {

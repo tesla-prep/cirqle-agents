@@ -1,3 +1,4 @@
+import type { CurrentTelegramProfile } from "./telegram-number-profile.js";
 import type { TelegramNumberRecord } from "./telegram-number-records.js";
 import type { CloudPasswordState, TelegramDevice } from "./telegram-service-session.js";
 
@@ -35,7 +36,8 @@ export interface TelegramNumberObservation {
   cloudPassword: CloudPasswordState;
   /** Every other session, the bridge's included. */
   devices: TelegramDevice[];
-  username: string | null;
+  /** Null until the service session read it. */
+  profile: CurrentTelegramProfile | null;
 }
 
 export function telegramNumberStatus(

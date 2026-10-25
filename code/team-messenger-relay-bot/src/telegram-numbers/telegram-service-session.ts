@@ -2,6 +2,14 @@ import { Long, MemoryStorage, tl } from "@mtcute/core";
 import { TelegramClient } from "@mtcute/node";
 
 import { loginCodeIn } from "./telegram-login-codes.js";
+import type { CurrentTelegramProfile } from "./telegram-number-profile.js";
+import {
+  audienceKeys,
+  audienceOf,
+  nonContactMessagesOf,
+  privacyRulesFor,
+  type TelegramPrivacySettings,
+} from "./telegram-privacy-settings.js";
 
 /** The bridge's Telegram app (my.telegram.org); the service session signs in with the same one. */
 export interface TelegramApp {
@@ -30,6 +38,19 @@ export class TelegramSessionTooFreshError extends Error {}
 
 /** The account has a cloud password the server does not know, so the service session cannot sign in. */
 export class CloudPasswordUnknownError extends Error {}
+
+/** Telegram asks to wait longer than mtcute waits by itself; the call may be made again after `retryAt`. */
+export class TelegramFloodWaitError extends Error {
+  readonly retryAt: Date;
+
+  constructor(seconds: number) {
+    super(`Telegram asks to wait ${seconds} seconds`);
+    this.retryAt = new Date(Date.now() + seconds * 1000);
+  }
+}
+
+/** The longest Telegram keeps an account nobody signs in to: a number may lie free for a long time. */
+const accountTtlDays = 730;
 
 /** Telegram's own account, which sends login codes. */
 const telegramServiceUserId = 777000;
@@ -206,9 +227,28 @@ export class TelegramServiceConnection {
     return appConfig.config.value.some(entry => entry.key === "freeze_since_date");
   }
 
-  async username(): Promise<string | null> {
-    const me = await this.call(() => this.client.getMe());
-    return me.username;
+  async profile(): Promise<CurrentTelegramProfile> {
+    const me = await this.call(() => this.client.getFullUser("me"));
+    return {
+      firstName: me.firstName,
+      lastName: me.lastName ?? "",
+      bio: me.bio,
+      username: me.username,
+      photoId: me.fullPhoto?.id.toString() ?? null,
+    };
+  }
+
+  /** The current profile photo as a JPEG, or null without one. */
+  async photo(): Promise<Uint8Array | null> {
+    const me = await this.call(() => this.client.getFullUser("me"));
+    return me.fullPhoto ? await this.call(() => this.client.downloadAsBuffer(me.fullPhoto!)) : null;
+  }
+
+  /** Sets exactly this username, or none; a taken or invalid one fails with Telegram's error. */
+  async changeUsername(username: string | null): Promise<void> {
+    await this.call(() => this.client.setMyUsername(username)).catch(error => {
+      if (!tl.RpcError.is(error, "USERNAME_NOT_MODIFIED")) throw error;
+    });
   }
 
   async setProfile(profile: { firstName: string; lastName: string; bio: string }): Promise<void> {
@@ -236,30 +276,63 @@ export class TelegramServiceConnection {
     return null;
   }
 
-  /** Deletes every profile photo and sets this one. */
-  async replacePhoto(jpeg: Uint8Array): Promise<void> {
+  /** Deletes every profile photo and sets this one; returns the new photo's id. */
+  async replacePhoto(jpeg: Uint8Array): Promise<string> {
     const photos = await this.call(() => this.client.getProfilePhotos("me"));
     if (photos.length) await this.call(() => this.client.deleteProfilePhotos(photos.map(photo => photo.inputPhoto)));
     const file = await this.call(() => this.client.uploadFile({ file: jpeg, fileName: "photo.jpg", fileMime: "image/jpeg" }));
-    await this.call(() => this.client.call({ _: "photos.uploadProfilePhoto", file: file.inputFile }));
+    const uploaded = await this.call(() => this.client.call({ _: "photos.uploadProfilePhoto", file: file.inputFile }));
+    if (uploaded.photo._ !== "photo") throw new Error("Telegram did not keep the photo");
+    return uploaded.photo.id.toString();
   }
 
-  /** Parents see the teacher's name and username, never the pool number. */
-  async hidePhoneNumber(): Promise<void> {
-    await this.call(() =>
-      this.client.call({
-        _: "account.setPrivacy",
-        key: { _: "inputPrivacyKeyPhoneNumber" },
-        rules: [{ _: "inputPrivacyValueDisallowAll" }],
-      }),
-    );
-    await this.call(() =>
-      this.client.call({
-        _: "account.setPrivacy",
-        key: { _: "inputPrivacyKeyAddedByPhone" },
-        rules: [{ _: "inputPrivacyValueAllowContacts" }],
-      }),
-    );
+  /** Every privacy setting Directory manages, as Telegram has it now. */
+  async privacy(): Promise<TelegramPrivacySettings> {
+    const audiences: Partial<TelegramPrivacySettings> = {};
+    for (const { setting, key } of audienceKeys) {
+      const { rules } = await this.call(() => this.client.call({ _: "account.getPrivacy", key: { _: key } as tl.TypeInputPrivacyKey }));
+      const value = audienceOf(rules);
+      // Nobody is not a choice for "find me by number": Telegram answers the closest one.
+      Object.assign(audiences, { [setting]: setting === "findByPhone" && value === "nobody" ? "contacts" : value });
+    }
+    const global = await this.call(() => this.client.call({ _: "account.getGlobalPrivacySettings" }));
+    return {
+      ...(audiences as TelegramPrivacySettings),
+      messagesFromNonContacts: nonContactMessagesOf(global),
+      archiveNewChats: Boolean(global.archiveAndMuteNewNoncontactPeers),
+      hideReadTime: Boolean(global.hideReadMarks),
+    };
+  }
+
+  /** Sets the listed settings to their value in `settings`; the others are not touched. */
+  async setPrivacy(settings: TelegramPrivacySettings, only: readonly (keyof TelegramPrivacySettings)[]): Promise<void> {
+    for (const { setting, key } of audienceKeys) {
+      if (!only.includes(setting)) continue;
+      await this.call(() =>
+        this.client.call({ _: "account.setPrivacy", key: { _: key } as tl.TypeInputPrivacyKey, rules: privacyRulesFor(settings[setting]) }),
+      );
+    }
+    if (!only.some(setting => setting === "messagesFromNonContacts" || setting === "archiveNewChats" || setting === "hideReadTime")) return;
+    const current = await this.call(() => this.client.call({ _: "account.getGlobalPrivacySettings" }));
+    const next: tl.TypeGlobalPrivacySettings = {
+      ...current,
+      archiveAndMuteNewNoncontactPeers: settings.archiveNewChats,
+      hideReadMarks: settings.hideReadTime,
+      newNoncontactPeersRequirePremium: settings.messagesFromNonContacts === "contacts-and-premium",
+    };
+    // Paying to write is never set by the school; whoever turned it on, it goes off.
+    delete next.noncontactPeersPaidStars;
+    await this.call(() => this.client.call({ _: "account.setGlobalPrivacySettings", settings: next }));
+  }
+
+  /** Telegram deletes an account nobody used for its TTL; the pool keeps the longest it allows. */
+  async keepAccountLongest(): Promise<void> {
+    const { days } = await this.call(() => this.client.call({ _: "account.getAccountTTL" }));
+    if (days >= accountTtlDays) return;
+    await this.call(() => this.client.call({ _: "account.setAccountTTL", ttl: { _: "accountDaysTTL", days: accountTtlDays } })).catch(error => {
+      if (!tl.RpcError.is(error, "TTL_DAYS_INVALID")) throw error;
+      console.error(`Telegram refused an account TTL of ${accountTtlDays} days`);
+    });
   }
 
   private async call<Response>(request: () => Promise<Response>): Promise<Response> {
@@ -269,6 +342,7 @@ export class TelegramServiceConnection {
       if (error instanceof tl.RpcError && error.code === tl.RpcError.UNAUTHORIZED) {
         throw new TelegramSessionRevokedError(error.text);
       }
+      if (tl.RpcError.is(error, "FLOOD_WAIT_%d")) throw new TelegramFloodWaitError(error.seconds);
       throw error;
     }
   }

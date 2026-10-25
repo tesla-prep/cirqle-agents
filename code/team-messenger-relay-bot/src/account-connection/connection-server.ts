@@ -8,6 +8,7 @@ import type { ConnectedAccountRegistry } from "../connected-account-registry.js"
 import type { InboxDeletion } from "../inbox-deletion.js";
 import type { InboxReaderRegistry } from "../inbox-readers.js";
 import type { RespondIoInboxRegistry } from "../respond-io-inboxes.js";
+import { TelegramDefaultsRollout } from "../telegram-numbers/telegram-defaults-rollout.js";
 import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-pool.js";
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import { readWhatsAppLidPhones } from "../whatsapp-lid-phones.js";
@@ -89,6 +90,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
   const pendingLogins = new Map<MatrixUserId, { step: BridgeLoginStep; before: BridgeLogin[] }>();
   const telegramNumberRoutes = {
     pool: options.telegramNumbers,
+    rollout: new TelegramDefaultsRollout(options.telegramNumbers),
     publicUrl: options.publicUrl,
     connectionSecret: options.connectionSecret,
   };

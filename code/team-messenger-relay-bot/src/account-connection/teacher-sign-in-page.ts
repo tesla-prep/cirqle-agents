@@ -75,7 +75,8 @@ function show(view) {
   } else if (view.state === "done") {
     app.innerHTML = '<h1>You are signed in ✅</h1>'
       + '<p>Use this account for your students and parents. To keep it working, please:</p>'
-      + '<ul><li><b>DO NOT</b> end other sessions in <b>Settings → Devices</b>;</li><li><b>DO NOT</b> change the phone number.</li></ul>'
+      + '<ul><li><b>DO NOT</b> end other sessions in <b>Settings → Devices</b>;</li><li><b>DO NOT</b> change the phone number;</li>'
+      + '<li><b>DO NOT</b> change <b>Settings → Privacy and Security</b>: the school keeps them.</li></ul>'
       + '<p class="muted">You can close this page.</p>';
   } else if (view.state === "closed") {
     app.innerHTML = '<h1>This link no longer works</h1><p>Ask your CIRQLE administrator for a new one.</p>';

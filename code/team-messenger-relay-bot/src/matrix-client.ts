@@ -259,6 +259,28 @@ export class MatrixAppserviceClient {
     return roomIdSchema.parse(response).room_id as MatrixRoomId;
   }
 
+  /** Keeps a file in the homeserver's media repository (a Telegram number's profile photo, to put back later). */
+  async uploadMedia(bytes: Uint8Array, contentType: string, fileName: string): Promise<string> {
+    const url = new URL(`${this.homeserverUrl}/_matrix/media/v3/upload`);
+    url.searchParams.set("filename", fileName);
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${this.appserviceToken}`, "Content-Type": contentType },
+      body: new Uint8Array(bytes),
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok) throw new Error(`media upload failed: ${response.status} ${await response.text()}`);
+    return z.object({ content_uri: z.string().startsWith("mxc://") }).parse(await response.json()).content_uri;
+  }
+
+  async downloadMedia(mxc: string): Promise<Uint8Array> {
+    const [server, mediaId] = mxc.slice("mxc://".length).split("/");
+    const url = `${this.homeserverUrl}/_matrix/client/v1/media/download/${encodeURIComponent(server ?? "")}/${encodeURIComponent(mediaId ?? "")}`;
+    const response = await fetch(url, { headers: { Authorization: `Bearer ${this.appserviceToken}` }, signal: AbortSignal.timeout(60_000) });
+    if (!response.ok) throw new Error(`media download of ${mxc} failed: ${response.status}`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+
   private async call(
     method: "GET" | "POST" | "PUT",
     path: string,
