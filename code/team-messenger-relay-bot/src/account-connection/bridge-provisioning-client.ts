@@ -113,6 +113,21 @@ export class BridgeProvisioningClient {
     return createdGroupSchema.parse(await this.call("POST", "/create_group/channel", owner, { name: { name } }, loginId));
   }
 
+  /**
+   * Makes a WhatsApp group member an admin, or dismisses them, as one of the
+   * owner's logins (our bridge build's `cirqle/group_admin`); `participant` is
+   * their ghost or the owner of another of our numbers. The bridge answers once
+   * WhatsApp accepted, and refuses with 400, 403, 502 or 504 and a message for people.
+   */
+  async setGroupAdmin(
+    owner: MatrixUserId,
+    loginId: string,
+    change: { room: MatrixRoomId; participant: MatrixUserId; admin: boolean },
+  ): Promise<void> {
+    const body = { room_id: change.room, participant: change.participant, admin: change.admin };
+    await this.call("POST", "/cirqle/group_admin", owner, body, loginId);
+  }
+
   private async call(
     method: "GET" | "POST",
     path: string,
@@ -135,7 +150,7 @@ export class BridgeProvisioningClient {
     const json = (await response.json()) as JsonValue;
     if (!response.ok) {
       const error = bridgeErrorSchema.safeParse(json);
-      throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`, response.status === 404);
+      throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`, response.status === 404, response.status);
     }
     return json;
   }
@@ -146,6 +161,8 @@ export class BridgeLoginError extends Error {
   constructor(
     message: string,
     readonly notFound = false,
+    /** The bridge's HTTP status. */
+    readonly status = 400,
   ) {
     super(message);
   }

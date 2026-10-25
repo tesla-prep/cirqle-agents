@@ -137,6 +137,11 @@ test("classifies bridged rooms by what the account owner can do there", async ()
   assert.equal(bridgedRoomKind([create], owner), "other");
   const telegram = { type: "m.room.member", state_key: `@telegram_777000:${server}`, content: {} };
   assert.equal(bridgedRoomKind([create, bridge, telegram], owner), "telegram-service-chat");
+  const channel = { type: "m.bridge", state_key: "whatsapp", content: { channel: { id: "120363160757210405@newsletter" } } };
+  const followerLevels = { type: "m.room.power_levels", state_key: "", content: { events_default: 50 } };
+  assert.equal(bridgedRoomKind([create, channel, followerLevels], owner), "followed-channel");
+  assert.equal(bridgedRoomKind([create, channel, { ...followerLevels, content: { events_default: 0 } }], owner), "portal");
+  assert.equal(bridgedRoomKind([create, channel, { ...followerLevels, content: { events_default: 50, invite: 50 } }], owner), "read-only-portal");
 });
 
 test("staff get the kick level only in groups the account administers", async () => {
@@ -158,4 +163,8 @@ test("staff get the kick level only in groups the account administers", async ()
   assert.equal(staffToRaiseForRemoval([group, levels({ [owner]: 95, [anna]: 55 })], owner, [anna]), undefined);
   assert.equal(staffToRaiseForRemoval([group, levels({ [owner]: 0 })], owner, [anna]), undefined);
   assert.equal(staffToRaiseForRemoval([dm, levels({ [owner]: 95 })], owner, [anna]), undefined);
+  const whatsApp = (users, extra = {}) => ({ type: "m.room.power_levels", state_key: "", content: { users, events: { "m.room.power_levels": 50 }, ...extra } });
+  assert.deepEqual(staffToRaiseForRemoval([group, whatsApp({ [owner]: 50 })], owner, [anna]), { level: 50, staff: [anna] });
+  assert.deepEqual(staffToRaiseForRemoval([group, whatsApp({ [owner]: 75 }, { kick: 50, redact: 60 })], owner, [anna]), { level: 60, staff: [anna] });
+  assert.equal(staffToRaiseForRemoval([group, whatsApp({ [owner]: 50 }, { redact: 60 })], owner, [anna]), undefined);
 });

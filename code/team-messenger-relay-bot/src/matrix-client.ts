@@ -351,6 +351,7 @@ const stateSchema = z.array(
       events_default: z.number().optional(),
       invite: z.number().optional(),
       kick: z.number().optional(),
+      redact: z.number().optional(),
       state_default: z.number().optional(),
       name: z.string().optional(),
       membership: z.string().optional(),

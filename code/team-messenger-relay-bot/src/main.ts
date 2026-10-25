@@ -83,6 +83,10 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
       .filter(pair => pair.phone === `+${loginId}`)
       .map(pair => pair.lid);
   },
+  () => {
+    const database = configuration.connection.whatsappBridgeDatabase;
+    return new Map(database ? readWhatsAppLidPhones(database).map(pair => [pair.lid, pair.phone]) : []);
+  },
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),

@@ -61,7 +61,8 @@ Since 2026-10-22 the relay bot also answers Element's people search and
 createRoom (relay bot README, «Element's own buttons»): nginx sends those two
 paths to 127.0.0.1:9020, and `data/appservices/relay-bot.yaml` has a second
 exclusive namespace `@newchat_.*`. Since 2026-10-24 nginx also sends CIRQLE
-Messenger's «Leave group» (`/_matrix/client/unstable/com.cirqle/leave_group`),
+Messenger's «Leave group» (`/_matrix/client/unstable/com.cirqle/leave_group`;
+since VLA-214 also «Make group admin», `/_matrix/client/unstable/com.cirqle/group_admin`),
 and the registration has `receive_ephemeral: true`, so staff read receipts and
 typing reach the bot. tuwunel reads appservice files only on start, so a change
 there needs `docker compose restart tuwunel`.

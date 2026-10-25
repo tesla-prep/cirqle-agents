@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { anotherNumberMessage, heldByAnotherNumber } from "../dist/account-logins.js";
+import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning-client.js";
 import { AppserviceEventWaiter, bridgeAnswer } from "../dist/element-chats/bridge-answers.js";
 import { privateRoomBody } from "../dist/element-chats/client-api-proxy.js";
 import { addMemberOutcome, channelRefusal, ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
@@ -355,3 +356,61 @@ test("Add member of someone already in the group says so without asking the brid
   assert.equal(told[4].reason, "They are already in this group.");
 });
 
+
+test("Make group admin: an admin number the person reads promotes the member and waits for the room to show it", async () => {
+  const member = `@whatsapp_lid-1:${server}`;
+  const { chats, calls } = chatsWith();
+  const group = groupState({ [owner]: 50 });
+  chats.deps.client.roomState = async () => group;
+  let checks = 0;
+  chats.deps.client.stateEvent = async () => ({ users: { [owner]: 50, ...(++checks > 1 ? { [member]: 50 } : {}) } });
+  chats.deps.provisioning.whatsapp.setGroupAdmin = async (asOwner, loginId, change) => calls.push(["admin", asOwner, loginId, change]);
+  await chats.setGroupAdmin(anna, "!group", member, true);
+  assert.deepEqual(calls, [["admin", owner, "14695550000", { room: "!group", participant: member, admin: true }]]);
+  assert.equal(checks, 2);
+});
+
+test("Make group admin refuses what WhatsApp would not do and passes on the bridge's refusal", async () => {
+  const member = `@whatsapp_lid-1:${server}`;
+  const refusal = async (chats, participant = member, admin = true) => {
+    const error = await chats.setGroupAdmin(anna, "!group", participant, admin).then(() => undefined, error => error);
+    assert.ok(error instanceof ElementChatRefusal, String(error));
+    return error;
+  };
+  const notAdmin = chatsWith();
+  notAdmin.chats.deps.client.roomState = async () => groupState({ [owner]: 0 });
+  assert.equal((await refusal(notAdmin.chats)).status, 403);
+
+  const reader = chatsWith({ readers: [] });
+  reader.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
+  assert.equal((await refusal(reader.chats)).status, 403);
+
+  const admin = chatsWith();
+  admin.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
+  assert.match((await refusal(admin.chats, owner)).message, /own admin role/);
+  assert.match((await refusal(admin.chats, anna)).message, /not in this WhatsApp group/);
+  assert.match((await refusal(admin.chats, `@whatsapp_lid-2:${server}`)).message, /not in this WhatsApp group/);
+  admin.chats.deps.client.roomState = async () => groupState({ [owner]: 50 }, "14695551234@s.whatsapp.net");
+  assert.match((await refusal(admin.chats)).message, /Only WhatsApp groups/);
+
+  const failing = chatsWith();
+  failing.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
+  failing.chats.deps.provisioning.whatsapp.setGroupAdmin = async () => {
+    throw new BridgeLoginError("WhatsApp refused (code 403)", false, 502);
+  };
+  const failed = await refusal(failing.chats, member, false);
+  assert.equal(failed.status, 502);
+  assert.match(failed.message, /code 403/);
+});
+
+/** A WhatsApp group with the owner, Anna and one member, and these power levels. */
+function groupState(users, chatId = "120363000000000001@g.us") {
+  const member = userId => ({ type: "m.room.member", state_key: userId, content: { membership: "join" } });
+  return [
+    { type: "m.bridge", state_key: "whatsapp", content: { channel: { id: chatId } } },
+    { type: "m.room.power_levels", state_key: "", content: { users } },
+    member(owner),
+    member(anna),
+    member(`@whatsapp_lid-1:${server}`),
+  ];
+}

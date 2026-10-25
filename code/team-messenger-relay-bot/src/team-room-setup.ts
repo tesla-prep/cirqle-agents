@@ -11,6 +11,7 @@ import {
   type RoomStateEvent,
 } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { contactLids, contactPhonesEventType, contactPhonesUpdates } from "./contact-phones.js";
 import { inboxIdOf, type InboxId, type InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId } from "./learning-center-appservice.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
@@ -91,6 +92,8 @@ export class TeamRoomSetup {
     private readonly respondIo: RespondIoInboxRegistry,
     /** The LIDs WhatsApp gave a login's own number, when the bridge's database says (WhatsApp). */
     private readonly numberLids: (bridge: BridgeName, loginId: string) => string[],
+    /** Every LID → number (E.164) WhatsApp has told the bridge; empty without its database. */
+    private readonly lidPhones: () => ReadonlyMap<string, string>,
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -105,28 +108,34 @@ export class TeamRoomSetup {
   async acceptBridgeInvite(account: ConnectedAccount, room: MatrixRoomId): Promise<void> {
     const readers = await this.readersByOwner();
     const respondIoInboxes = await this.respondIo.inboxes();
-    const privateChat = await this.inRoomQueue(room, async () => {
+    const setUp = await this.inRoomQueue(room, async () => {
       await this.client.join(room, account.ownerId);
       return this.setUp(account, room, readers, respondIoInboxes);
     });
-    if (privateChat) await this.listUnderPeople([privateChat]);
+    if (setUp?.privateChat) await this.listUnderPeople([setUp.privateChat]);
   }
 
   async reconcile(): Promise<void> {
     const readers = await this.readersByOwner();
     const respondIoInboxes = await this.respondIo.inboxes();
     const privateChats: PrivateChatOfReaders[] = [];
+    const phones = this.lidPhones();
     for (const account of await this.registry.list()) {
+      const lids = new Set<string>();
       const invites = await this.client.pendingInvites(account.ownerId);
       for (const [room, inviter] of invites) {
         if (inviter === account.bridge.botId) await this.acceptBridgeInvite(account, room);
       }
       for (const room of await this.client.joinedRooms(account.ownerId)) {
-        const privateChat = await this.inRoomQueue(room, () => this.setUp(account, room, readers, respondIoInboxes)).catch(error =>
+        const setUp = await this.inRoomQueue(room, () => this.setUp(account, room, readers, respondIoInboxes)).catch(error =>
           console.error(`${room}: setup failed`, error instanceof Error ? error.message : error),
         );
-        if (privateChat) privateChats.push(privateChat);
+        if (setUp?.privateChat) privateChats.push(setUp.privateChat);
+        for (const lid of setUp?.lids ?? []) lids.add(lid);
       }
+      await this.listContactPhones(account, lids, phones).catch(error =>
+        console.error(`${account.ownerId}: listing contact numbers failed`, error instanceof Error ? error.message : error),
+      );
       await this.retireNewChatRoom(account).catch(error =>
         console.error(`${account.ownerId}: retiring «➕ Новый чат» failed`, error instanceof Error ? error.message : error),
       );
@@ -198,7 +207,7 @@ export class TeamRoomSetup {
     room: MatrixRoomId,
     readersByOwner: ReadonlyMap<MatrixUserId, ReadonlySet<MatrixUserId>>,
     respondIoInboxes: ReadonlySet<InboxId>,
-  ): Promise<PrivateChatOfReaders | undefined> {
+  ): Promise<{ privateChat?: PrivateChatOfReaders; lids: string[] } | undefined> {
     const state = await this.client.roomState(room, account.ownerId);
     const kind = bridgedRoomKind(state, account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return undefined;
@@ -219,7 +228,22 @@ export class TeamRoomSetup {
     if (kind === "portal") await this.letStaffRemovePeople(room, account.ownerId, state, people);
     if (kind === "space") await this.setUpAccountSpace(account, room, state);
     const services = new Set([learningCenterReaderId(this.team.serverName), respondIo]);
-    return contact ? { room, contact, readers: [...people].filter(userId => !services.has(userId)) } : undefined;
+    const lids = account.bridge.name === "whatsapp" && kind === "portal" ? contactLids(state, this.team.serverName) : [];
+    if (!contact) return { lids };
+    return { privateChat: { room, contact, readers: [...people].filter(userId => !services.has(userId)) }, lids };
+  }
+
+  /** Lists the numbers of the account's LID contacts in the spaces of its logins (contact-phones.ts). */
+  private async listContactPhones(account: ConnectedAccount, lids: ReadonlySet<string>, phones: ReadonlyMap<string, string>): Promise<void> {
+    if (account.bridge.name !== "whatsapp" || !phones.size) return;
+    for (const login of await this.provisioning.whatsapp.logins(account.ownerId)) {
+      if (!login.spaceRoom) continue;
+      const updates = contactPhonesUpdates(await this.client.roomState(login.spaceRoom, account.ownerId), lids, phones);
+      for (const update of updates) {
+        await this.client.sendState(login.spaceRoom, contactPhonesEventType, update.stateKey, update.content, account.ownerId);
+      }
+      if (updates.length) console.log(`${login.spaceRoom}: numbers of ${[...lids].filter(lid => phones.has(lid)).length} contacts listed`);
+    }
   }
 
   /** In a group the account administers, staff get the kick level, so «Удалить из чата» works in Element. */

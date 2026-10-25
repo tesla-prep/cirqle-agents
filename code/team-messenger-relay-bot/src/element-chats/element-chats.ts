@@ -1,11 +1,14 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
+import { z } from "zod";
+
 import { primaryLogin } from "../account-logins.js";
 import {
   BridgeLoginError,
   type BridgeProvisioningClient,
   type ResolvedPerson,
 } from "../account-connection/bridge-provisioning-client.js";
+import type { RoomStateEvent } from "../bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
@@ -96,6 +99,10 @@ const channelNameMaxLength = 100;
 const collectInvitesMs = 3_000;
 /** How long a room handed over to a WhatsApp or Telegram chat stays, so its banner can be read. */
 const keepMovedRoomMs = 60_000;
+/** The bridge gives WhatsApp group admins this power level (the group's creator 75). */
+const whatsAppAdminLevel = 50;
+/** How long «Make group admin» waits for the room to show the new role. */
+const groupAdminShownMs = 20_000;
 
 /**
  * Element's own buttons for new chats, for staff who write through relay:
@@ -338,6 +345,57 @@ export class ElementChats {
     }
     if (!event) throw new ElementChatRefusal("WhatsApp has not answered within a minute. Check the chat list in a while.", 504);
     console.log(`${userId} made ${owner} leave ${room}`);
+  }
+
+  /**
+   * «Make group admin» / «Dismiss as admin» (VLA-214): one of our numbers that
+   * is an admin of the WhatsApp group, and that the person reads, promotes or
+   * demotes `participant` (a member's ghost, or another of our numbers)
+   * through our bridge build, which refuses what WhatsApp would and puts the
+   * new role in the room's power levels. Answers once WhatsApp accepted and the
+   * room shows the role, or after 20 s of not showing it.
+   */
+  async setGroupAdmin(userId: MatrixUserId, room: MatrixRoomId, participant: MatrixUserId, admin: boolean): Promise<void> {
+    const accounts = (await this.accountsReadBy(userId)).filter(account => account.bridge.name === "whatsapp");
+    let state: RoomStateEvent[] = [];
+    const inRoom: ConnectedAccount[] = [];
+    for (const account of accounts) {
+      const accountState = await this.deps.client.roomState(room, account.ownerId).catch(() => undefined);
+      if (!accountState || membershipIn(accountState, account.ownerId) !== "join") continue;
+      state = accountState;
+      inRoom.push(account);
+    }
+    if (!inRoom.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
+    if (!state.find(event => event.type === "m.bridge")?.content.channel?.id?.endsWith("@g.us")) {
+      throw new ElementChatRefusal("Only WhatsApp groups have admins");
+    }
+    if (inRoom.some(account => account.ownerId === participant)) throw new ElementChatRefusal("The number can't change its own admin role");
+    const isWhatsAppMember = participant.startsWith("@whatsapp_") || parseAccountOwnerId(participant, this.deps.serverName)?.bridge === "whatsapp";
+    if (!isWhatsAppMember || membershipIn(state, participant) !== "join") throw new ElementChatRefusal("They are not in this WhatsApp group");
+    const levels = state.find(event => event.type === "m.room.power_levels")?.content;
+    const admins = inRoom.filter(account => userLevel(levels, account.ownerId) >= whatsAppAdminLevel);
+    if (!admins.length) throw new ElementChatRefusal("The number is not an admin of this group", 403);
+    let acting: { account: ConnectedAccount; loginId: string } | undefined;
+    for (const account of admins) {
+      const loginId = await this.connectedLoginId(account);
+      if (loginId) {
+        acting = { account, loginId };
+        break;
+      }
+    }
+    if (!acting) throw new ElementChatRefusal(`${admins[0]!.displayName} is not connected to WhatsApp`, 403);
+    const owner = acting.account.ownerId;
+    await this.deps.provisioning.whatsapp.setGroupAdmin(owner, acting.loginId, { room, participant, admin }).catch((error: Error) => {
+      if (!(error instanceof BridgeLoginError)) throw error;
+      throw new ElementChatRefusal(error.message, [400, 403, 502, 504].includes(error.status) ? error.status : 502);
+    });
+    console.log(`${userId} ${admin ? "made" : "dismissed"} ${participant} ${admin ? "an admin of" : "as admin of"} ${room} through ${owner}`);
+    for (let waited = 0; waited < groupAdminShownMs; waited += 1000) {
+      const levels = powerLevelsSchema.safeParse(await this.deps.client.stateEvent(room, "m.room.power_levels", "", owner).catch(() => undefined));
+      if (levels.success && (userLevel(levels.data, participant) >= whatsAppAdminLevel) === admin) return;
+      await sleep(1000);
+    }
+    console.error(`${room}: the new role of ${participant} is not shown after 20 s`);
   }
 
   /** The room points to `target` in its creator's name, and is emptied a minute later. */
@@ -597,6 +655,16 @@ export function addMemberOutcome(contact: string, member: string, answer: Bridge
   const known = code ? participantRefusals[code] : undefined;
   if (known) return { outcome: "failed", contact, member, ...known };
   return { outcome: "failed", contact, member, error: "failed", message: answer.message ?? answer.internalError ?? "The number could not add them." };
+}
+
+function membershipIn(state: RoomStateEvent[], userId: MatrixUserId): string | undefined {
+  return state.find(event => event.type === "m.room.member" && event.state_key === userId)?.content.membership;
+}
+
+const powerLevelsSchema = z.object({ users: z.record(z.string(), z.number()).optional(), users_default: z.number().optional() });
+
+function userLevel(levels: z.infer<typeof powerLevelsSchema> | undefined, userId: MatrixUserId): number {
+  return levels?.users?.[userId] ?? levels?.users_default ?? 0;
 }
 
 /** The contact's phone number when the bridge knows it. */
