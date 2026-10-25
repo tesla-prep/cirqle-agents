@@ -105,6 +105,12 @@ services:
     mem_limit: 128m
     environment:
       SYGNAL_CONF: /sygnal.yaml
+    # The image's own check runs curl, which the image does not have, so Docker
+    # reports a working Sygnal as unhealthy.
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:5000/health')"]
+      interval: 30s
+      timeout: 5s
     volumes:
       - ./sygnal.yaml:/sygnal.yaml:ro
       - ./data/sygnal:/data:ro
