@@ -33,6 +33,10 @@ services:
       TUWUNEL_WELL_KNOWN__CLIENT: https://matrix.cirqlecirqle.com
       # tuwunel appends " 💕" to every new user's display name by default.
       TUWUNEL_NEW_USER_DISPLAYNAME_SUFFIX: ""
+      # By default a /sync with no news is held for at least 5 s even when the client
+      # asks timeout=0: after a quiet night the app sat 5 s with its list on screen,
+      # but sending and unread counts not ready (element-web CIRQLE.md, «One domain»).
+      TUWUNEL_CLIENT_SYNC_TIMEOUT_MIN: "0"
     volumes:
       - ./data/tuwunel:/var/lib/tuwunel
       - ./data/appservices:/appservices:ro
@@ -41,7 +45,7 @@ services:
 
   mautrix-whatsapp:
     # Our build of v0.2609.0 with WhatsApp channels: github.com/tesla-prep/mautrix-whatsapp (CIRQLE.md).
-    image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-6175e969
+    image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-5486f52a
     restart: unless-stopped
     mem_limit: 512m
     depends_on: [tuwunel]
