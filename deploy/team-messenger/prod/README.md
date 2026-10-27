@@ -8,6 +8,7 @@ deployed by hand as described below.
 | --- | --- | --- |
 | https://chat.cirqlecirqle.com | CIRQLE Messenger, the WhatsApp-style Element where staff read and answer ([tesla-prep/element-web](https://github.com/tesla-prep/element-web), branch `cirqle`, CIRQLE.md): static files in `/opt/team-messenger/prod/element-next/webapp`. Until 2026-10-24 it lived at `/next/`; `/next/...` now answers 301 to the same path here, and `/next/sw.js` serves `nginx/next-sw-unregister.js` (copied to `/opt/team-messenger/prod/element-next/`). The stock Element container (127.0.0.1:8085) is no longer served and stays only as a rollback: put back `/opt/team-messenger/backups/2026-10-24-root-switch/team-messenger.conf` and reload nginx | — |
 | https://matrix.cirqlecirqle.com | Matrix client API (tuwunel, server name `matrix.cirqlecirqle.com`, federation off) | 127.0.0.1:8008 |
+| https://chat.cirqlecirqle.com/_matrix/... | The same client API on CIRQLE Messenger's own domain, since 2026-10-27 (see «One domain») | 127.0.0.1:8008 |
 | https://connect.cirqlecirqle.com/connect/... | Connection page for teachers and WhatsApp numbers; `/api` is not exposed | 127.0.0.1:9020 |
 | https://connect.cirqlecirqle.com/relink/... | Where each WhatsApp phone's macro picks up a pairing code ([setup](../whatsapp-relink-phone.md)) | 127.0.0.1:9020 |
 | https://connect.cirqlecirqle.com/teacher/... | Where a teacher signs in to the Telegram number issued to them | 127.0.0.1:9020 |
@@ -56,6 +57,32 @@ When `nginx/team-messenger.conf` changed, install it too:
 ```sh
 ssh root@87.99.156.47 'cp /opt/team-messenger/prod/nginx/team-messenger.conf /etc/nginx/conf.d/ && nginx -t && systemctl reload nginx'
 ```
+
+### One domain
+
+Since 2026-10-27 CIRQLE Messenger talks to tuwunel at
+`https://chat.cirqlecirqle.com/_matrix` (`base_url` in element-web
+`cirqle/config.json`), on the same domain as the app: one HTTP/2 connection for
+the page and the API and no CORS preflight before each request, which halved
+every round trip to the server. Sessions signed in before move there by
+themselves (`cirqle_moved_homeservers`), with no new sign-in. nginx sends
+`/_matrix/` on chat. to 127.0.0.1:8008 with `Host: matrix.cirqlecirqle.com`, so
+tuwunel sees no difference, and the relay bot's routes are in both server
+blocks. Sign-in stays on matrix.: `/login/sso/redirect` on chat. answers 302 there,
+because tuwunel's sign-in cookie belongs to the host the sign-in starts on and
+Keycloak calls back to matrix.. Push (Sygnal) is unchanged: tuwunel posts to the
+`gateway_url` the pusher was registered with. matrix.cirqlecirqle.com stays as
+it was for the bridges, Element X, FluffyChat and the stock Element.
+
+Rollback: `base_url` back to `https://matrix.cirqlecirqle.com` with
+`"cirqle_moved_homeservers": ["https://chat.cirqlecirqle.com"]` in element-web's
+config.json (sessions move back the same way), deploy, and only then the old nginx
+file.
+
+`TUWUNEL_CLIENT_SYNC_TIMEOUT_MIN: "0"` in compose.yaml: tuwunel otherwise holds a
+`/sync` with nothing new for at least 5 s even when the client asks `timeout=0`,
+so the app's first sync after a quiet night took 5 s. It takes effect with
+`docker compose up -d --no-deps tuwunel` (about 10 s without the messenger).
 
 Since 2026-10-22 the relay bot also answers Element's people search and
 createRoom (relay bot README, «Element's own buttons»): nginx sends those two
