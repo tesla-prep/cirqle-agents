@@ -10,7 +10,35 @@ import {
 const projectSchema = z.object({
   project: z.object({ teamRef: z.string().min(1) }),
   columns: z.array(z.object({ id: z.number(), stateType: z.string() })),
+  assignees: z.array(
+    z.object({
+      userId: z.string().min(1),
+      name: z.string(),
+      username: z.string().nullable(),
+      kind: z.string(),
+    }),
+  ),
 });
+
+type BoardMember = z.infer<typeof projectSchema>["assignees"][number];
+
+function personKey(name: string): string {
+  return name.trim().replace(/^@/, "").toLowerCase().replaceAll("ё", "е");
+}
+
+function boardMemberUserId(
+  members: readonly BoardMember[],
+  assignee: string | null,
+): string | null {
+  if (!assignee) return null;
+  const wanted = personKey(assignee);
+  const matches = members.filter(member =>
+    [member.name, member.name.trim().split(/\s+/)[0], member.username].some(
+      name => name && personKey(name) === wanted,
+    ),
+  );
+  return matches.length === 1 ? (matches[0]?.userId ?? null) : null;
+}
 const issueSchema = z.object({
   identifier: z.string().min(1),
   title: z.string(),
@@ -36,10 +64,11 @@ export class PlanBoard {
     private readonly teamRef: string,
     private readonly backlogColumnId: number,
     private readonly closedColumnIds: ReadonlySet<number>,
+    private readonly members: readonly BoardMember[],
   ) {}
 
   static async open(configuration: PlanBoardConfiguration): Promise<PlanBoard> {
-    const { project, columns } = projectSchema.parse(
+    const { project, columns, assignees } = projectSchema.parse(
       await planRequest(configuration, `/projects/${configuration.projectKey}`),
     );
     const backlog = columns.find(column => column.stateType === "backlog");
@@ -53,6 +82,7 @@ export class PlanBoard {
           .filter(column => ["completed", "canceled"].includes(column.stateType))
           .map(column => column.id),
       ),
+      assignees.filter(assignee => assignee.kind === "member"),
     );
   }
 
@@ -79,6 +109,7 @@ export class PlanBoard {
     const [existing] = z
       .array(issueSchema)
       .parse(await planRequest(this.configuration, `${projectPath}/search?${search}`));
+    const assigneeUserId = boardMemberUserId(this.members, proposal.assignee);
     const issue =
       existing ??
       issueSchema.parse(
@@ -86,8 +117,11 @@ export class PlanBoard {
           method: "POST",
           body: JSON.stringify({
             columnId: this.backlogColumnId,
+            assigneeUserId,
             title: proposal.title,
-            description: planIssueDescription(proposal),
+            description: planIssueDescription(
+              assigneeUserId ? { ...proposal, assignee: null } : proposal,
+            ),
             dueDate: proposal.dueDate,
           }),
         }),

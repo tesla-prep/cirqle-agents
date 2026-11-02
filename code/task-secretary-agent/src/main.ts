@@ -1,10 +1,14 @@
 import { connectTemporalClient } from "@cirqle/orchestration";
-import { WorkflowExecutionAlreadyStartedError } from "@temporalio/client";
-import { Bot } from "grammy";
+import {
+  WorkflowExecutionAlreadyStartedError,
+  type WorkflowHandle,
+} from "@temporalio/client";
+import { Bot, type CallbackQueryContext, type Context } from "grammy";
 
 import {
   TaskSecretaryConfigurationError,
   readIngressConfiguration,
+  type TaskSecretaryIngressConfiguration,
 } from "./config.js";
 import type { TaskProposalDecision } from "./task-proposals.js";
 import {
@@ -18,6 +22,52 @@ import {
 
 const TASK_SECRETARY_WORKFLOW_ID = "task-secretary";
 
+const DECISIONS: Readonly<Record<string, TaskProposalDecision>> = {
+  [TASK_PROPOSAL_CALLBACK_DATA.approve]: "approve",
+  [TASK_PROPOSAL_CALLBACK_DATA.reject]: "reject",
+};
+
+async function handleTaskDecision(
+  context: CallbackQueryContext<Context>,
+  configuration: TaskSecretaryIngressConfiguration,
+  workflow: WorkflowHandle<typeof taskSecretaryWorkflow>,
+): Promise<void> {
+  const decision = DECISIONS[context.callbackQuery.data];
+  const card = context.callbackQuery.message;
+  if (
+    !decision ||
+    !card ||
+    card.chat.type !== "private" ||
+    context.from.id !== configuration.reviewerTelegramUserId
+  ) {
+    await context.answerCallbackQuery({ text: "Нет доступа.", show_alert: true });
+    return;
+  }
+  await context.answerCallbackQuery();
+  const result = await workflow.executeUpdate(decideTaskProposalUpdate, {
+    args: [{ telegramMessageId: card.message_id, decision }],
+    updateId: context.callbackQuery.id,
+  });
+  if (result.kind === "failed") {
+    await context.reply(
+      "Не получилось создать карточку в It's a Plan. Нажмите Approve ещё раз.",
+      { reply_parameters: { message_id: card.message_id } },
+    );
+    return;
+  }
+  await context.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
+  const reply =
+    result.kind === "created"
+      ? `✓ Карточка создана: <a href="${escapeTelegramHtml(result.issue.url)}">${escapeTelegramHtml(result.issue.identifier)}</a>`
+      : result.kind === "rejected"
+        ? "✕ Отклонено, в It's a Plan не попадёт."
+        : "Это предложение уже обработано.";
+  await context.reply(reply, {
+    parse_mode: "HTML",
+    reply_parameters: { message_id: card.message_id },
+  });
+}
+
 async function run(): Promise<void> {
   const configuration = readIngressConfiguration();
   const temporal = await connectTemporalClient(configuration.temporal);
@@ -30,48 +80,13 @@ async function run(): Promise<void> {
   } catch (error) {
     if (!(error instanceof WorkflowExecutionAlreadyStartedError)) throw error;
   }
-  const workflow = temporal.client.workflow.getHandle(TASK_SECRETARY_WORKFLOW_ID);
+  const workflow = temporal.client.workflow.getHandle<typeof taskSecretaryWorkflow>(
+    TASK_SECRETARY_WORKFLOW_ID,
+  );
 
   const bot = new Bot(configuration.telegramBotToken);
-  const decisions: Record<string, TaskProposalDecision> = {
-    [TASK_PROPOSAL_CALLBACK_DATA.approve]: "approve",
-    [TASK_PROPOSAL_CALLBACK_DATA.reject]: "reject",
-  };
-  bot.callbackQuery(Object.keys(decisions), async context => {
-    const decision = decisions[context.callbackQuery.data];
-    const card = context.callbackQuery.message;
-    if (
-      !decision ||
-      !card ||
-      card.chat.type !== "private" ||
-      context.from.id !== configuration.reviewerTelegramUserId
-    ) {
-      await context.answerCallbackQuery({ text: "Нет доступа.", show_alert: true });
-      return;
-    }
-    await context.answerCallbackQuery();
-    const result = await workflow.executeUpdate(decideTaskProposalUpdate, {
-      args: [{ telegramMessageId: card.message_id, decision }],
-      updateId: context.callbackQuery.id,
-    });
-    if (result.kind === "failed") {
-      await context.reply(
-        "Не получилось создать карточку в It's a Plan. Нажмите Approve ещё раз.",
-        { reply_parameters: { message_id: card.message_id } },
-      );
-      return;
-    }
-    await context.editMessageReplyMarkup({ reply_markup: { inline_keyboard: [] } });
-    const reply =
-      result.kind === "created"
-        ? `✓ Карточка создана: <a href="${escapeTelegramHtml(result.issue.url)}">${escapeTelegramHtml(result.issue.identifier)}</a>`
-        : result.kind === "rejected"
-          ? "✕ Отклонено, в It's a Plan не попадёт."
-          : "Это предложение уже обработано.";
-    await context.reply(reply, {
-      parse_mode: "HTML",
-      reply_parameters: { message_id: card.message_id },
-    });
+  bot.callbackQuery(Object.keys(DECISIONS), async context => {
+    await handleTaskDecision(context, configuration, workflow);
   });
   bot.catch(error => {
     console.error("task_secretary_telegram_update_failed", {

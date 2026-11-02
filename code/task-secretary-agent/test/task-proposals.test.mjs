@@ -77,6 +77,29 @@ test("a deadline survives only when its words are in the message", () => {
   assert.equal(invented.dueDate, null);
 });
 
+test("a date that is not on the calendar is dropped before the card is rendered", () => {
+  const [draft] = toTaskProposalDrafts(day, [message], [
+    extracted({ dueDate: "2026-99-99" }),
+  ]);
+  assert.equal(draft.dueDate, null);
+  assert.doesNotThrow(() => renderTaskProposalCard(draft, "America/Chicago"));
+  const [february] = toTaskProposalDrafts(day, [message], [
+    extracted({ dueDate: "2026-02-30" }),
+  ]);
+  assert.equal(february.dueDate, null);
+});
+
+test("two tasks from one message get different proposal keys", () => {
+  const drafts = toTaskProposalDrafts(day, [message], [
+    extracted({}),
+    extracted({ title: "Прислать разбор в чат" }),
+  ]);
+  assert.deepEqual(
+    drafts.map(draft => draft.proposalKey),
+    ["-1003504975912/494/1", "-1003504975912/494/2"],
+  );
+});
+
 test("tasks that point at messages outside this scan are dropped", () => {
   assert.deepEqual(
     toTaskProposalDrafts(day, [message], [extracted({ messageId: 400 })]),
@@ -116,7 +139,7 @@ test("the Plan description names the assignee, quotes the message and ends with 
       "> и пришли в чат",
       "",
       "https://t.me/c/3504975912/494",
-      "[Telegram -1003504975912/494]",
+      "[Telegram -1003504975912/494/1]",
     ].join("\n"),
   );
 });

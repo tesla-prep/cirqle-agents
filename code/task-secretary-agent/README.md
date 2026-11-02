@@ -26,9 +26,13 @@ ingress removes the buttons and replies with the card link or "rejected"
   `list_pages` keyset (`updated_at_iso`, slug) and the last message id seen in
   each chat. A message is considered once. On the first run the cursor starts
   at the workflow start time, so history is not proposed.
-- **No own tables.** Pending proposals, the cursor and rejected task titles
-  live in the workflow state, carried through `continueAsNew` every 48 scans.
-  Rejected titles are remembered for 14 days.
+- **No own tables.** Pending proposals, cards not yet delivered, the cursor
+  and rejected task titles live in the workflow state, carried through
+  `continueAsNew` every 48 scans. Rejected titles are remembered for 14 days.
+- **A failure does not stop the agent.** A failed scan keeps the cursor and is
+  retried on the next scan. A card Telegram did not accept stays in the state
+  and is sent again on the next scan. A failed Approve keeps the proposal and
+  the reviewer is asked to press Approve again.
 - **Duplicates.** Before the model runs, the scan reads the open cards of the
   It's a Plan project and passes their titles, the pending proposals and the
   rejected titles to the model as known tasks; a draft whose normalized title
@@ -37,14 +41,16 @@ ingress removes the buttons and replies with the card link or "rejected"
   current scan. A deadline is kept only when the words the model cites as the
   deadline are in the message; otherwise the card has no deadline. The quote
   on the card is the message text itself, not model output.
-- **Assignee.** The person named in the chat goes into the card description as
-  "Исполнитель: …". The It's a Plan assignee field stays empty: nobody else is
-  a member of the project.
+- **Assignee.** When the person named in the chat is a member of the It's a
+  Plan project (the name, the first name or the username of exactly one
+  `get_project` assignee of kind `member`), the card is assigned to them.
+  Anyone else is named in the description as "Исполнитель: …".
 - **Message links.** Supergroup messages get a `https://t.me/c/…` link.
   Basic groups have no message links in Telegram; their cards show the chat,
   author and time instead.
 - **Approve is idempotent.** Every description ends with a
-  `[Telegram <chat id>/<message id>]` marker. Before creating, the activity
+  `[Telegram <chat id>/<message id>/<task number>]` marker; the task number
+  tells apart several tasks from one message. Before creating, the activity
   searches the project for that marker and returns the existing card if there
   is one, so an activity retry cannot create a second card.
 

@@ -60,23 +60,33 @@ For every task return:
 
 Never invent a deadline or an assignee. Return an empty list when there are no new tasks.`;
 
+function isCalendarDate(value: string | null): value is string {
+  if (value === null || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(value);
+}
+
 export function toTaskProposalDrafts(
   day: ChatDay,
   freshMessages: readonly ChatMessage[],
   tasks: readonly ExtractedTask[],
 ): TaskProposalDraft[] {
   const messages = new Map(freshMessages.map(message => [message.messageId, message]));
+  const tasksPerMessage = new Map<number, number>();
   return tasks.flatMap(task => {
     const message = messages.get(task.messageId);
     const title = task.title.trim();
     if (!message || title === "") return [];
+    const taskNumber = (tasksPerMessage.get(message.messageId) ?? 0) + 1;
+    tasksPerMessage.set(message.messageId, taskNumber);
     const duePhrase = task.duePhrase?.trim().toLowerCase() ?? "";
     const dueNamed =
       duePhrase !== "" &&
       message.text.toLowerCase().includes(duePhrase) &&
-      /^\d{4}-\d{2}-\d{2}$/.test(task.dueDate ?? "");
+      isCalendarDate(task.dueDate);
     return [
       {
+        proposalKey: `${day.chatId}/${message.messageId}/${taskNumber}`,
         chatId: day.chatId,
         chatTitle: day.chatTitle,
         messageId: message.messageId,
@@ -127,6 +137,10 @@ export class TaskExtractor {
         text: message.text,
       })),
     });
+    return toTaskProposalDrafts(day, freshMessages, await this.requestTasks(input));
+  }
+
+  private async requestTasks(input: string): Promise<ExtractedTask[]> {
     const response = await this.credentials.fetch(
       "model_invocation",
       new URL("/v1/responses", this.gbrainUrl),
@@ -157,10 +171,6 @@ export class TaskExtractor {
       .output.flatMap(item => item.content ?? [])
       .find(content => content.type === "output_text")?.text;
     if (text === undefined) throw new Error("Task extraction returned no text.");
-    return toTaskProposalDrafts(
-      day,
-      freshMessages,
-      extractedTasksSchema.parse(JSON.parse(text)).tasks,
-    );
+    return extractedTasksSchema.parse(JSON.parse(text)).tasks;
   }
 }

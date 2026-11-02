@@ -13,6 +13,7 @@ export interface ChatDay {
 }
 
 export interface TaskProposalDraft {
+  proposalKey: string;
   chatId: string;
   chatTitle: string;
   messageId: number;
@@ -74,7 +75,7 @@ export function telegramMessageLink(
 }
 
 export function proposalSourceMarker(
-  proposal: Pick<TaskProposalDraft, "chatId" | "messageId">,
+  proposal: Pick<TaskProposalDraft, "proposalKey">,
 ): string {
-  return `Telegram ${proposal.chatId}/${proposal.messageId}`;
+  return `Telegram ${proposal.proposalKey}`;
 }
