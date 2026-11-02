@@ -45,6 +45,17 @@ export function portalReceiver(state: RoomStateEvent[]): string | undefined {
 }
 
 /**
+ * Whether a bridged chat is the inbox's own: a private chat is the chat of the
+ * login it was opened through, so an owner the bridge also joined to another
+ * login's private chat only sits in it (2026-10-23: «Main #1» in the chats of
+ * «Andrey - Personal»). An inbox with no logins (disconnected) cannot tell and keeps its chats.
+ */
+export function receivesChat(state: RoomStateEvent[], logins: readonly { id: string }[]): boolean {
+  const receiver = portalReceiver(state);
+  return !receiver || !logins.length || logins.some(login => login.id === receiver);
+}
+
+/**
  * The contact of a bridged private chat: the bridge's puppet of the person
  * (`@whatsapp_…` / `@telegram_…`). Undefined for groups and anything else.
  */

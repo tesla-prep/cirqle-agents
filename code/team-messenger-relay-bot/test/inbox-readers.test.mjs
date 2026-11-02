@@ -76,6 +76,7 @@ test("a chat is for the readers of every account joined to it", () => {
  *                  private chat !wa-dm, inbox on for Respond.io -> the same plus @respond-io (groups never get it)
  *   telegram/maria chat !tg   readers: petr, olga (not staff) -> petr, Learning Center; anna removed
  *                  777000 chat                               -> nobody
+ *   whatsapp/main  private chat !wa-other of another login it was joined to -> left as it is
  */
 test("reconcile keeps each inbox's chats to its readers who are staff", async () => {
   const lcReader = user("learning-center");
@@ -100,6 +101,13 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
       },
     ],
     ["!tg", { state: portal, members: new Map([[tgOwner, "join"], [anna, "join"], [lcReader, "join"], [respondIo, "join"]]) }],
+    [
+      "!wa-other",
+      {
+        state: [portal[0], { type: "m.bridge", state_key: "x", content: { "com.beeper.room_type": "dm", channel: { "fi.mau.receiver": "15559999" } } }],
+        members: new Map([[waOwner, "join"], [user("whatsapp_3"), "join"]]),
+      },
+    ],
     ["!codes", { state: [...portal, { type: "m.room.member", state_key: user("telegram_777000"), content: {} }], members: new Map([[tgOwner, "join"], [petr, "join"]]) }],
   ]);
   const accountData = {
@@ -150,6 +158,7 @@ test("reconcile keeps each inbox's chats to its readers who are staff", async ()
   assert.deepEqual(joined("!wa-dm"), [anna, lcReader, petr, respondIo, user("whatsapp_2"), waOwner].sort());
   assert.deepEqual(joined("!tg"), [lcReader, petr, tgOwner].sort());
   assert.deepEqual(joined("!codes"), [tgOwner]);
+  assert.deepEqual(joined("!wa-other"), [user("whatsapp_3"), waOwner].sort());
 });
 
 test("reconcile lists the numbers of a WhatsApp number's LID contacts in its space", async () => {

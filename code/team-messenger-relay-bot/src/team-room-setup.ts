@@ -7,6 +7,7 @@ import {
   bridgedRoomKind,
   portalReceiver,
   privateChatContact,
+  receivesChat,
   staffToRaiseForRemoval,
   type RoomStateEvent,
 } from "./bridged-room-kind.js";
@@ -61,7 +62,8 @@ const relayMarkerSchema = z.object({ login: z.string() });
  * The relay bot is the only bridge admin, so connecting a new account needs no
  * bridge config change, and nothing about relay shows up in the chat itself.
  * Readers are per account (inbox-readers.ts); a chat two accounts share is for
- * both accounts' readers. Spaces (one per account) get the same membership so
+ * both accounts' readers, and a private chat is only for the account whose
+ * login it was opened through (receivesChat). Spaces (one per account) get the same membership so
  * the account shows up in the sidebar. Read-only channels and the owner's
  * management room are left alone. A Telegram account's chat with Telegram
  * itself carries login codes, so everyone but the owner is removed from it.
@@ -212,7 +214,9 @@ export class TeamRoomSetup {
     const kind = bridgedRoomKind(state, account.ownerId);
     if (kind === "other" || kind === "read-only-portal") return undefined;
     if (kind === "portal") {
-      await this.ensureRelay(account, room, state);
+      const logins = await this.provisioning[account.bridge.name].logins(account.ownerId);
+      if (!receivesChat(state, logins)) return undefined;
+      await this.ensureRelay(account, room, state, logins);
       this.portalOwners.set(room, account.ownerId);
     }
     // Learning Center's reader is in every chat a reader can see, so GBrain indexes it.
@@ -280,10 +284,14 @@ export class TeamRoomSetup {
    * Re-done when the account is reconnected under a different login, and in a
    * group when its relay login is logged out and another of the account's logins is in it.
    */
-  private async ensureRelay(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[]): Promise<void> {
+  private async ensureRelay(
+    account: ConnectedAccount,
+    room: MatrixRoomId,
+    state: RoomStateEvent[],
+    logins: readonly BridgeLogin[],
+  ): Promise<void> {
     const marker = relayMarkerSchema.safeParse(await this.client.roomAccountData(room, relayMarker, account.ownerId));
     const currentRelay = marker.success ? marker.data.login : undefined;
-    const logins = await this.provisioning[account.bridge.name].logins(account.ownerId);
     const chat = {
       receiver: portalReceiver(state),
       loginsInChat: this.loginsInChat(account.bridge.name, room),
