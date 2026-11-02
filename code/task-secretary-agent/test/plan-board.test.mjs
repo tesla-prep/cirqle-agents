@@ -12,6 +12,7 @@ const configuration = {
 
 const realFetch = globalThis.fetch;
 let created;
+let members;
 
 function json(body) {
   return new Response(JSON.stringify(body), {
@@ -28,7 +29,7 @@ function fakePlan(url, init) {
       columns: [{ id: 20, stateType: "backlog" }],
       assignees: [
         { userId: "agent-1", name: "Secretary", username: "secretary", kind: "agent" },
-        { userId: "user-liza", name: "Лиза Петрова", username: "liza_p", kind: "member" },
+        ...members,
       ],
     });
   }
@@ -45,8 +46,11 @@ function fakePlan(url, init) {
   throw new Error(`unexpected request ${pathname}`);
 }
 
+const liza = { userId: "user-liza", name: "Лиза Петрова", username: "liza_p", kind: "member" };
+
 beforeEach(() => {
   created = [];
+  members = [liza];
   globalThis.fetch = async (url, init) => fakePlan(url, init);
 });
 
@@ -94,6 +98,20 @@ test("a board member named in the chat is assigned, and the description does not
     ["user-liza", "user-liza"],
   );
   assert.doesNotMatch(created[0].description, /Исполнитель:/);
+});
+
+test("the assignee follows the board members at the moment of Approve", async () => {
+  members = [];
+  const board = await PlanBoard.open(configuration);
+  members = [liza];
+  await board.createIssue(proposal({}));
+  members = [];
+  await board.createIssue(proposal({ proposalKey: "c/4/1" }));
+  assert.deepEqual(
+    created.map(issue => issue.assigneeUserId),
+    ["user-liza", null],
+  );
+  assert.match(created[1].description, /^Исполнитель: Лиза$/m);
 });
 
 test("a person who is not a board member stays only in the description", async () => {

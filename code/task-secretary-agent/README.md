@@ -43,7 +43,8 @@ ingress removes the buttons and replies with the card link or "rejected"
   on the card is the message text itself, not model output.
 - **Assignee.** When the person named in the chat is a member of the It's a
   Plan project (the name, the first name or the username of exactly one
-  `get_project` assignee of kind `member`), the card is assigned to them.
+  `get_project` assignee of kind `member`, read at the moment of Approve), the
+  card is assigned to them.
   Anyone else is named in the description as "Исполнитель: …".
 - **Message links.** Supergroup messages get a `https://t.me/c/…` link.
   Basic groups have no message links in Telegram; their cards show the chat,

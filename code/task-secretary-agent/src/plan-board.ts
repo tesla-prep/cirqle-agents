@@ -39,6 +39,7 @@ function boardMemberUserId(
   );
   return matches.length === 1 ? (matches[0]?.userId ?? null) : null;
 }
+
 const issueSchema = z.object({
   identifier: z.string().min(1),
   title: z.string(),
@@ -64,11 +65,10 @@ export class PlanBoard {
     private readonly teamRef: string,
     private readonly backlogColumnId: number,
     private readonly closedColumnIds: ReadonlySet<number>,
-    private readonly members: readonly BoardMember[],
   ) {}
 
   static async open(configuration: PlanBoardConfiguration): Promise<PlanBoard> {
-    const { project, columns, assignees } = projectSchema.parse(
+    const { project, columns } = projectSchema.parse(
       await planRequest(configuration, `/projects/${configuration.projectKey}`),
     );
     const backlog = columns.find(column => column.stateType === "backlog");
@@ -82,7 +82,6 @@ export class PlanBoard {
           .filter(column => ["completed", "canceled"].includes(column.stateType))
           .map(column => column.id),
       ),
-      assignees.filter(assignee => assignee.kind === "member"),
     );
   }
 
@@ -100,6 +99,17 @@ export class PlanBoard {
       .map(issue => issue.title);
   }
 
+  private async memberUserId(assignee: string | null): Promise<string | null> {
+    if (!assignee) return null;
+    const { assignees } = projectSchema.parse(
+      await planRequest(this.configuration, `/projects/${this.configuration.projectKey}`),
+    );
+    return boardMemberUserId(
+      assignees.filter(member => member.kind === "member"),
+      assignee,
+    );
+  }
+
   async createIssue(proposal: TaskProposalDraft): Promise<CreatedPlanIssue> {
     const projectPath = `/projects/${this.configuration.projectKey}/issues`;
     const search = new URLSearchParams({
@@ -109,7 +119,7 @@ export class PlanBoard {
     const [existing] = z
       .array(issueSchema)
       .parse(await planRequest(this.configuration, `${projectPath}/search?${search}`));
-    const assigneeUserId = boardMemberUserId(this.members, proposal.assignee);
+    const assigneeUserId = existing ? null : await this.memberUserId(proposal.assignee);
     const issue =
       existing ??
       issueSchema.parse(
