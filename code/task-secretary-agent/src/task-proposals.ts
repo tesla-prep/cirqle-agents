@@ -1,0 +1,80 @@
+export interface ChatMessage {
+  messageId: number;
+  sentAt: string;
+  author: string;
+  text: string;
+}
+
+export interface ChatDay {
+  chatId: string;
+  chatTitle: string;
+  chatType: string;
+  messages: ChatMessage[];
+}
+
+export interface TaskProposalDraft {
+  chatId: string;
+  chatTitle: string;
+  messageId: number;
+  messageLink: string | null;
+  sentAt: string;
+  author: string;
+  quote: string;
+  title: string;
+  summary: string;
+  assignee: string | null;
+  dueDate: string | null;
+}
+
+export interface PendingTaskProposal extends TaskProposalDraft {
+  telegramMessageId: number;
+}
+
+export interface RejectedTask {
+  titleKey: string;
+  rejectedAt: string;
+}
+
+export interface QBrainChatCursor {
+  updatedAfter: string;
+  updatedAfterSlug: string;
+  lastMessageIdByChat: Record<string, number>;
+}
+
+export interface CreatedPlanIssue {
+  identifier: string;
+  url: string;
+}
+
+export type TaskProposalDecision = "approve" | "reject";
+
+export type TaskProposalDecisionResult =
+  | { kind: "created"; issue: CreatedPlanIssue }
+  | { kind: "rejected" }
+  | { kind: "missing" }
+  | { kind: "failed" };
+
+export const REJECTED_TASK_MEMORY_MS = 14 * 24 * 60 * 60 * 1_000;
+
+export function taskTitleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replaceAll("ё", "е")
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim();
+}
+
+export function telegramMessageLink(
+  chatId: string,
+  messageId: number,
+): string | null {
+  return chatId.startsWith("-100")
+    ? `https://t.me/c/${chatId.slice(4)}/${messageId}`
+    : null;
+}
+
+export function proposalSourceMarker(
+  proposal: Pick<TaskProposalDraft, "chatId" | "messageId">,
+): string {
+  return `Telegram ${proposal.chatId}/${proposal.messageId}`;
+}

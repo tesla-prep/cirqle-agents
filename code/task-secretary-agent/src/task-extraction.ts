@@ -1,0 +1,166 @@
+import { z } from "zod";
+
+import type { GBrainClientCredentials } from "./gbrain-client-credentials.js";
+import {
+  telegramMessageLink,
+  type ChatDay,
+  type ChatMessage,
+  type TaskProposalDraft,
+} from "./task-proposals.js";
+
+const QUOTE_LIMIT = 1_500;
+
+const extractedTasksSchema = z
+  .object({
+    tasks: z.array(
+      z
+        .object({
+          messageId: z.number().int(),
+          title: z.string(),
+          summary: z.string(),
+          assignee: z.string().nullable(),
+          dueDate: z.string().nullable(),
+          duePhrase: z.string().nullable(),
+        })
+        .strict(),
+    ),
+  })
+  .strict();
+
+type ExtractedTask = z.infer<typeof extractedTasksSchema>["tasks"][number];
+
+const responsesOutputSchema = z.object({
+  output: z.array(
+    z.object({
+      type: z.string(),
+      content: z
+        .array(z.object({ type: z.string(), text: z.string().optional() }))
+        .optional(),
+    }),
+  ),
+});
+
+const extractedTasksJsonSchema = Object.fromEntries(
+  Object.entries(z.toJSONSchema(extractedTasksSchema)).filter(
+    ([keyword]) => keyword !== "$schema",
+  ),
+);
+
+const INSTRUCTIONS = `You read new messages from one CIRQLE work chat and find tasks for the company owner's task board.
+
+A task is a concrete piece of work that someone in the chat asks a person to do, or that a person commits to do. Skip greetings, chit-chat, questions answered in the chat, status reports, work that is already done, and anything that matches a task in knownTasks. Several messages about the same work are one task: use the message that states it best.
+
+For every task return:
+- messageId: the id of the message that states the task;
+- title: a short imperative title in Russian, at most 80 characters;
+- summary: one or two sentences in Russian with what has to be done and the expected result;
+- assignee: the person who has to do it, exactly as the chat names them, or null when nobody is named;
+- dueDate: YYYY-MM-DD only when the message names a deadline, resolved against the message's local date and weekday; otherwise null;
+- duePhrase: the exact words of the message that name that deadline, copied verbatim; null when dueDate is null.
+
+Never invent a deadline or an assignee. Return an empty list when there are no new tasks.`;
+
+export function toTaskProposalDrafts(
+  day: ChatDay,
+  freshMessages: readonly ChatMessage[],
+  tasks: readonly ExtractedTask[],
+): TaskProposalDraft[] {
+  const messages = new Map(freshMessages.map(message => [message.messageId, message]));
+  return tasks.flatMap(task => {
+    const message = messages.get(task.messageId);
+    const title = task.title.trim();
+    if (!message || title === "") return [];
+    const duePhrase = task.duePhrase?.trim().toLowerCase() ?? "";
+    const dueNamed =
+      duePhrase !== "" &&
+      message.text.toLowerCase().includes(duePhrase) &&
+      /^\d{4}-\d{2}-\d{2}$/.test(task.dueDate ?? "");
+    return [
+      {
+        chatId: day.chatId,
+        chatTitle: day.chatTitle,
+        messageId: message.messageId,
+        messageLink: telegramMessageLink(day.chatId, message.messageId),
+        sentAt: message.sentAt,
+        author: message.author,
+        quote: message.text.slice(0, QUOTE_LIMIT),
+        title,
+        summary: task.summary.trim(),
+        assignee: task.assignee?.trim() || null,
+        dueDate: dueNamed ? task.dueDate : null,
+      },
+    ];
+  });
+}
+
+export class TaskExtractor {
+  private readonly localTime: Intl.DateTimeFormat;
+
+  constructor(
+    private readonly gbrainUrl: string,
+    private readonly credentials: GBrainClientCredentials,
+    timeZone: string,
+  ) {
+    this.localTime = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      weekday: "long",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  }
+
+  async extract(
+    day: ChatDay,
+    freshMessages: readonly ChatMessage[],
+    knownTasks: readonly string[],
+  ): Promise<TaskProposalDraft[]> {
+    const input = JSON.stringify({
+      chat: day.chatTitle,
+      knownTasks,
+      messages: freshMessages.map(message => ({
+        messageId: message.messageId,
+        localTime: this.localTime.format(new Date(message.sentAt)),
+        author: message.author,
+        text: message.text,
+      })),
+    });
+    const response = await this.credentials.fetch(
+      "model_invocation",
+      new URL("/v1/responses", this.gbrainUrl),
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "codex",
+          instructions: INSTRUCTIONS,
+          input: [{ role: "user", content: input }],
+          text: {
+            format: {
+              type: "json_schema",
+              name: "chat_tasks",
+              schema: extractedTasksJsonSchema,
+              strict: true,
+            },
+          },
+          store: false,
+        }),
+      },
+    );
+    if (!response.ok) {
+      throw new Error(`Task extraction model request failed with status ${response.status}.`);
+    }
+    const text = responsesOutputSchema
+      .parse(await response.json())
+      .output.flatMap(item => item.content ?? [])
+      .find(content => content.type === "output_text")?.text;
+    if (text === undefined) throw new Error("Task extraction returned no text.");
+    return toTaskProposalDrafts(
+      day,
+      freshMessages,
+      extractedTasksSchema.parse(JSON.parse(text)).tasks,
+    );
+  }
+}
