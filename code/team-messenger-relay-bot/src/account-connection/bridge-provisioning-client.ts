@@ -98,6 +98,11 @@ export class BridgeProvisioningClient {
     return response.results ?? [];
   }
 
+  /** The whole contact list of one login (the number's phone book on WhatsApp). */
+  async contacts(owner: MatrixUserId, loginId: string): Promise<ResolvedPerson[]> {
+    return contactsSchema.parse(await this.call("GET", "/contacts", owner, undefined, loginId)).contacts ?? [];
+  }
+
   /** Creates a group on the network as the owner's account; participants are network ids or ghost Matrix ids. */
   async createGroup(
     owner: MatrixUserId,
@@ -180,6 +185,7 @@ const resolvedPersonSchema = z.object({
 export type ResolvedPerson = z.infer<typeof resolvedPersonSchema>;
 
 const searchResultsSchema = z.object({ results: z.array(resolvedPersonSchema).nullish() });
+const contactsSchema = z.object({ contacts: z.array(resolvedPersonSchema).nullish() });
 
 const createdGroupSchema = z.object({
   id: z.string(),
