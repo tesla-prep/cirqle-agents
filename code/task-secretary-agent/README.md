@@ -30,13 +30,19 @@ ingress removes the buttons and replies with the card link or "rejected"
 - **Voice messages and pictures.** QBrain puts a voice or video transcript and
   a description of a picture or file under the message. The agent passes them
   to the model as the message's attachments; a voice message without text is
-  quoted on the card by its transcript.
+  quoted on the card by its transcript. The quote shows media as plain text
+  ("🎤 голосовое:", "🖼 картинка:", "🎬 видео:", "📎 файл …:") without QBrain's
+  technical labels and markdown headings.
   QBrain adds them asynchronously, so a message with an attachment but no
   transcript or description yet is kept in the cursor (`waitingMediaByChat`)
   and read again once its page shows the transcript or description; it stops
   waiting a day after it was sent (a transcript already on the page is read
   first, so only content that is still missing after a day is given up). Its text, if any, is read right away.
   Only the `Message Timeline` section of the page is read.
+- **Large pages.** QBrain returns a page over 256 KB as windows; the agent
+  reads them one by one along `next_cursor` and joins them. A page whose body
+  cannot be read is skipped with a warning, and the scan goes on with the
+  other pages.
 - **No own tables.** Pending proposals, cards not yet delivered and the
   cursor live in the workflow state, carried through `continueAsNew` every 48
   scans. Reject only removes the proposal; nothing about it is remembered, so
@@ -54,7 +60,11 @@ ingress removes the buttons and replies with the card link or "rejected"
   same work for another person is a new task. Code drops only an exact repeat
   (same title and assignee) within one scan.
 - **Model output is untrusted.** A task must point at a message from the
-  current scan. A deadline is kept only when the words the model cites as the
+  current scan. A deadline is a date by which the work has to be done; the
+  date of an event the work is for ("фотограф на корпоратив 20 ноября") is not
+  one. For a weekday deadline the model gets the dates of the next seven days
+  after the message, so "до вторника" written on a Tuesday is the next week's
+  Tuesday. A deadline is kept only when the words the model cites as the
   deadline are in the message; otherwise the card has no deadline. The quote
   on the card is the message text itself, not model output.
 - **Assignee.** When the person named in the chat is a member of the It's a

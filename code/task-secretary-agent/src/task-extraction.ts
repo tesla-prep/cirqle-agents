@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { GBrainClientCredentials } from "./gbrain-client-credentials.js";
+import { readableAttachments } from "./qbrain-chat-day.js";
 import {
   telegramMessageLink,
   type ChatDay,
@@ -64,8 +65,10 @@ For every task return:
 - title: a short imperative title in Russian, at most 80 characters;
 - summary: one or two sentences in Russian with what has to be done and the expected result;
 - assignee: the person who has to do it, exactly as the chat names them, or null when nobody is named;
-- dueDate: YYYY-MM-DD only when the message names a deadline, resolved against the message's local date and weekday; otherwise null;
+- dueDate: YYYY-MM-DD only when the message names a deadline for this work, the date by which it has to be done ("к пятнице", "до 10 ноября", "by Thursday", "сегодня"); otherwise null;
 - duePhrase: the exact words of the message that name that deadline, copied verbatim; null when dueDate is null.
+
+A date of an event that the work is for (a party, a meeting, a trip, a launch) is not a deadline: "закажи фотографа на корпоратив 20 ноября" has no dueDate, even though the work has to be done before the event. Resolve a date against the message's localTime. For a weekday ("до вторника", "к пятнице", "by Thursday") take the date from the message's nextWeekdays: a weekday that is the message's own weekday means the same weekday next week, not today.
 
 Never invent a deadline or an assignee. Return an empty list when there are no new tasks.`;
 
@@ -102,7 +105,7 @@ export function toTaskProposalDrafts(
         messageLink: telegramMessageLink(day.chatId, message.messageId),
         sentAt: message.sentAt,
         author: message.author,
-        quote: (message.text || message.attachments).slice(0, QUOTE_LIMIT),
+        quote: (message.text || readableAttachments(message.attachments)).slice(0, QUOTE_LIMIT),
         title,
         summary: task.summary.trim(),
         assignee: task.assignee?.trim() || null,
@@ -114,6 +117,7 @@ export function toTaskProposalDrafts(
 
 export class TaskExtractor {
   private readonly localTime: Intl.DateTimeFormat;
+  private readonly localDate: Intl.DateTimeFormat;
 
   constructor(
     private readonly gbrainUrl: string,
@@ -129,6 +133,20 @@ export class TaskExtractor {
       hour: "2-digit",
       minute: "2-digit",
     });
+    this.localDate = new Intl.DateTimeFormat("en-CA", { timeZone });
+  }
+
+  private nextWeekdays(sentAt: string): Record<string, string> {
+    const localDate = Date.parse(`${this.localDate.format(new Date(sentAt))}T00:00:00Z`);
+    return Object.fromEntries(
+      [1, 2, 3, 4, 5, 6, 7].map(days => {
+        const date = new Date(localDate + days * 24 * 60 * 60 * 1_000);
+        return [
+          date.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long" }),
+          date.toISOString().slice(0, 10),
+        ];
+      }),
+    );
   }
 
   async extract(
@@ -142,6 +160,7 @@ export class TaskExtractor {
       messages: freshMessages.map(message => ({
         messageId: message.messageId,
         localTime: this.localTime.format(new Date(message.sentAt)),
+        nextWeekdays: this.nextWeekdays(message.sentAt),
         author: message.author,
         text: message.text,
         ...(message.attachments ? { attachments: message.attachments } : {}),

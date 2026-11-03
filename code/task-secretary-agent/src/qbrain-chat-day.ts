@@ -12,6 +12,36 @@ function unescapeMarkdown(value: string): string {
   return value.replace(/\\(.)/g, "$1");
 }
 
+const ATTACHMENT_LABEL = /^([A-Z][a-z]+(?: [a-z]+)*) \(([^)]*)\):\s*(.*)$/;
+const SUBHEADING = /^#{4,} (.+)$/;
+const SUBHEADINGS: Readonly<Record<string, string>> = {
+  "Visible text": "Текст на картинке:",
+  "Notable details": "Детали:",
+};
+
+function readableLine(line: string): string | undefined {
+  const label = ATTACHMENT_LABEL.exec(line);
+  if (label?.[1] && label[2] !== undefined) {
+    if (label[1].startsWith("Voice")) return "🎤 голосовое:";
+    if (label[1].startsWith("Image")) return "🖼 картинка:";
+    if (label[2] === "transcript") return "🎬 видео:";
+    return label[3] ? `📎 файл ${unescapeMarkdown(label[3])}:` : "📎 вложение:";
+  }
+  if (/^#{1,3} /.test(line) || line.startsWith("- Visual content type:")) return undefined;
+  const subheading = SUBHEADING.exec(line)?.[1];
+  if (subheading) return SUBHEADINGS[subheading] ?? `${subheading}:`;
+  return unescapeMarkdown(line.replace(/\*\*(.+?)\*\*/g, "$1"));
+}
+
+export function readableAttachments(attachments: string): string {
+  return attachments
+    .split("\n")
+    .flatMap(line => readableLine(line) ?? [])
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function withContent(messages: readonly ChatMessage[]): ChatMessage[] {
   return messages
     .map(message => ({

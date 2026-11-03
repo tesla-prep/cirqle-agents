@@ -98,7 +98,9 @@ async function scanChatsForTasks(
     left.slug.localeCompare(right.slug),
   );
   for (const page of pagesInChatOrder) {
-    const day = parseChatDay(await qbrain.readChatDay(page));
+    const markdown = await qbrain.readChatDay(page);
+    if (markdown === undefined) continue;
+    const day = parseChatDay(markdown);
     const { fresh, read, waiting } = messagesToRead(
       day,
       { startedAt: cursor.startedAt, lastMessageIdByChat, waitingMediaByChat },

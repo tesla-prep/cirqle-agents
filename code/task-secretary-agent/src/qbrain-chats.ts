@@ -17,7 +17,13 @@ const chatDayPageSchema = z.object({
   source_id: z.string().min(1),
   updated_at_iso: z.string().min(1),
 });
-const pageBodySchema = z.object({ compiled_truth: z.string() });
+const pageBodySchema = z.union([
+  z.object({ compiled_truth: z.string() }),
+  z.object({
+    window: z.object({ text: z.string(), byte_start: z.number(), byte_end: z.number() }),
+    next_cursor: z.string().nullish(),
+  }),
+]);
 
 export interface ChatDayPage {
   sourceId: string;
@@ -91,15 +97,32 @@ export class QBrainChats {
     }
   }
 
-  async readChatDay(page: ChatDayPage): Promise<string> {
-    return pageBodySchema.parse(
-      JSON.parse(
-        await this.callTool("get_page", {
-          slug: page.slug,
-          source_id: page.sourceId,
-        }),
-      ),
-    ).compiled_truth;
+  async readChatDay(page: ChatDayPage): Promise<string | undefined> {
+    const parts: string[] = [];
+    let cursor: string | undefined;
+    let nextByte = 0;
+    for (;;) {
+      const body = pageBodySchema.safeParse(
+        JSON.parse(
+          await this.callTool("get_page", {
+            slug: page.slug,
+            source_id: page.sourceId,
+            ...(cursor ? { cursor } : {}),
+          }),
+        ),
+      );
+      if (body.success && "compiled_truth" in body.data && !cursor) {
+        return body.data.compiled_truth;
+      }
+      if (!body.success || !("window" in body.data) || body.data.window.byte_start !== nextByte) {
+        console.warn(`Skipping QBrain page ${page.slug}: its body could not be read.`);
+        return undefined;
+      }
+      parts.push(body.data.window.text);
+      nextByte = body.data.window.byte_end;
+      cursor = body.data.next_cursor ?? undefined;
+      if (!cursor) return parts.join("");
+    }
   }
 
   async close(): Promise<void> {
