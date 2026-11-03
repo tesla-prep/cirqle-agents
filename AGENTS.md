@@ -104,6 +104,7 @@ contracts, not business behavior.
 | `code/crm-agent` | CRM outcomes from approved agents plus conversational HubSpot requests over Telegram and MCP | `main.ts` ingress and `worker-main.ts` worker | `crm.update` is narrow; `crm.converse` can expose HubSpot writes and is for approved people only |
 | `code/stripe-payment-links-agent` | Conversational Stripe access through Telegram and `ask_stripe` MCP, including Payment Link creation when allowed | `main.ts` ingress and `worker-main.ts` worker | The restricted Stripe key and employee registry grants are the authorization boundary |
 | `code/customer-facing-agent` | Respond.io Reception, Sales, and Customer Support routing and replies | one `main.ts` process containing HTTP ingress and Temporal worker | Human takeover, identity binding, grounded content, and rollout flags are fail-closed safety boundaries |
+| `code/task-secretary-agent` | Task proposals for Andrey from QBrain work chats: a Telegram card with Approve/Reject, Approve creates an It's a Plan card | `main.ts` ingress and `worker-main.ts` worker | Nothing is created in It's a Plan without the reviewer's button; the GBrain client is read-only and granted to work chats only |
 | `code/team-messenger-relay-bot` | Team access to CIRQLE's WhatsApp numbers and teachers' Telegram accounts through Matrix (tuwunel + mautrix bridges): the connection page and Directory API for linking accounts, relay mode in each bridged chat, staff membership, and the pool of school Telegram numbers issued to teachers | one `main.ts`: Matrix appservice plus the connection page, the teachers' sign-in page and `/api` on a second port | Staff list (set from Directory) decides who sees chats; the relay bot is the only bridge admin; connection links are signed per account; `/api` needs the admin token; bridge encryption stays off so chats can be exported; pool numbers' service sessions and cloud passwords are sealed with `TEAM_MESSENGER_TELEGRAM_SECRETS_KEY` |
 | `code/team-messenger-respond-io` | Respond.io Custom Channel for the private chats of the WhatsApp numbers switched on in Directory: customer messages, staff and phone replies as echoes, delivery and read statuses to Respond.io; managers' replies back out through relay | one `main.ts`: appservice `respond-io` plus `/respond-io/message` and signed file links on one port | Never groups; the relay bot decides which chats `@respond-io` is in (per-inbox switch from Directory, off by default); chat files only through expiring signed links; channel API tokens only in the server env |
 
@@ -131,6 +132,8 @@ Each agent directory owns its own:
   (`local/`) and the production stack on cirqle-vps-misc (`prod/`, deployed by
   hand with rsync and docker compose; no GitHub workflow), including the
   Respond.io adapter.
+- `deploy/task-secretary-agent/` holds the Task Secretary systemd units; it is
+  deployed by hand (see its README), with no GitHub workflow.
 - `deploy/invoice-email-agent/` deploys Jeff's ingress, worker and scheduler
   into their own release root with systemd and rollback.
 - Other `deploy/<agent>/` directories contain systemd units for their processes.
@@ -269,6 +272,7 @@ Available root workspace suffixes are:
 - `crm-agent`
 - `stripe-payment-links-agent`
 - `customer-facing-agent`
+- `task-secretary-agent`
 - `team-messenger-relay-bot`
 
 Run isolated tests when the workspace has them:
@@ -278,6 +282,7 @@ npm test --workspace @cirqle/invoice-agent
 npm test --workspace @cirqle/crm-agent
 npm test --workspace @cirqle/stripe-payment-links-agent
 npm test --workspace @cirqle/customer-facing-agent
+npm test --workspace @cirqle/task-secretary-agent
 npm test --workspace @cirqle/team-messenger-relay-bot
 ```
 

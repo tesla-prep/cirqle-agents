@@ -76,6 +76,17 @@
         "src/**/*.ts"
       ]
     },
+    "code/task-secretary-agent": {
+      "entry": [
+        "src/main.ts",
+        "src/worker-main.ts",
+        "src/temporal/workflows.ts",
+        "test/*.test.mjs"
+      ],
+      "project": [
+        "src/**/*.ts"
+      ]
+    },
     "code/team-messenger-relay-bot": {
       "entry": [
         "src/main.ts",
