@@ -282,6 +282,21 @@ is no longer lost.
 
 Messages staff see from these buttons are in English, like CIRQLE Messenger.
 
+## Phone book
+
+CIRQLE Messenger's «New chat» lists the whole phone book of the number staff
+write from (VLA-756), the same @newchat_… users the search offers:
+
+```text
+POST /_matrix/client/unstable/com.cirqle/phone_book {"network": "whatsapp", "account": "wa-e7d32330"}  (nginx ──> relay bot, the person's token)
+  ──> the person reads the inbox and its number is connected (otherwise 403 / 400 with a message)
+  ──> bridge GET /_matrix/provision/v3/contacts?user_id=<owner>&login_id=<login>
+  ──> 200 {"contacts": [{"user_id": "@newchat_whatsapp_wa-e7d32330_lid-…", "name": "Anna Petrova", "number": "+14695551234"}]}
+```
+
+`name` is the bridge's name for the contact (the phone book's, on our WhatsApp
+build), else the number; the client sorts and filters the list itself.
+
 ## Leaving a group
 
 CIRQLE Messenger's «Leave group» makes the number leave the WhatsApp group for

@@ -18,6 +18,9 @@ import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./ele
  *   POST /_matrix/client/unstable/com.cirqle/leave_group  {"room_id"}: the number leaves the WhatsApp
  *                                                  group for everyone (ElementChats.leaveGroup);
  *                                                  200 {} or an error with a message for people
+ *   POST /_matrix/client/unstable/com.cirqle/phone_book  {"network", "account"}: the whole phone book of one
+ *                                                  inbox the person reads, {"contacts": [{"user_id", "name", "number"}]},
+ *                                                  as the @newchat_… users the search offers (ElementChats.phoneBook)
  *   POST /_matrix/client/unstable/com.cirqle/group_admin  {"room_id", "user_id", "admin"}: one of our numbers
  *                                                  that is an admin of the WhatsApp group makes the member
  *                                                  an admin or dismisses them (ElementChats.setGroupAdmin)
@@ -63,6 +66,19 @@ export async function handleClientApi(
       reply(response, 200, "{}");
     } catch (error) {
       refuse(response, error as Error, `group admin ${change.admin} for ${change.user_id} in ${change.room_id} by ${userId}`);
+    }
+    return;
+  }
+  if (path === phoneBookPath) {
+    const inbox = phoneBookSchema.safeParse(JSON.parse(body)).data;
+    if (!inbox) {
+      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "network and account are required" }));
+      return;
+    }
+    try {
+      reply(response, 200, JSON.stringify({ contacts: await options.chats.phoneBook(userId, inbox.network, inbox.account) }));
+    } catch (error) {
+      refuse(response, error as Error, `phone book of ${inbox.network}/${inbox.account} for ${userId}`);
     }
     return;
   }
@@ -119,6 +135,8 @@ export async function handleClientApi(
 
 const leaveGroupPath = "/_matrix/client/unstable/com.cirqle/leave_group";
 const groupAdminPath = "/_matrix/client/unstable/com.cirqle/group_admin";
+const phoneBookPath = "/_matrix/client/unstable/com.cirqle/phone_book";
+const phoneBookSchema = z.object({ network: z.enum(["whatsapp", "telegram"]), account: z.string() });
 const groupAdminSchema = z.object({ room_id: z.string().startsWith("!"), user_id: z.string().startsWith("@"), admin: z.boolean() });
 
 /** A refusal is shown to the person as is; anything else is logged and answered in general terms. */

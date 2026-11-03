@@ -3,11 +3,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { z } from "zod";
 
 import { primaryLogin } from "../account-logins.js";
-import {
-  BridgeLoginError,
-  type BridgeProvisioningClient,
-  type ResolvedPerson,
-} from "../account-connection/bridge-provisioning-client.js";
+import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import type { RoomStateEvent } from "../bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
@@ -27,10 +23,13 @@ import {
   contactIdentifier,
   newChatUserId,
   newChatUserName,
+  numberOf,
   parseNewChatUserId,
   personIdentifier,
+  phoneBookEntry,
   puppetContact,
   type NewChatUser,
+  type PhoneBookEntry,
 } from "./new-chat-users.js";
 
 /** One row of Element's people search. */
@@ -184,6 +183,13 @@ export class ElementChats {
       contacts.push([contact(contactIdentifier(bridge, person.id)), newChatUserName(person.name || number || person.id, number, account.displayName)]);
     }
     return contacts;
+  }
+
+  /** The whole phone book of one inbox the person reads, as the @newchat_… users the search offers. */
+  async phoneBook(userId: MatrixUserId, bridge: BridgeName, accountName: string): Promise<PhoneBookEntry[]> {
+    const { account, loginId } = await this.connectedInbox(userId, bridge, accountName);
+    const people = await this.deps.provisioning[bridge].contacts(account.ownerId, loginId);
+    return people.flatMap(person => phoneBookEntry(bridge, accountName, person, this.deps.serverName) ?? []);
   }
 
   /**
@@ -589,9 +595,12 @@ export class ElementChats {
     if (contacts.some(contact => contact.bridge !== first.bridge || contact.accountName !== first.accountName)) {
       throw new ElementChatRefusal("Everyone must be from the same number");
     }
-    const account = (await this.accountsReadBy(userId)).find(
-      entry => entry.bridge.name === first.bridge && entry.accountName === first.accountName,
-    );
+    return this.connectedInbox(userId, first.bridge, first.accountName);
+  }
+
+  /** One inbox `userId` reads, with the login it writes from. */
+  private async connectedInbox(userId: MatrixUserId, bridge: BridgeName, accountName: string): Promise<{ account: ConnectedAccount; loginId: string }> {
+    const account = (await this.accountsReadBy(userId)).find(entry => entry.bridge.name === bridge && entry.accountName === accountName);
     if (!account) throw new ElementChatRefusal("You don't have access to this number", 403);
     const loginId = await this.connectedLoginId(account);
     if (!loginId) throw new ElementChatRefusal(`${account.displayName} is not connected`);
@@ -665,11 +674,4 @@ const powerLevelsSchema = z.object({ users: z.record(z.string(), z.number()).opt
 
 function userLevel(levels: z.infer<typeof powerLevelsSchema> | undefined, userId: MatrixUserId): number {
   return levels?.users?.[userId] ?? levels?.users_default ?? 0;
-}
-
-/** The contact's phone number when the bridge knows it. */
-function numberOf(bridge: BridgeName, person: ResolvedPerson): string | undefined {
-  const phone = person.identifiers?.find(identifier => identifier.startsWith("tel:"))?.slice(4);
-  if (phone) return phone;
-  return bridge === "whatsapp" && /^\d{7,15}$/.test(person.id) ? `+${person.id}` : undefined;
 }

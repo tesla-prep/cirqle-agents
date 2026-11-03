@@ -1,3 +1,4 @@
+import type { ResolvedPerson } from "../account-connection/bridge-provisioning-client.js";
 import type { BridgeName, MatrixUserId } from "../matrix-ids.js";
 
 /**
@@ -62,10 +63,37 @@ export function puppetContact(userId: string, serverName: string): { bridge: Bri
 
 /** What staff see in the search: the contact, then the inbox it would be written from. */
 export function newChatUserName(contact: string, number: string | undefined, inboxName: string): string {
-  // The WhatsApp bridge names its contacts "Anna (WA)"; the inbox already says which messenger.
-  const name = contact.replace(/\s*\(WA\)$/, "");
+  const name = withoutMessenger(contact);
   const person = number && name !== number ? `${name}, ${number}` : name;
   return `${person} · ${inboxName}`;
+}
+
+/** A contact in the phone book of an inbox, as CIRQLE Messenger lists it under «New chat». */
+export interface PhoneBookEntry {
+  user_id: MatrixUserId;
+  /** The name the number's phone book gives them, else their number. */
+  name: string;
+  number?: string;
+}
+
+export function phoneBookEntry(bridge: BridgeName, accountName: string, person: ResolvedPerson, serverName: string): PhoneBookEntry | undefined {
+  const user_id = newChatUserId({ bridge, accountName, identifier: contactIdentifier(bridge, person.id) }, serverName);
+  if (!user_id) return undefined;
+  const number = numberOf(bridge, person);
+  const name = withoutMessenger(person.name || number || person.id);
+  return number ? { user_id, name, number } : { user_id, name };
+}
+
+/** The contact's phone number when the bridge knows it. */
+export function numberOf(bridge: BridgeName, person: ResolvedPerson): string | undefined {
+  const phone = person.identifiers?.find(identifier => identifier.startsWith("tel:"))?.slice(4);
+  if (phone) return phone;
+  return bridge === "whatsapp" && /^\d{7,15}$/.test(person.id) ? `+${person.id}` : undefined;
+}
+
+/** The WhatsApp bridge names its contacts "Anna (WA)"; the inbox already says which messenger. */
+function withoutMessenger(name: string): string {
+  return name.replace(/\s*\(WA\)$/, "");
 }
 
 /**
