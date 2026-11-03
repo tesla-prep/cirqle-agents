@@ -34,7 +34,8 @@ ingress removes the buttons and replies with the card link or "rejected"
   QBrain adds them asynchronously, so a message with an attachment but no
   transcript or description yet is kept in the cursor (`waitingMediaByChat`)
   and read again once its page shows the transcript or description; it stops
-  waiting a day after it was sent. Its text, if any, is read right away.
+  waiting a day after it was sent (a transcript already on the page is read
+  first, so only content that is still missing after a day is given up). Its text, if any, is read right away.
   Only the `Message Timeline` section of the page is read.
 - **No own tables.** Pending proposals, cards not yet delivered and the
   cursor live in the workflow state, carried through `continueAsNew` every 48

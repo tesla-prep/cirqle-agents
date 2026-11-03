@@ -92,7 +92,7 @@ async function scanChatsForTasks(
   const knownTasks = [...(await plan.listOpenTasks()), ...undecided];
   const now = Date.now();
   const lastMessageIdByChat = { ...cursor.lastMessageIdByChat };
-  const waitingMediaByChat = unexpired(cursor.waitingMediaByChat, now);
+  const waitingMediaByChat = { ...cursor.waitingMediaByChat };
   const drafts: TaskProposalDraft[] = [];
   const pagesInChatOrder = [...pages].sort((left, right) =>
     left.slug.localeCompare(right.slug),

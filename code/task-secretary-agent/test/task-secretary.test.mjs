@@ -457,3 +457,45 @@ test("media that never gets a transcript or analysis stops waiting after a day",
   const result = await activities.scanChatsForTasks({ cursor, knownTasks: [] });
   assert.deepEqual(result.cursor.waitingMediaByChat["-1001"].map(media => media.messageId), [11]);
 });
+
+test("a transcript that is ready more than a day later is still read before the wait is dropped", async () => {
+  const sent = new Date(Date.now() - 25 * 60 * 60 * 1_000);
+  const date = sent.toISOString().slice(0, 10);
+  const time = sent.toISOString().slice(11, 19);
+  const page = mediaPage([
+    voice(10, "Лиза, подготовь разбор к пятнице").replace("10:00:00", time),
+  ]).replaceAll("2026-11-03", date);
+  const seen = [];
+  const activities = createTaskSecretaryActivities({
+    qbrain: {
+      async listChatDaysUpdatedAfter() {
+        return [{ sourceId: "tg-work", slug: `chats/work/${date}`, updatedAt: new Date().toISOString() }];
+      },
+      async readChatDay() {
+        return page;
+      },
+    },
+    extractor: {
+      async extract(day, fresh) {
+        seen.push(fresh.map(message => message.messageId));
+        return [];
+      },
+    },
+    plan: { async listOpenTasks() { return []; } },
+    telegram: {},
+    reviewerTelegramUserId: 1,
+    timeZone: "UTC",
+  });
+  const result = await activities.scanChatsForTasks({
+    cursor: {
+      startedAt: "2026-11-01T09:00:00.000Z",
+      updatedAfter: "2026-11-01T09:00:00.000Z",
+      updatedAfterSlug: "",
+      lastMessageIdByChat: { "-1001": 11 },
+      waitingMediaByChat: { "-1001": [{ messageId: 10, sentAt: sent.toISOString() }] },
+    },
+    knownTasks: [],
+  });
+  assert.deepEqual(seen, [[10]]);
+  assert.deepEqual(result.cursor.waitingMediaByChat, {});
+});
