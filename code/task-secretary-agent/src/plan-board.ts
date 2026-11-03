@@ -4,6 +4,7 @@ import type { PlanBoardConfiguration } from "./config.js";
 import {
   proposalSourceMarker,
   type CreatedPlanIssue,
+  type KnownTask,
   type TaskProposalDraft,
 } from "./task-proposals.js";
 
@@ -46,6 +47,22 @@ const issueSchema = z.object({
   columnId: z.number(),
 });
 
+const openIssueSchema = issueSchema.extend({
+  id: z.number(),
+  assigneeUserId: z.string().nullable(),
+  dueDate: z.string().nullable(),
+});
+const issueDescriptionSchema = z.object({ description: z.string().nullable() });
+
+const SUMMARY_LIMIT = 300;
+
+function knownTaskFromDescription(description: string): Pick<KnownTask, "assignee" | "summary"> {
+  return {
+    assignee: /^Исполнитель: (.+)$/m.exec(description)?.[1]?.trim() ?? null,
+    summary: (description.split("\n\n")[0] ?? "").trim().slice(0, SUMMARY_LIMIT),
+  };
+}
+
 export function planIssueDescription(proposal: TaskProposalDraft): string {
   return [
     proposal.summary,
@@ -85,18 +102,35 @@ export class PlanBoard {
     );
   }
 
-  async listOpenIssueTitles(): Promise<string[]> {
+  async listOpenTasks(): Promise<KnownTask[]> {
     const issues = z
-      .array(issueSchema)
+      .array(openIssueSchema)
       .parse(
         await planRequest(
           this.configuration,
           `/projects/${this.configuration.projectKey}/issues?limit=500`,
         ),
-      );
-    return issues
-      .filter(issue => !this.closedColumnIds.has(issue.columnId))
-      .map(issue => issue.title);
+      )
+      .filter(issue => !this.closedColumnIds.has(issue.columnId));
+    if (issues.length === 0) return [];
+    const { assignees } = projectSchema.parse(
+      await planRequest(this.configuration, `/projects/${this.configuration.projectKey}`),
+    );
+    const names = new Map(assignees.map(assignee => [assignee.userId, assignee.name]));
+    return await Promise.all(
+      issues.map(async issue => {
+        const { description } = issueDescriptionSchema.parse(
+          await planRequest(this.configuration, `/issues/${issue.id}`),
+        );
+        const described = knownTaskFromDescription(description ?? "");
+        return {
+          title: issue.title,
+          assignee: (issue.assigneeUserId && names.get(issue.assigneeUserId)) || described.assignee,
+          dueDate: issue.dueDate,
+          summary: described.summary,
+        };
+      }),
+    );
   }
 
   private async memberUserId(assignee: string | null): Promise<string | null> {

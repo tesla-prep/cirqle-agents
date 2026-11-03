@@ -1,4 +1,5 @@
 import {
+  knownTask,
   taskTitleKey,
   type PendingTaskProposal,
   type QBrainChatCursor,
@@ -22,6 +23,7 @@ export interface TaskProposalDecisionInput {
 export function initialTaskSecretaryState(now: number): TaskSecretaryState {
   return {
     cursor: {
+      startedAt: new Date(now).toISOString(),
       updatedAfter: new Date(now).toISOString(),
       updatedAfterSlug: "",
       lastMessageIdByChat: {},
@@ -69,7 +71,7 @@ export class TaskSecretary {
     try {
       const result = await this.activities.scanChatsForTasks({
         cursor: this.state.cursor,
-        knownTaskTitles: [...this.knownTitleKeys()],
+        knownTasks: [...this.state.pending, ...this.state.unsent].map(knownTask),
       });
       this.state.cursor = result.cursor;
       this.queue(result.drafts);
@@ -79,16 +81,10 @@ export class TaskSecretary {
     await this.deliverUnsent();
   }
 
-  private knownTitleKeys(): Set<string> {
-    return new Set(
-      [...this.state.pending, ...this.state.unsent].map(task => taskTitleKey(task.title)),
-    );
-  }
-
   private queue(drafts: readonly TaskProposalDraft[]): void {
-    const known = this.knownTitleKeys();
+    const known = new Set<string>();
     for (const draft of drafts) {
-      const key = taskTitleKey(draft.title);
+      const key = `${taskTitleKey(draft.title)}/${taskTitleKey(draft.assignee ?? "")}`;
       if (known.has(key)) continue;
       known.add(key);
       this.state.unsent.push(draft);

@@ -5,6 +5,7 @@ import {
   telegramMessageLink,
   type ChatDay,
   type ChatMessage,
+  type KnownTask,
   type TaskProposalDraft,
 } from "./task-proposals.js";
 
@@ -48,7 +49,15 @@ const extractedTasksJsonSchema = Object.fromEntries(
 
 const INSTRUCTIONS = `You read new messages from one CIRQLE work chat and find tasks for the company owner's task board.
 
-A task is a concrete piece of work that someone in the chat asks a person to do, or that a person commits to do. Skip greetings, chit-chat, questions answered in the chat, status reports, work that is already done, and anything that matches a task in knownTasks. Several messages about the same work are one task: use the message that states it best.
+A task is a concrete piece of work that someone in the chat asks a person to do, or that a person commits to do. Skip greetings, chit-chat, questions answered in the chat, status reports and work that is already done. Several messages about the same work are one task: use the message that states it best.
+
+A message may have attachments: QBrain's transcript of a voice message or video, or its description of a picture or a file. A voice transcript is the author's own words: find tasks in it as in text. A picture description is context for the message; propose a task from a picture alone only when it clearly asks someone to do work.
+
+knownTasks are tasks that are already open on the board or already waiting for the owner's decision; each has a title, an assignee, a dueDate and a summary. Compare by meaning, not by wording:
+- the same work for the same person as a known task is a duplicate: skip it, even when it is phrased differently;
+- the same work for a different person is a new task: return it;
+- a question about a known task, a reminder, or a new deadline or detail for it is not a new task: skip it;
+- when a known task or the new one has no assignee, decide from the work and the chat whether it is the same task.
 
 For every task return:
 - messageId: the id of the message that states the task;
@@ -82,7 +91,7 @@ export function toTaskProposalDrafts(
     const duePhrase = task.duePhrase?.trim().toLowerCase() ?? "";
     const dueNamed =
       duePhrase !== "" &&
-      message.text.toLowerCase().includes(duePhrase) &&
+      `${message.text}\n${message.attachments}`.toLowerCase().includes(duePhrase) &&
       isCalendarDate(task.dueDate);
     return [
       {
@@ -93,7 +102,7 @@ export function toTaskProposalDrafts(
         messageLink: telegramMessageLink(day.chatId, message.messageId),
         sentAt: message.sentAt,
         author: message.author,
-        quote: message.text.slice(0, QUOTE_LIMIT),
+        quote: (message.text || message.attachments).slice(0, QUOTE_LIMIT),
         title,
         summary: task.summary.trim(),
         assignee: task.assignee?.trim() || null,
@@ -125,7 +134,7 @@ export class TaskExtractor {
   async extract(
     day: ChatDay,
     freshMessages: readonly ChatMessage[],
-    knownTasks: readonly string[],
+    knownTasks: readonly KnownTask[],
   ): Promise<TaskProposalDraft[]> {
     const input = JSON.stringify({
       chat: day.chatTitle,
@@ -135,6 +144,7 @@ export class TaskExtractor {
         localTime: this.localTime.format(new Date(message.sentAt)),
         author: message.author,
         text: message.text,
+        ...(message.attachments ? { attachments: message.attachments } : {}),
       })),
     });
     return toTaskProposalDrafts(day, freshMessages, await this.requestTasks(input));

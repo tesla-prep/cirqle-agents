@@ -5,8 +5,9 @@ import { parseChatDay } from "../qbrain-chat-day.js";
 import type { QBrainChats } from "../qbrain-chats.js";
 import type { TaskExtractor } from "../task-extraction.js";
 import {
-  taskTitleKey,
+  knownTask,
   type CreatedPlanIssue,
+  type KnownTask,
   type QBrainChatCursor,
   type TaskProposalDraft,
 } from "../task-proposals.js";
@@ -14,7 +15,7 @@ import { sendTaskProposalCard } from "../telegram-cards.js";
 
 interface ChatScanInput {
   cursor: QBrainChatCursor;
-  knownTaskTitles: string[];
+  knownTasks: KnownTask[];
 }
 
 interface ChatScanResult {
@@ -39,13 +40,12 @@ interface TaskSecretaryDependencies {
 
 async function scanChatsForTasks(
   { qbrain, extractor, plan }: TaskSecretaryDependencies,
-  { cursor, knownTaskTitles }: ChatScanInput,
+  { cursor, knownTasks: undecided }: ChatScanInput,
 ): Promise<ChatScanResult> {
   const pages = await qbrain.listChatDaysUpdatedAfter(cursor);
   const last = pages.at(-1);
   if (!last) return { cursor, drafts: [] };
-  const knownTasks = [...(await plan.listOpenIssueTitles()), ...knownTaskTitles];
-  const knownKeys = new Set(knownTasks.map(taskTitleKey));
+  const knownTasks = [...(await plan.listOpenTasks()), ...undecided];
   const lastMessageIdByChat = { ...cursor.lastMessageIdByChat };
   const drafts: TaskProposalDraft[] = [];
   const pagesInChatOrder = [...pages].sort((left, right) =>
@@ -56,7 +56,7 @@ async function scanChatsForTasks(
     const lastSeen = lastMessageIdByChat[day.chatId];
     const fresh = day.messages.filter(message =>
       lastSeen === undefined
-        ? message.sentAt > cursor.updatedAfter
+        ? Date.parse(message.sentAt) > Date.parse(cursor.startedAt)
         : message.messageId > lastSeen,
     );
     if (fresh.length === 0) continue;
@@ -65,10 +65,12 @@ async function scanChatsForTasks(
       ...fresh.map(message => message.messageId),
     );
     const extracted = await extractor.extract(day, fresh, knownTasks);
-    drafts.push(...extracted.filter(draft => !knownKeys.has(taskTitleKey(draft.title))));
+    drafts.push(...extracted);
+    knownTasks.push(...extracted.map(knownTask));
   }
   return {
     cursor: {
+      startedAt: cursor.startedAt,
       updatedAfter: last.updatedAt,
       updatedAfterSlug: last.slug,
       lastMessageIdByChat,

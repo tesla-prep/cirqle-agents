@@ -3,6 +3,7 @@ export interface ChatMessage {
   sentAt: string;
   author: string;
   text: string;
+  attachments: string;
 }
 
 export interface ChatDay {
@@ -27,11 +28,28 @@ export interface TaskProposalDraft {
   dueDate: string | null;
 }
 
+export interface KnownTask {
+  title: string;
+  assignee: string | null;
+  dueDate: string | null;
+  summary: string;
+}
+
+export function knownTask(proposal: TaskProposalDraft): KnownTask {
+  return {
+    title: proposal.title,
+    assignee: proposal.assignee,
+    dueDate: proposal.dueDate,
+    summary: proposal.summary,
+  };
+}
+
 export interface PendingTaskProposal extends TaskProposalDraft {
   telegramMessageId: number;
 }
 
 export interface QBrainChatCursor {
+  startedAt: string;
   updatedAfter: string;
   updatedAfterSlug: string;
   lastMessageIdByChat: Record<string, number>;

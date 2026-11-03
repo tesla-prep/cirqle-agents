@@ -6,7 +6,7 @@ import { createTaskSecretaryActivities } from "../dist/temporal/activities.js";
 
 const START = Date.parse("2026-11-01T00:00:00.000Z");
 
-function draft(title, proposalKey = `-100/${title.length}/1`) {
+function draft(title, assignee = null, proposalKey = `-100/${title}/${assignee}`) {
   return {
     proposalKey,
     chatId: "-100",
@@ -18,7 +18,7 @@ function draft(title, proposalKey = `-100/${title.length}/1`) {
     quote: title,
     title,
     summary: title,
-    assignee: null,
+    assignee,
     dueDate: null,
   };
 }
@@ -109,7 +109,7 @@ test("Reject writes nothing and keeps no memory of the rejected title", async ()
 
   activities.drafts = [draft("Подготовить разбор")];
   await agent.scan();
-  assert.deepEqual(activities.calls.scans.at(-1).knownTaskTitles, []);
+  assert.deepEqual(activities.calls.scans.at(-1).knownTasks, []);
   assert.deepEqual(activities.calls.sent, ["Подготовить разбор", "Подготовить разбор"]);
 });
 
@@ -123,14 +123,36 @@ test("a failed card delivery keeps the task and the agent goes on scanning", asy
   assert.deepEqual(agent.state.unsent.map(task => task.title), ["Подготовить разбор"]);
   assert.deepEqual(warnings, ["task_secretary_card_delivery_failed"]);
 
-  activities.drafts = [draft("Подготовить разбор")];
   await agent.scan();
   assert.equal(agent.state.unsent.length, 1);
+  assert.deepEqual(activities.calls.scans.at(-1).knownTasks, [
+    { title: "Подготовить разбор", assignee: null, dueDate: null, summary: "Подготовить разбор" },
+  ]);
 
   activities.sendError = null;
   await agent.scan();
   assert.deepEqual(agent.state.unsent, []);
   assert.deepEqual(agent.state.pending.map(task => task.title), ["Подготовить разбор"]);
+});
+
+test("undecided cards go to the scan in full, and only an exact repeat within one scan is dropped by code", async () => {
+  const activities = fakeActivities();
+  const { agent } = secretary(activities);
+  activities.drafts = [draft("Сделать воронку", "Аня")];
+  await agent.scan();
+  activities.drafts = [
+    draft("Сделать воронку", "Юра"),
+    draft("Сделать воронку", "Аня"),
+    draft("сделать воронку!", "@аня", "-100/2/1"),
+  ];
+  await agent.scan();
+  assert.deepEqual(activities.calls.scans.at(-1).knownTasks, [
+    { title: "Сделать воронку", assignee: "Аня", dueDate: null, summary: "Сделать воронку" },
+  ]);
+  assert.deepEqual(
+    agent.state.pending.map(task => `${task.title} / ${task.assignee}`),
+    ["Сделать воронку / Аня", "Сделать воронку / Юра", "Сделать воронку / Аня"],
+  );
 });
 
 test("a failed scan keeps the cursor and the pending proposals", async () => {
@@ -159,9 +181,12 @@ test("the state carried into the next run keeps the cursor, pending and unsent t
   const carried = JSON.parse(JSON.stringify(agent.state));
   const next = secretary(activities, carried).agent;
   activities.sendError = null;
-  activities.drafts = [draft("Обновить сайт")];
   await next.scan();
   assert.equal(activities.calls.scans.at(-1).cursor.updatedAfter, "scan-2");
+  assert.deepEqual(
+    activities.calls.scans.at(-1).knownTasks.map(task => task.title),
+    ["Обновить сайт", "Позвонить юристу"],
+  );
   assert.deepEqual(activities.calls.sent, ["Подготовить разбор", "Обновить сайт", "Позвонить юристу"]);
   const result = await next.decide({ telegramMessageId: approved.telegramMessageId, decision: "approve" });
   assert.equal(result.kind, "created");
@@ -208,22 +233,99 @@ test("a scan proposes only messages it has not seen, even when the chat-day page
         return [];
       },
     },
-    plan: { async listOpenIssueTitles() { return []; } },
+    plan: { async listOpenTasks() { return []; } },
     telegram: {},
     reviewerTelegramUserId: 1,
     timeZone: "UTC",
   });
   const first = await activities.scanChatsForTasks({
-    cursor: { updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {} },
-    knownTaskTitles: [],
+    cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {} },
+    knownTasks: [],
   });
   assert.deepEqual(first.cursor.lastMessageIdByChat, { "-1001": 10 });
-  await activities.scanChatsForTasks({ cursor: first.cursor, knownTaskTitles: [] });
+  await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
   page = chatDay([
     [10, "10:00:00", "Лиза, подготовь разбор"],
     [11, "11:00:00", "Юра, обнови сайт"],
   ]);
-  const third = await activities.scanChatsForTasks({ cursor: first.cursor, knownTaskTitles: [] });
+  const third = await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
   assert.deepEqual(extracted, [[10], [11]]);
   assert.deepEqual(third.cursor.lastMessageIdByChat, { "-1001": 11 });
+});
+
+test("the model sees board cards, undecided cards and earlier drafts of the scan, and code does not drop same-titled tasks", async () => {
+  const board = { title: "Сделать воронку", assignee: "Аня", dueDate: "2026-11-06", summary: "Воронка для запуска." };
+  const undecided = { title: "Обновить сайт", assignee: "Юра", dueDate: null, summary: "Обновить сайт." };
+  const seen = [];
+  const activities = createTaskSecretaryActivities({
+    qbrain: {
+      async listChatDaysUpdatedAfter() {
+        return [
+          { sourceId: "tg-a", slug: "chats/a/2026-11-01", updatedAt: "2026-11-01T12:00:00Z" },
+          { sourceId: "tg-b", slug: "chats/b/2026-11-01", updatedAt: "2026-11-01T12:00:01Z" },
+        ];
+      },
+      async readChatDay(page) {
+        return chatDay([[seen.length + 10, "10:00:00", "Юра, сделай воронку"]]).replace("-1001", page.sourceId === "tg-a" ? "-1001" : "-1002");
+      },
+    },
+    extractor: {
+      async extract(day, fresh, knownTasks) {
+        seen.push(structuredClone(knownTasks));
+        return [{ ...draft("Сделать воронку", "Юра"), chatId: day.chatId }];
+      },
+    },
+    plan: { async listOpenTasks() { return [board]; } },
+    telegram: {},
+    reviewerTelegramUserId: 1,
+    timeZone: "UTC",
+  });
+  const result = await activities.scanChatsForTasks({
+    cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {} },
+    knownTasks: [undecided],
+  });
+  assert.deepEqual(seen[0], [board, undecided]);
+  assert.deepEqual(seen[1], [
+    board,
+    undecided,
+    { title: "Сделать воронку", assignee: "Юра", dueDate: null, summary: "Сделать воронку" },
+  ]);
+  assert.equal(result.drafts.length, 2);
+});
+
+test("a new workflow starts from now, and a chat seen later still gets every message sent since the start", async () => {
+  const state = initialTaskSecretaryState(Date.parse("2026-11-01T10:30:00.000Z"));
+  assert.equal(state.cursor.startedAt, "2026-11-01T10:30:00.000Z");
+  assert.equal(state.cursor.updatedAfter, "2026-11-01T10:30:00.000Z");
+  let pages = [{ sourceId: "tg-a", slug: "chats/a/2026-11-01", updatedAt: "2026-11-01T12:00:00Z" }];
+  const listed = [];
+  const extracted = [];
+  const activities = createTaskSecretaryActivities({
+    qbrain: {
+      async listChatDaysUpdatedAfter(cursor) {
+        listed.push(cursor.updatedAfter);
+        return pages;
+      },
+      async readChatDay(page) {
+        return page.sourceId === "tg-a"
+          ? chatDay([[10, "10:00:00", "старое: Лиза, подготовь разбор"], [11, "11:00:00", "Юра, обнови сайт"]])
+          : chatDay([[20, "11:30:00", "Аня, сделай воронку"]]).replace("-1001", "-1002");
+      },
+    },
+    extractor: {
+      async extract(day, fresh) {
+        extracted.push(fresh.map(message => message.messageId));
+        return [];
+      },
+    },
+    plan: { async listOpenTasks() { return []; } },
+    telegram: {},
+    reviewerTelegramUserId: 1,
+    timeZone: "UTC",
+  });
+  const first = await activities.scanChatsForTasks({ cursor: state.cursor, knownTasks: [] });
+  pages = [{ sourceId: "tg-b", slug: "chats/b/2026-11-01", updatedAt: "2026-11-01T12:05:00Z" }];
+  await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
+  assert.deepEqual(listed, ["2026-11-01T10:30:00.000Z", "2026-11-01T12:00:00Z"]);
+  assert.deepEqual(extracted, [[11], [20]]);
 });

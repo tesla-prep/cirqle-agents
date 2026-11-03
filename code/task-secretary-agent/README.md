@@ -23,9 +23,14 @@ ingress removes the buttons and replies with the card link or "rejected"
 ```
 
 - **Only new messages.** The workflow keeps a QBrain cursor: the
-  `list_pages` keyset (`updated_at_iso`, slug) and the last message id seen in
-  each chat. A message is considered once. On the first run the cursor starts
-  at the workflow start time, so history is not proposed.
+  `list_pages` keyset (`updated_at_iso`, slug), the last message id seen in
+  each chat and the time the workflow first started. A message is considered
+  once. A new workflow starts from now, so history is not proposed; in a chat
+  the agent has not seen yet, every message sent after that start counts.
+- **Voice messages and pictures.** QBrain puts a voice or video transcript and
+  a description of a picture or file under the message. The agent passes them
+  to the model as the message's attachments; a voice message without text is
+  quoted on the card by its transcript.
 - **No own tables.** Pending proposals, cards not yet delivered and the
   cursor live in the workflow state, carried through `continueAsNew` every 48
   scans. Reject only removes the proposal; nothing about it is remembered, so
@@ -34,10 +39,14 @@ ingress removes the buttons and replies with the card link or "rejected"
   retried on the next scan. A card Telegram did not accept stays in the state
   and is sent again on the next scan. A failed Approve keeps the proposal and
   the reviewer is asked to press Approve again.
-- **Duplicates.** Before the model runs, the scan reads the open cards of the
-  It's a Plan project and passes their titles and the pending and undelivered
-  proposals to the model as known tasks; a draft whose normalized title
-  matches one of them is dropped.
+- **Duplicates are decided by the model.** Before the model runs, the scan
+  reads the open cards of the It's a Plan project (title, assignee from the
+  field or the "Исполнитель:" line, due date, the first paragraph of the
+  description) and adds the pending and undelivered proposals and the drafts
+  already found in this scan. The model skips the same work for the same
+  person, and a question, reminder or new deadline about a known task; the
+  same work for another person is a new task. Code drops only an exact repeat
+  (same title and assignee) within one scan.
 - **Model output is untrusted.** A task must point at a message from the
   current scan. A deadline is kept only when the words the model cites as the
   deadline are in the message; otherwise the card has no deadline. The quote

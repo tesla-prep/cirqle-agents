@@ -11,6 +11,18 @@ function unescapeMarkdown(value: string): string {
   return value.replace(/\\(.)/g, "$1");
 }
 
+function withContent(messages: readonly ChatMessage[]): ChatMessage[] {
+  return messages
+    .map(message => ({
+      ...message,
+      text: message.text.trim() === "[no text body]" ? "" : message.text.trim(),
+      attachments: message.attachments.trim(),
+    }))
+    .filter(
+      message => message.messageId > 0 && (message.text !== "" || message.attachments !== ""),
+    );
+}
+
 export function parseChatDay(markdown: string): ChatDay {
   const chatId = metadata(markdown, "Chat id");
   const chatDate = metadata(markdown, "Chat date");
@@ -19,7 +31,7 @@ export function parseChatDay(markdown: string): ChatDay {
   }
   const messages: ChatMessage[] = [];
   let current: ChatMessage | undefined;
-  let quoteState: "before" | "inside" | "after" = "before";
+  let section: "metadata" | "body" | "attachments" = "metadata";
   for (const line of markdown.split("\n")) {
     const header = MESSAGE_HEADER.exec(line);
     if (header?.[1] && header[2]) {
@@ -28,33 +40,28 @@ export function parseChatDay(markdown: string): ChatDay {
         sentAt: `${chatDate}T${header[1]}.000Z`,
         author: unescapeMarkdown(header[2]),
         text: "",
+        attachments: "",
       };
       messages.push(current);
-      quoteState = "before";
+      section = "metadata";
       continue;
     }
     if (!current) continue;
     const messageId = MESSAGE_ID.exec(line)?.[1];
-    if (messageId) {
+    if (section === "metadata" && messageId) {
       current.messageId = Number(messageId);
-    } else if (line.startsWith(">") && quoteState !== "after") {
-      current.text += `${quoteState === "inside" ? "\n" : ""}${line.replace(/^> ?/, "")}`;
-      quoteState = "inside";
-    } else if (quoteState === "inside") {
-      quoteState = "after";
+    } else if (section !== "attachments" && line.startsWith(">")) {
+      current.text += `${section === "body" ? "\n" : ""}${line.replace(/^> ?/, "")}`;
+      section = "body";
+    } else if (section === "body" || (section === "attachments" && line.trim() !== "")) {
+      section = "attachments";
+      if (line.trim() !== "") current.attachments += `${line.replace(/^> ?/, "")}\n`;
     }
   }
   return {
     chatId,
     chatTitle: metadata(markdown, "Chat title") ?? chatId,
     chatType: metadata(markdown, "Chat type") ?? "",
-    messages: messages
-      .map(message => ({ ...message, text: message.text.trim() }))
-      .filter(
-        message =>
-          message.messageId > 0 &&
-          message.text !== "" &&
-          message.text !== "[no text body]",
-      ),
+    messages: withContent(messages),
   };
 }

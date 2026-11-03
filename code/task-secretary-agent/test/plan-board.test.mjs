@@ -13,6 +13,7 @@ const configuration = {
 const realFetch = globalThis.fetch;
 let created;
 let members;
+let board;
 
 function json(body) {
   return new Response(JSON.stringify(body), {
@@ -26,13 +27,21 @@ function fakePlan(url, init) {
   if (pathname === "/projects/7.TASK") {
     return json({
       project: { teamRef: "7" },
-      columns: [{ id: 20, stateType: "backlog" }],
+      columns: [
+        { id: 20, stateType: "backlog" },
+        { id: 23, stateType: "completed" },
+      ],
       assignees: [
         { userId: "agent-1", name: "Secretary", username: "secretary", kind: "agent" },
         ...members,
       ],
     });
   }
+  if (pathname === "/projects/7.TASK/issues" && !init?.method) {
+    return json(board.map(({ description, ...issue }) => issue));
+  }
+  const issue = /^\/issues\/(\d+)$/.exec(pathname);
+  if (issue) return json(board.find(card => card.id === Number(issue[1])));
   if (pathname === "/projects/7.TASK/issues/search") {
     const q = searchParams.get("q").toLowerCase();
     return json(created.filter(issue => issue.description.toLowerCase().includes(q)));
@@ -51,6 +60,7 @@ const liza = { userId: "user-liza", name: "Лиза Петрова", username: "
 beforeEach(() => {
   created = [];
   members = [liza];
+  board = [];
   globalThis.fetch = async (url, init) => fakePlan(url, init);
 });
 
@@ -125,4 +135,29 @@ test("a person who is not a board member stays only in the description", async (
   );
   assert.match(created[0].description, /^Исполнитель: Юра$/m);
   assert.match(created[1].description, /^Исполнитель: Secretary$/m);
+});
+
+test("open board cards are read with assignee, due date and summary", async () => {
+  const card = (id, overrides) => ({
+    id,
+    identifier: `TASK-${id}`,
+    title: "Сделать воронку",
+    columnId: 20,
+    assigneeUserId: null,
+    dueDate: null,
+    description: "Воронка для запуска курса.\n\nИсполнитель: Аня\n\n> цитата",
+    ...overrides,
+  });
+  board = [
+    card(1, { dueDate: "2026-11-06" }),
+    card(2, { title: "Подготовить разбор", assigneeUserId: "user-liza", description: "Разбор недели." }),
+    card(3, { columnId: 23 }),
+    card(4, { title: "Карточка без описания", description: null }),
+  ];
+  const plan = await PlanBoard.open(configuration);
+  assert.deepEqual(await plan.listOpenTasks(), [
+    { title: "Сделать воронку", assignee: "Аня", dueDate: "2026-11-06", summary: "Воронка для запуска курса." },
+    { title: "Подготовить разбор", assignee: "Лиза Петрова", dueDate: null, summary: "Разбор недели." },
+    { title: "Карточка без описания", assignee: null, dueDate: null, summary: "" },
+  ]);
 });
