@@ -23,7 +23,8 @@ const issuedTg = "tg-447700900999";
 
 /**
  *   whatsapp/main     connected
- *   whatsapp/wa-dead  logged out by WhatsApp, relinking: its space, a private chat, and a group main is in too
+ *   whatsapp/wa-dead  logged out by WhatsApp, relinking: its space, a private chat, a group main is in too,
+ *                     and a private chat of its own the bridge also joined main to
  *   telegram/<free>   in the pool, not connected
  *   telegram/<issued> in the pool, not connected, issued to a teacher
  */
@@ -56,12 +57,26 @@ function messenger() {
     ["!dead-dm", new Map([[deadOwner, "join"], [user("whatsapp_15550001"), "join"], [anna, "join"], [respondIoUser, "join"]])],
     ["!shared-group", new Map([[deadOwner, "join"], [mainOwner, "join"], [anna, "join"], [user("whatsapp_15550002"), "join"]])],
     ["!main-chat", new Map([[mainOwner, "join"], [anna, "join"]])],
+    [
+      "!dead-dm-main-in",
+      new Map([[deadOwner, "join"], [mainOwner, "join"], [user("whatsapp_15550003"), "join"], [anna, "join"], [petr, "join"]]),
+    ],
+  ]);
+  const receivers = new Map([
+    ["!dead-dm", "16463313251"],
+    ["!dead-dm-main-in", "16463313251"],
   ]);
   const client = {
     ownAccountData: async type => accountData[type],
     setOwnAccountData: async (type, content) => void (accountData[type] = structuredClone(content)),
     joinedRooms: async userId => [...rooms].filter(([, members]) => members.get(userId) === "join").map(([room]) => room),
     members: async room => [...rooms.get(room)].map(([userId, membership]) => ({ userId, membership })),
+    roomState: async room => [
+      ...(receivers.has(room)
+        ? [{ type: "m.bridge", state_key: "x", content: { "com.beeper.room_type": "dm", channel: { "fi.mau.receiver": receivers.get(room) } } }]
+        : []),
+      ...[...rooms.get(room)].map(([userId, membership]) => ({ type: "m.room.member", state_key: userId, content: { membership } })),
+    ],
     sendText: async (_admin, text) => {
       const [, , command, userId, room] = text.split(" ");
       assert.equal(command, "force-leave-room");
@@ -166,6 +181,7 @@ test("a dead WhatsApp number leaves every list, stops relinking, and its readers
   // main's own pass decides who stays in a group both numbers are in.
   assert.deepEqual(joined("!shared-group"), [anna, deadOwner, mainOwner, user("whatsapp_15550002")].sort());
   assert.deepEqual(joined("!main-chat"), [anna, mainOwner].sort());
+  assert.deepEqual(joined("!dead-dm-main-in"), [deadOwner, mainOwner, user("whatsapp_15550003")].sort());
   assert.deepEqual(calls.at(-1), ["logoutAll", deadOwner]);
   assert.equal(accountData["com.cirqle.team_messenger.deleted_accounts"].accounts.length, 1);
 

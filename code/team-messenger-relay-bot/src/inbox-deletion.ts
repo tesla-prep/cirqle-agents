@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import { receivesChat } from "./bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import { inboxIdOf, type InboxReaderRegistry } from "./inbox-readers.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
@@ -51,7 +52,9 @@ const deletedSchema = z.object({
  *
  * The rooms stay with their history: the account owner and the bridge's
  * contacts remain in them, nothing is purged. A chat another of our inboxes is
- * in is left to that inbox's own pass, which keeps only its own readers there.
+ * in is left to that inbox's own pass, which keeps only its own readers there;
+ * a private chat of the deleted number stays its own even when the bridge also
+ * joined another inbox's owner to it (receivesChat).
  */
 export class InboxDeletion {
   private queue = Promise.resolve();
@@ -96,11 +99,22 @@ export class InboxDeletion {
       await this.removeFromLists(account);
     }
     const owner = accountOwnerId(account.bridge, account.accountName, this.deps.serverName);
-    const otherOwners = new Set(registered.map(entry => entry.ownerId).filter(userId => userId !== owner));
+    const otherLogins = new Map(
+      await Promise.all(
+        registered
+          .filter(entry => entry.bridge.name === account.bridge && entry.ownerId !== owner)
+          .map(async entry => [entry.ownerId, await this.deps.provisioning[account.bridge].logins(entry.ownerId)] as const),
+      ),
+    );
     let removed = 0;
     for (const room of await this.deps.client.joinedRooms(owner)) {
       const members = await this.deps.client.members(room, owner);
-      if (members.some(member => member.membership === "join" && otherOwners.has(member.userId))) continue;
+      const state = await this.deps.client.roomState(room, owner);
+      const anotherInboxChat = members.some(member => {
+        const logins = otherLogins.get(member.userId);
+        return member.membership === "join" && logins !== undefined && receivesChat(state, logins);
+      });
+      if (anotherInboxChat) continue;
       for (const userId of planStaffMembership(members, new Set(), this.deps.serverName).remove) {
         await this.deps.client.sendText(this.deps.adminRoom, `!admin users force-leave-room ${userId} ${room}`);
         removed++;
