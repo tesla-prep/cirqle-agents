@@ -95,7 +95,7 @@ export function toTaskProposalDrafts(
       isCalendarDate(task.dueDate);
     return [
       {
-        proposalKey: `${day.chatId}/${message.messageId}/${taskNumber}`,
+        proposalKey: `${day.chatId}/${message.messageId}/${message.attachments ? "a" : ""}${taskNumber}`,
         chatId: day.chatId,
         chatTitle: day.chatTitle,
         messageId: message.messageId,

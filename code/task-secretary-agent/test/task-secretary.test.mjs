@@ -239,7 +239,7 @@ test("a scan proposes only messages it has not seen, even when the chat-day page
     timeZone: "UTC",
   });
   const first = await activities.scanChatsForTasks({
-    cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {} },
+    cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
     knownTasks: [],
   });
   assert.deepEqual(first.cursor.lastMessageIdByChat, { "-1001": 10 });
@@ -281,7 +281,7 @@ test("the model sees board cards, undecided cards and earlier drafts of the scan
     timeZone: "UTC",
   });
   const result = await activities.scanChatsForTasks({
-    cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {} },
+    cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
     knownTasks: [undecided],
   });
   assert.deepEqual(seen[0], [board, undecided]);
@@ -328,4 +328,132 @@ test("a new workflow starts from now, and a chat seen later still gets every mes
   await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
   assert.deepEqual(listed, ["2026-11-01T10:30:00.000Z", "2026-11-01T12:00:00Z"]);
   assert.deepEqual(extracted, [[11], [20]]);
+});
+
+const mediaPage = (messages) => `# Telegram: Work / 2026-11-03
+
+## Chat Metadata
+
+- Chat id: \`-1001\`
+- Chat title: Work
+- Chat type: supergroup
+- Chat date: \`2026-11-03\`
+
+## Message Timeline
+${messages.join("")}
+## Source Debug Metadata
+
+- Projection type: \`telegram-chat-day\`
+`;
+
+const voice = (id, transcript) => `
+### 10:00:00Z - Andrey
+
+- Message id: \`${id}\`
+- Body kind: \`none\`
+- Attachment metadata count: 1
+
+> [no text body]
+${transcript ? `\nVoice transcript (voice, 12s):\n\n> ${transcript}\n` : ""}`;
+
+const photo = (id, caption, analysis) => `
+### 10:30:00Z - Andrey
+
+- Message id: \`${id}\`
+- Body kind: \`caption\`
+- Attachment metadata count: 1
+
+> ${caption}
+${analysis ? `\nImage analysis (photo):\n\n> ${analysis}\n` : ""}`;
+
+const text = (id, time, body) => `
+### ${time}Z - Лиза
+
+- Message id: \`${id}\`
+- Update kind: \`message\`
+
+> ${body}
+`;
+
+test("a voice transcript or picture analysis that arrives after the first scan still reaches the model", async () => {
+  let page = mediaPage([voice(10), photo(11, "Посмотри макет"), text(12, "11:00:00", "Спасибо")]);
+  const seen = [];
+  const activities = createTaskSecretaryActivities({
+    qbrain: {
+      async listChatDaysUpdatedAfter() {
+        return [{ sourceId: "tg-work", slug: "chats/work/2026-11-03", updatedAt: "2026-11-03T12:00:00Z" }];
+      },
+      async readChatDay() {
+        return page;
+      },
+    },
+    extractor: {
+      async extract(day, fresh) {
+        seen.push(fresh.map(message => `${message.messageId}:${message.text}|${message.attachments}`));
+        return [];
+      },
+    },
+    plan: { async listOpenTasks() { return []; } },
+    telegram: {},
+    reviewerTelegramUserId: 1,
+    timeZone: "UTC",
+  });
+  const startedAt = "2026-11-03T09:00:00.000Z";
+  const first = await activities.scanChatsForTasks({
+    cursor: { startedAt, updatedAfter: startedAt, updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
+    knownTasks: [],
+  });
+  assert.deepEqual(seen, [["11:Посмотри макет|", "12:Спасибо|"]]);
+  assert.deepEqual(first.cursor.lastMessageIdByChat, { "-1001": 12 });
+  assert.deepEqual(
+    first.cursor.waitingMediaByChat["-1001"].map(media => media.messageId),
+    [10, 11],
+  );
+
+  page = mediaPage([
+    voice(10, "Лиза, подготовь разбор к пятнице"),
+    photo(11, "Посмотри макет", "Макет лендинга с ошибкой в цене"),
+    text(12, "11:00:00", "Спасибо"),
+    text(13, "11:30:00", "Юра, обнови сайт"),
+  ]);
+  const second = await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
+  assert.deepEqual(seen[1], [
+    "10:|Voice transcript (voice, 12s):\nЛиза, подготовь разбор к пятнице",
+    "11:Посмотри макет|Image analysis (photo):\nМакет лендинга с ошибкой в цене",
+    "13:Юра, обнови сайт|",
+  ]);
+  assert.deepEqual(second.cursor.waitingMediaByChat, {});
+  assert.deepEqual(second.cursor.lastMessageIdByChat, { "-1001": 13 });
+});
+
+test("media that never gets a transcript or analysis stops waiting after a day", async () => {
+  const activities = createTaskSecretaryActivities({
+    qbrain: {
+      async listChatDaysUpdatedAfter() {
+        return [{ sourceId: "tg-other", slug: "chats/other/2026-11-03", updatedAt: "2026-11-03T12:00:00Z" }];
+      },
+      async readChatDay() {
+        return mediaPage([]).replace("-1001", "-1002");
+      },
+    },
+    extractor: {},
+    plan: { async listOpenTasks() { return []; } },
+    telegram: {},
+    reviewerTelegramUserId: 1,
+    timeZone: "UTC",
+  });
+  const cursor = {
+    startedAt: "2026-11-01T09:00:00.000Z",
+    updatedAfter: "2026-11-01T09:00:00.000Z",
+    updatedAfterSlug: "",
+    lastMessageIdByChat: { "-1001": 12 },
+    waitingMediaByChat: {
+      "-1001": [
+        { messageId: 10, sentAt: new Date(Date.now() - 25 * 60 * 60 * 1_000).toISOString() },
+        { messageId: 11, sentAt: new Date(Date.now() - 60 * 60 * 1_000).toISOString() },
+      ],
+    },
+  };
+  const result = await activities.scanChatsForTasks({ cursor, knownTasks: [] });
+  assert.deepEqual(result.cursor.waitingMediaByChat["-1001"].map(media => media.messageId), [11]);
 });

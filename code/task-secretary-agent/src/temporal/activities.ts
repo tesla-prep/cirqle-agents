@@ -6,10 +6,13 @@ import type { QBrainChats } from "../qbrain-chats.js";
 import type { TaskExtractor } from "../task-extraction.js";
 import {
   knownTask,
+  type ChatDay,
+  type ChatMessage,
   type CreatedPlanIssue,
   type KnownTask,
   type QBrainChatCursor,
   type TaskProposalDraft,
+  type WaitingMedia,
 } from "../task-proposals.js";
 import { sendTaskProposalCard } from "../telegram-cards.js";
 
@@ -38,6 +41,47 @@ interface TaskSecretaryDependencies {
   timeZone: string;
 }
 
+const MEDIA_WAIT_MS = 24 * 60 * 60 * 1_000;
+
+function messagesToRead(
+  day: ChatDay,
+  cursor: Omit<QBrainChatCursor, "updatedAfter" | "updatedAfterSlug">,
+): { fresh: ChatMessage[]; read: ChatMessage[]; waiting: WaitingMedia[] } {
+  const lastSeen = cursor.lastMessageIdByChat[day.chatId];
+  const fresh = day.messages.filter(message =>
+    lastSeen === undefined
+      ? Date.parse(message.sentAt) > Date.parse(cursor.startedAt)
+      : message.messageId > lastSeen,
+  );
+  const waited = cursor.waitingMediaByChat[day.chatId] ?? [];
+  const ready = day.messages.filter(
+    message =>
+      !message.mediaPending && waited.some(media => media.messageId === message.messageId),
+  );
+  const waiting = [
+    ...waited.filter(media => !ready.some(message => message.messageId === media.messageId)),
+    ...fresh
+      .filter(message => message.mediaPending)
+      .map(({ messageId, sentAt }) => ({ messageId, sentAt })),
+  ];
+  const read = [...ready, ...fresh.filter(message => message.text || message.attachments)];
+  return { fresh, read, waiting };
+}
+
+function unexpired(
+  waitingMediaByChat: Record<string, WaitingMedia[]>,
+  now: number,
+): Record<string, WaitingMedia[]> {
+  return Object.fromEntries(
+    Object.entries(waitingMediaByChat)
+      .map(([chatId, waiting]): [string, WaitingMedia[]] => [
+        chatId,
+        waiting.filter(media => now - Date.parse(media.sentAt) < MEDIA_WAIT_MS),
+      ])
+      .filter(([, waiting]) => waiting.length > 0),
+  );
+}
+
 async function scanChatsForTasks(
   { qbrain, extractor, plan }: TaskSecretaryDependencies,
   { cursor, knownTasks: undecided }: ChatScanInput,
@@ -46,25 +90,28 @@ async function scanChatsForTasks(
   const last = pages.at(-1);
   if (!last) return { cursor, drafts: [] };
   const knownTasks = [...(await plan.listOpenTasks()), ...undecided];
+  const now = Date.now();
   const lastMessageIdByChat = { ...cursor.lastMessageIdByChat };
+  const waitingMediaByChat = unexpired(cursor.waitingMediaByChat, now);
   const drafts: TaskProposalDraft[] = [];
   const pagesInChatOrder = [...pages].sort((left, right) =>
     left.slug.localeCompare(right.slug),
   );
   for (const page of pagesInChatOrder) {
     const day = parseChatDay(await qbrain.readChatDay(page));
-    const lastSeen = lastMessageIdByChat[day.chatId];
-    const fresh = day.messages.filter(message =>
-      lastSeen === undefined
-        ? Date.parse(message.sentAt) > Date.parse(cursor.startedAt)
-        : message.messageId > lastSeen,
+    const { fresh, read, waiting } = messagesToRead(
+      day,
+      { startedAt: cursor.startedAt, lastMessageIdByChat, waitingMediaByChat },
     );
-    if (fresh.length === 0) continue;
-    lastMessageIdByChat[day.chatId] = Math.max(
-      lastSeen ?? 0,
-      ...fresh.map(message => message.messageId),
-    );
-    const extracted = await extractor.extract(day, fresh, knownTasks);
+    waitingMediaByChat[day.chatId] = waiting;
+    if (fresh.length > 0) {
+      lastMessageIdByChat[day.chatId] = Math.max(
+        lastMessageIdByChat[day.chatId] ?? 0,
+        ...fresh.map(message => message.messageId),
+      );
+    }
+    if (read.length === 0) continue;
+    const extracted = await extractor.extract(day, read, knownTasks);
     drafts.push(...extracted);
     knownTasks.push(...extracted.map(knownTask));
   }
@@ -74,6 +121,7 @@ async function scanChatsForTasks(
       updatedAfter: last.updatedAt,
       updatedAfterSlug: last.slug,
       lastMessageIdByChat,
+      waitingMediaByChat: unexpired(waitingMediaByChat, now),
     },
     drafts,
   };

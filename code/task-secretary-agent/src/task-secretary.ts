@@ -27,6 +27,7 @@ export function initialTaskSecretaryState(now: number): TaskSecretaryState {
       updatedAfter: new Date(now).toISOString(),
       updatedAfterSlug: "",
       lastMessageIdByChat: {},
+      waitingMediaByChat: {},
     },
     pending: [],
     unsent: [],

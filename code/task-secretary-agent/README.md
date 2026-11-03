@@ -31,6 +31,11 @@ ingress removes the buttons and replies with the card link or "rejected"
   a description of a picture or file under the message. The agent passes them
   to the model as the message's attachments; a voice message without text is
   quoted on the card by its transcript.
+  QBrain adds them asynchronously, so a message with an attachment but no
+  transcript or description yet is kept in the cursor (`waitingMediaByChat`)
+  and read again once its page shows the transcript or description; it stops
+  waiting a day after it was sent. Its text, if any, is read right away.
+  Only the `Message Timeline` section of the page is read.
 - **No own tables.** Pending proposals, cards not yet delivered and the
   cursor live in the workflow state, carried through `continueAsNew` every 48
   scans. Reject only removes the proposal; nothing about it is remembered, so

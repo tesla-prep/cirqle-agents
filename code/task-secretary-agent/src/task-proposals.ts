@@ -4,6 +4,7 @@ export interface ChatMessage {
   author: string;
   text: string;
   attachments: string;
+  mediaPending: boolean;
 }
 
 export interface ChatDay {
@@ -48,11 +49,17 @@ export interface PendingTaskProposal extends TaskProposalDraft {
   telegramMessageId: number;
 }
 
+export interface WaitingMedia {
+  messageId: number;
+  sentAt: string;
+}
+
 export interface QBrainChatCursor {
   startedAt: string;
   updatedAfter: string;
   updatedAfterSlug: string;
   lastMessageIdByChat: Record<string, number>;
+  waitingMediaByChat: Record<string, WaitingMedia[]>;
 }
 
 export interface CreatedPlanIssue {

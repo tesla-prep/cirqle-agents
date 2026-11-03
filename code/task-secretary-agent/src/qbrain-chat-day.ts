@@ -2,6 +2,7 @@ import type { ChatDay, ChatMessage } from "./task-proposals.js";
 
 const MESSAGE_HEADER = /^### (\d{2}:\d{2}:\d{2})Z - (.+)$/;
 const MESSAGE_ID = /^- Message id: `(\d+)`$/;
+const ATTACHMENT_COUNT = /^- Attachment metadata count: `?(\d+)`?$/;
 
 function metadata(markdown: string, label: string): string | undefined {
   return new RegExp("^- " + label + ": `?([^`\\n]+?)`?$", "m").exec(markdown)?.[1];
@@ -17,9 +18,12 @@ function withContent(messages: readonly ChatMessage[]): ChatMessage[] {
       ...message,
       text: message.text.trim() === "[no text body]" ? "" : message.text.trim(),
       attachments: message.attachments.trim(),
+      mediaPending: message.mediaPending && message.attachments.trim() === "",
     }))
     .filter(
-      message => message.messageId > 0 && (message.text !== "" || message.attachments !== ""),
+      message =>
+        message.messageId > 0 &&
+        (message.text !== "" || message.attachments !== "" || message.mediaPending),
     );
 }
 
@@ -41,15 +45,20 @@ export function parseChatDay(markdown: string): ChatDay {
         author: unescapeMarkdown(header[2]),
         text: "",
         attachments: "",
+        mediaPending: false,
       };
       messages.push(current);
       section = "metadata";
       continue;
     }
     if (!current) continue;
+    if (line.startsWith("## ")) break;
     const messageId = MESSAGE_ID.exec(line)?.[1];
+    const attachmentCount = ATTACHMENT_COUNT.exec(line)?.[1];
     if (section === "metadata" && messageId) {
       current.messageId = Number(messageId);
+    } else if (section === "metadata" && attachmentCount) {
+      current.mediaPending = Number(attachmentCount) > 0;
     } else if (section !== "attachments" && line.startsWith(">")) {
       current.text += `${section === "body" ? "\n" : ""}${line.replace(/^> ?/, "")}`;
       section = "body";
