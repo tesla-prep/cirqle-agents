@@ -53,7 +53,6 @@ export async function taskSecretaryWorkflow(
       sendTaskProposalCard: delivery.sendTaskProposalCard,
       createPlanIssue: delivery.createPlanIssue,
     },
-    () => Date.now(),
     event => log.warn(event),
   );
   setHandler(taskSecretaryStateQuery, () => secretary.state);

@@ -31,11 +31,6 @@ export interface PendingTaskProposal extends TaskProposalDraft {
   telegramMessageId: number;
 }
 
-export interface RejectedTask {
-  titleKey: string;
-  rejectedAt: string;
-}
-
 export interface QBrainChatCursor {
   updatedAfter: string;
   updatedAfterSlug: string;
@@ -54,8 +49,6 @@ export type TaskProposalDecisionResult =
   | { kind: "rejected" }
   | { kind: "missing" }
   | { kind: "failed" };
-
-export const REJECTED_TASK_MEMORY_MS = 14 * 24 * 60 * 60 * 1_000;
 
 export function taskTitleKey(title: string): string {
   return title

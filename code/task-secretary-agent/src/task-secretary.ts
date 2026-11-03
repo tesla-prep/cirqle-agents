@@ -1,9 +1,7 @@
 import {
-  REJECTED_TASK_MEMORY_MS,
   taskTitleKey,
   type PendingTaskProposal,
   type QBrainChatCursor,
-  type RejectedTask,
   type TaskProposalDecision,
   type TaskProposalDecisionResult,
   type TaskProposalDraft,
@@ -14,7 +12,6 @@ export interface TaskSecretaryState {
   cursor: QBrainChatCursor;
   pending: PendingTaskProposal[];
   unsent: TaskProposalDraft[];
-  rejected: RejectedTask[];
 }
 
 export interface TaskProposalDecisionInput {
@@ -31,7 +28,6 @@ export function initialTaskSecretaryState(now: number): TaskSecretaryState {
     },
     pending: [],
     unsent: [],
-    rejected: [],
   };
 }
 
@@ -41,7 +37,6 @@ export class TaskSecretary {
   constructor(
     readonly state: TaskSecretaryState,
     private readonly activities: TaskSecretaryActivities,
-    private readonly now: () => number,
     private readonly warn: (event: string) => void,
   ) {}
 
@@ -56,10 +51,6 @@ export class TaskSecretary {
     this.deciding.add(telegramMessageId);
     try {
       if (decision === "reject") {
-        this.state.rejected.push({
-          titleKey: taskTitleKey(proposal.title),
-          rejectedAt: new Date(this.now()).toISOString(),
-        });
         this.state.pending = this.state.pending.filter(pending => pending !== proposal);
         return { kind: "rejected" };
       }
@@ -75,10 +66,6 @@ export class TaskSecretary {
   }
 
   async scan(): Promise<void> {
-    const rememberedSince = this.now() - REJECTED_TASK_MEMORY_MS;
-    this.state.rejected = this.state.rejected.filter(
-      rejected => Date.parse(rejected.rejectedAt) >= rememberedSince,
-    );
     try {
       const result = await this.activities.scanChatsForTasks({
         cursor: this.state.cursor,
@@ -93,10 +80,9 @@ export class TaskSecretary {
   }
 
   private knownTitleKeys(): Set<string> {
-    return new Set([
-      ...[...this.state.pending, ...this.state.unsent].map(task => taskTitleKey(task.title)),
-      ...this.state.rejected.map(rejected => rejected.titleKey),
-    ]);
+    return new Set(
+      [...this.state.pending, ...this.state.unsent].map(task => taskTitleKey(task.title)),
+    );
   }
 
   private queue(drafts: readonly TaskProposalDraft[]): void {

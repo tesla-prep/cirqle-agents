@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { REJECTED_TASK_MEMORY_MS } from "../dist/task-proposals.js";
 import { TaskSecretary, initialTaskSecretaryState } from "../dist/task-secretary.js";
 import { createTaskSecretaryActivities } from "../dist/temporal/activities.js";
 
@@ -54,10 +53,10 @@ function fakeActivities() {
   };
 }
 
-function secretary(activities, clock = { now: START }, state = initialTaskSecretaryState(START)) {
+function secretary(activities, state = initialTaskSecretaryState(START)) {
   const warnings = [];
-  const agent = new TaskSecretary(state, activities, () => clock.now, event => warnings.push(event));
-  return { agent, warnings, clock };
+  const agent = new TaskSecretary(state, activities, event => warnings.push(event));
+  return { agent, warnings };
 }
 
 test("cards are sent without touching It's a Plan until Approve", async () => {
@@ -95,9 +94,9 @@ test("a failed Approve keeps the proposal so the reviewer can press again", asyn
   assert.equal(created.kind, "created");
 });
 
-test("Reject writes nothing and is remembered for exactly 14 days", async () => {
+test("Reject writes nothing and keeps no memory of the rejected title", async () => {
   const activities = fakeActivities();
-  const { agent, clock } = secretary(activities);
+  const { agent } = secretary(activities);
   activities.drafts = [draft("Подготовить разбор")];
   await agent.scan();
   const [pending] = agent.state.pending;
@@ -106,16 +105,11 @@ test("Reject writes nothing and is remembered for exactly 14 days", async () => 
   assert.deepEqual(activities.calls.created, []);
   assert.equal(agent.state.pending.length, 0);
 
-  clock.now = START + REJECTED_TASK_MEMORY_MS;
-  activities.drafts = [draft("подготовить  разбор!")];
-  await agent.scan();
-  assert.deepEqual(activities.calls.scans.at(-1).knownTaskTitles, ["подготовить разбор"]);
-  assert.deepEqual(activities.calls.sent, ["Подготовить разбор"]);
+  assert.deepEqual(Object.keys(agent.state).sort(), ["cursor", "pending", "unsent"]);
 
-  clock.now = START + REJECTED_TASK_MEMORY_MS + 1;
   activities.drafts = [draft("Подготовить разбор")];
   await agent.scan();
-  assert.deepEqual(agent.state.rejected, []);
+  assert.deepEqual(activities.calls.scans.at(-1).knownTaskTitles, []);
   assert.deepEqual(activities.calls.sent, ["Подготовить разбор", "Подготовить разбор"]);
 });
 
@@ -151,7 +145,7 @@ test("a failed scan keeps the cursor and the pending proposals", async () => {
   assert.deepEqual(warnings, ["task_secretary_scan_failed"]);
 });
 
-test("the state carried into the next run keeps the cursor, pending, unsent and rejected tasks", async () => {
+test("the state carried into the next run keeps the cursor, pending and unsent tasks", async () => {
   const activities = fakeActivities();
   const { agent } = secretary(activities);
   activities.drafts = [draft("Подготовить разбор"), draft("Обновить сайт")];
@@ -163,9 +157,9 @@ test("the state carried into the next run keeps the cursor, pending, unsent and 
   await agent.scan();
 
   const carried = JSON.parse(JSON.stringify(agent.state));
-  const next = secretary(activities, { now: START }, carried).agent;
+  const next = secretary(activities, carried).agent;
   activities.sendError = null;
-  activities.drafts = [draft("Подготовить разбор")];
+  activities.drafts = [draft("Обновить сайт")];
   await next.scan();
   assert.equal(activities.calls.scans.at(-1).cursor.updatedAfter, "scan-2");
   assert.deepEqual(activities.calls.sent, ["Подготовить разбор", "Обновить сайт", "Позвонить юристу"]);

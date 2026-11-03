@@ -26,16 +26,17 @@ ingress removes the buttons and replies with the card link or "rejected"
   `list_pages` keyset (`updated_at_iso`, slug) and the last message id seen in
   each chat. A message is considered once. On the first run the cursor starts
   at the workflow start time, so history is not proposed.
-- **No own tables.** Pending proposals, cards not yet delivered, the cursor
-  and rejected task titles live in the workflow state, carried through
-  `continueAsNew` every 48 scans. Rejected titles are remembered for 14 days.
+- **No own tables.** Pending proposals, cards not yet delivered and the
+  cursor live in the workflow state, carried through `continueAsNew` every 48
+  scans. Reject only removes the proposal; nothing about it is remembered, so
+  a later task with a similar title is proposed again.
 - **A failure does not stop the agent.** A failed scan keeps the cursor and is
   retried on the next scan. A card Telegram did not accept stays in the state
   and is sent again on the next scan. A failed Approve keeps the proposal and
   the reviewer is asked to press Approve again.
 - **Duplicates.** Before the model runs, the scan reads the open cards of the
-  It's a Plan project and passes their titles, the pending proposals and the
-  rejected titles to the model as known tasks; a draft whose normalized title
+  It's a Plan project and passes their titles and the pending and undelivered
+  proposals to the model as known tasks; a draft whose normalized title
   matches one of them is dropped.
 - **Model output is untrusted.** A task must point at a message from the
   current scan. A deadline is kept only when the words the model cites as the
