@@ -66,6 +66,8 @@ export interface ConnectionServerOptions {
   openRespondIoChat: (phone: string) => Promise<NewRespondIoChat>;
   /** Element's people search and createRoom, which nginx sends here (element-chats/client-api-proxy.ts). */
   clientApi: (request: IncomingMessage, response: ServerResponse) => Promise<void>;
+  /** The shared contact book's first fill from every number's private chats (contact-book-seed.ts). */
+  fillContactBook: (apply: boolean) => Promise<object>;
 }
 
 /**
@@ -79,6 +81,7 @@ export interface ConnectionServerOptions {
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
+ *   /api/contacts/fill-from-chats  the admin token, by hand at rollout: the shared contact book's first fill
  *   /api/respond-io/chats  the Respond.io adapter (its own token): opens a private chat for a manager's first message
  *   /_matrix/client/... Element's people search and createRoom, from nginx on the Matrix host only
  *
@@ -270,6 +273,11 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       return;
     }
     if (await handleInboxReaderApi(request, response, path, inboxReaderRoutes)) return;
+    if (request.method === "POST" && path === "/api/contacts/fill-from-chats") {
+      const { apply } = z.object({ apply: z.boolean().default(false) }).parse(JSON.parse((await readBody(request)) || "{}"));
+      sendJson(response, 200, await options.fillContactBook(apply));
+      return;
+    }
     if (request.method === "GET" && path === "/api/accounts") {
       const accounts = await options.registry.list();
       sendJson(response, 200, {

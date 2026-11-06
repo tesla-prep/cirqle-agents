@@ -102,14 +102,6 @@ function chatsWith({ readers = [anna], loggedOut = false, inboxes = 1, members =
       calls.push(["search", query, loginId]);
       return [{ id: "14695559999", name: "Anna Client" }];
     },
-    contacts: async (_owner, loginId) => {
-      calls.push(["contacts", loginId]);
-      return [
-        { id: "lid-195", name: "Anna Client (WA)", identifiers: ["tel:+14695559999"] },
-        { id: "14695558888", name: "+14695558888" },
-        { id: "lid-196", name: "No Number" },
-      ];
-    },
     createGroup: async (_owner, group, loginId) => {
       calls.push(["group", group, loginId]);
       return { id: "g", mxid: "!group" };
@@ -145,6 +137,12 @@ function chatsWith({ readers = [anna], loggedOut = false, inboxes = 1, members =
     registry: { list: async () => accounts },
     staff: { list: async () => [anna, `@boris:${server}`] },
     readers: { readers: async () => new Map([["whatsapp/wa-main", readers], ["whatsapp/wa-second", readers]]) },
+    book: {
+      list: async () => [
+        { number: "+14695559999", name: "qa-Anna Client", changed_by: anna, changed_at: 1 },
+        { number: "+79181888877", name: "qa-Борис", changed_by: anna, changed_at: 2 },
+      ],
+    },
     prepareChat: async (_account, room) => calls.push(["prepare", room]),
     events,
   });
@@ -196,14 +194,14 @@ test("the search shows a typed number and matching contacts of the inboxes the p
   assert.deepEqual(await chatsWith().chats.search(`@stranger:${server}`, "+14695551234"), []);
 });
 
-test("the phone book lists every contact of an inbox the person reads, as the search's users", async () => {
+test("the phone book is the shared contact book, as the search's users of an inbox the person reads", async () => {
   const { chats, calls } = chatsWith();
   assert.deepEqual(await chats.phoneBook(anna, "whatsapp", "wa-main"), [
-    { user_id: `@newchat_whatsapp_wa-main_lid-195:${server}`, name: "Anna Client", number: "+14695559999" },
-    { user_id: `@newchat_whatsapp_wa-main_=14695558888:${server}`, name: "+14695558888", number: "+14695558888" },
-    { user_id: `@newchat_whatsapp_wa-main_lid-196:${server}`, name: "No Number" },
+    { user_id: `@newchat_whatsapp_wa-main_=14695559999:${server}`, name: "qa-Anna Client", number: "+14695559999" },
+    { user_id: `@newchat_whatsapp_wa-main_=79181888877:${server}`, name: "qa-Борис", number: "+79181888877" },
   ]);
-  assert.deepEqual(calls, [["contacts", "14695550000"]]);
+  // The number's own phone book on its phone is never asked for.
+  assert.deepEqual(calls, []);
   await assert.rejects(chatsWith({ readers: [] }).chats.phoneBook(anna, "whatsapp", "wa-main"), ElementChatRefusal);
   await assert.rejects(chatsWith({ loggedOut: true }).chats.phoneBook(anna, "whatsapp", "wa-main"), ElementChatRefusal);
   await assert.rejects(chatsWith().chats.phoneBook(anna, "whatsapp", "wa-other"), ElementChatRefusal);

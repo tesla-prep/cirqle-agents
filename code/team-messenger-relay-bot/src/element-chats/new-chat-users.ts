@@ -68,20 +68,11 @@ export function newChatUserName(contact: string, number: string | undefined, inb
   return `${person} · ${inboxName}`;
 }
 
-/** A contact in the phone book of an inbox, as CIRQLE Messenger lists it under «New chat». */
+/** A contact of the shared book as one inbox would reach them, as CIRQLE Messenger lists it under «New chat». */
 export interface PhoneBookEntry {
   user_id: MatrixUserId;
-  /** The name the number's phone book gives them, else their number. */
   name: string;
-  number?: string;
-}
-
-export function phoneBookEntry(bridge: BridgeName, accountName: string, person: ResolvedPerson, serverName: string): PhoneBookEntry | undefined {
-  const user_id = newChatUserId({ bridge, accountName, identifier: contactIdentifier(bridge, person.id) }, serverName);
-  if (!user_id) return undefined;
-  const number = numberOf(bridge, person);
-  const name = withoutMessenger(person.name || number || person.id);
-  return number ? { user_id, name, number } : { user_id, name };
+  number: string;
 }
 
 /** The contact's phone number when the bridge knows it. */

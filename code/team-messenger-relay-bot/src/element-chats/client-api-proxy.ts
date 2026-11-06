@@ -3,9 +3,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { z } from "zod";
 
 import { BridgeLoginError } from "../account-connection/bridge-provisioning-client.js";
-import { readBody } from "../account-connection/http-exchange.js";
+import { bearerMatches, readBody } from "../account-connection/http-exchange.js";
+import type { ContactBook } from "../contact-book.js";
 import type { JsonObject } from "../matrix-client.js";
 import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
+import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./element-chats.js";
 
 /**
@@ -24,6 +26,8 @@ import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./ele
  *   POST /_matrix/client/unstable/com.cirqle/group_admin  {"room_id", "user_id", "admin"}: one of our numbers
  *                                                  that is an admin of the WhatsApp group makes the member
  *                                                  an admin or dismisses them (ElementChats.setGroupAdmin)
+ *   POST /_matrix/client/unstable/com.cirqle/contacts[/save|/delete|/editors]  the shared contact book
+ *                                                  (handleContactBook below, contact-book.ts)
  *
  * Each request is passed on with the person's own token, so the homeserver
  * still decides who they are and what they may do.
@@ -31,10 +35,14 @@ import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./ele
 export async function handleClientApi(
   request: IncomingMessage,
   response: ServerResponse,
-  options: { homeserverUrl: string; chats: ElementChats },
+  options: ClientApiOptions,
 ): Promise<void> {
   const path = new URL(request.url ?? "/", "http://client").pathname;
   const body = request.method === "POST" ? await readBody(request, 1024 * 1024) : undefined;
+  if (contactBookPaths.has(path) && body !== undefined) {
+    await handleContactBook(request, response, path, body, options);
+    return;
+  }
   const pass = () => passThrough(request, response, body, options.homeserverUrl);
   const userId = request.method === "POST" ? await whoAmI(request, options.homeserverUrl) : undefined;
   if (!userId || !body) {
@@ -133,6 +141,78 @@ export async function handleClientApi(
   await pass();
 }
 
+export interface ClientApiOptions {
+  homeserverUrl: string;
+  serverName: string;
+  chats: ElementChats;
+  book: ContactBook;
+  staff: TeamStaffRegistry;
+  /** Learning Center's appservice token: its QBrain tools change the book for the employee named in `user_id`. */
+  learningCenterToken: string;
+}
+
+const contactsPath = "/_matrix/client/unstable/com.cirqle/contacts";
+const contactBookPaths = new Set([contactsPath, `${contactsPath}/save`, `${contactsPath}/delete`, `${contactsPath}/editors`]);
+const saveContactSchema = z.object({ number: z.string(), name: z.string().max(200), previous_number: z.string().optional() });
+const deleteContactSchema = z.object({ number: z.string() });
+const editorsSchema = z.object({ editors: z.array(z.string()) });
+
+/**
+ * The shared contact book (contact-book.ts), from two callers:
+ *
+ *   CIRQLE Messenger, the person's token  staff read it; editors (Directory's Write on Messenger contacts) change it
+ *   Learning Center, its appservice token  QBrain tools for `?user_id=` the employee, whose grant LC has checked;
+ *                                          `/editors` {"editors": [uid, …]}: who has that Write, after every change
+ *
+ *   /contacts {}                                   → {"contacts": [{number, name, changed_by, changed_at}], "can_edit"}
+ *   /contacts/save {number, name, previous_number?} → {"contact": …}; without previous_number it adds
+ *   /contacts/delete {number}                       → {}
+ */
+async function handleContactBook(request: IncomingMessage, response: ServerResponse, path: string, body: string, options: ClientApiOptions): Promise<void> {
+  const fromLearningCenter = bearerMatches(request, options.learningCenterToken);
+  const json = JSON.parse(body || "{}") as JsonObject;
+  if (path === `${contactsPath}/editors`) {
+    const editors = editorsSchema.safeParse(json).data?.editors;
+    if (!fromLearningCenter || !editors) {
+      reply(response, 403, JSON.stringify({ errcode: "M_FORBIDDEN", error: "Only Learning Center sets who edits contacts" }));
+      return;
+    }
+    await options.book.setEditors(editors.filter(uid => staffUserId(uid, options.serverName)));
+    reply(response, 200, JSON.stringify({ editors: await options.book.editors() }));
+    return;
+  }
+  const actingAs = new URL(request.url ?? "/", "http://client").searchParams.get("user_id") ?? "";
+  const employee = staffUserId(actingAs.slice(1, actingAs.indexOf(":")), options.serverName);
+  const userId = fromLearningCenter ? (employee === actingAs ? employee : undefined) : await whoAmI(request, options.homeserverUrl);
+  if (!userId) {
+    reply(response, fromLearningCenter ? 400 : 401, JSON.stringify({ errcode: fromLearningCenter ? "M_BAD_JSON" : "M_UNKNOWN_TOKEN", error: "Who is asking is not known" }));
+    return;
+  }
+  try {
+    if (!fromLearningCenter && !(await options.staff.list()).includes(userId)) throw new ElementChatRefusal("You don't have access to the messenger", 403);
+    const canEdit = fromLearningCenter || (await options.book.canEdit(userId));
+    if (path === contactsPath) {
+      reply(response, 200, JSON.stringify({ contacts: await options.book.list(), can_edit: canEdit }));
+      return;
+    }
+    if (!canEdit) throw new ElementChatRefusal("You can't change contacts", 403);
+    if (path === `${contactsPath}/save`) {
+      const input = saveContactSchema.parse(json);
+      const contact = await options.book.save(userId, { number: input.number, name: input.name, previousNumber: input.previous_number });
+      reply(response, 200, JSON.stringify({ contact }));
+      return;
+    }
+    await options.book.remove(userId, deleteContactSchema.parse(json).number);
+    reply(response, 200, "{}");
+  } catch (error) {
+    if (error instanceof z.ZodError) {
+      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "number and name are required" }));
+      return;
+    }
+    refuse(response, error as Error, `contact book ${path} for ${userId}`);
+  }
+}
+
 const leaveGroupPath = "/_matrix/client/unstable/com.cirqle/leave_group";
 const groupAdminPath = "/_matrix/client/unstable/com.cirqle/group_admin";
 const phoneBookPath = "/_matrix/client/unstable/com.cirqle/phone_book";
@@ -144,7 +224,7 @@ function refuse(response: ServerResponse, error: Error, what: string): void {
   const refused = error instanceof ElementChatRefusal || error instanceof BridgeLoginError;
   if (!refused) console.error(`${what} failed`, error);
   const status = error instanceof ElementChatRefusal ? error.status : refused ? 400 : 500;
-  const errcode = status === 403 ? "M_FORBIDDEN" : "M_UNKNOWN";
+  const errcode = status === 403 ? "M_FORBIDDEN" : status === 404 ? "M_NOT_FOUND" : "M_UNKNOWN";
   reply(response, status, JSON.stringify({ errcode, error: refused ? error.message : "Something went wrong. Try again later." }));
 }
 

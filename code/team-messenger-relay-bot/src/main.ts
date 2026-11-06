@@ -5,6 +5,8 @@ import { staffTextMessage } from "./appservice-transaction.js";
 import { BridgeCommandRooms } from "./bridge-command-rooms.js";
 import { loadRelayBotConfiguration } from "./config.js";
 import { ConnectedAccountRegistry } from "./connected-account-registry.js";
+import { ContactBook } from "./contact-book.js";
+import { fillBookFromChats } from "./contact-book-seed.js";
 import { InboxDeletion } from "./inbox-deletion.js";
 import { InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
@@ -118,6 +120,7 @@ const deletion = new InboxDeletion({
 });
 
 const appserviceEvents = new AppserviceEventWaiter();
+const book = new ContactBook(client, configuration.serverName);
 const elementChats = new ElementChats({
   client,
   staffClient,
@@ -127,6 +130,7 @@ const elementChats = new ElementChats({
   registry,
   staff,
   readers,
+  book,
   prepareChat: (account, room) => setup.acceptBridgeInvite(account, room),
   events: appserviceEvents,
 });
@@ -182,7 +186,28 @@ startConnectionServer({
       phone,
     ),
   clientApi: (request, response) =>
-    handleClientApi(request, response, { homeserverUrl: configuration.homeserverUrl, chats: elementChats }),
+    handleClientApi(request, response, {
+      homeserverUrl: configuration.homeserverUrl,
+      serverName: configuration.serverName,
+      chats: elementChats,
+      book,
+      staff,
+      learningCenterToken: configuration.learningCenter.appserviceToken,
+    }),
+  fillContactBook: apply =>
+    fillBookFromChats(
+      {
+        client,
+        registry,
+        book,
+        serverName: configuration.serverName,
+        lidPhones: () => {
+          const database = configuration.connection.whatsappBridgeDatabase;
+          return new Map(database ? readWhatsAppLidPhones(database).map(pair => [pair.lid, pair.phone]) : []);
+        },
+      },
+      apply,
+    ),
   onConnected: owner => telegramNumbers.accountConnected(owner),
   onStaffChanged: (userId, granted) => {
     const ready = granted ? setup.createStaffAccount(userId) : Promise.resolve();

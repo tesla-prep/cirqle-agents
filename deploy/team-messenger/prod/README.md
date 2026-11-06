@@ -91,7 +91,10 @@ exclusive namespace `@newchat_.*`. Since 2026-10-24 nginx also sends CIRQLE
 Messenger's «Leave group» (`/_matrix/client/unstable/com.cirqle/leave_group`;
 since VLA-214 also «Make group admin», `/_matrix/client/unstable/com.cirqle/group_admin`),
 and the registration has `receive_ephemeral: true`, so staff read receipts and
-typing reach the bot. tuwunel reads appservice files only on start, so a change
+typing reach the bot. Since VLA-864 it also sends the shared contact book
+(`/_matrix/client/unstable/com.cirqle/contacts`, `/save`, `/delete`, `/editors`;
+relay bot README, «Shared contact book»); its first fill is run once by hand
+after the release (same section, «First fill»). tuwunel reads appservice files only on start, so a change
 there needs `docker compose restart tuwunel`.
 
 Directory joins the external network `team-messenger`, so this stack must be up

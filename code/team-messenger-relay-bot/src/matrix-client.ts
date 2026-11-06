@@ -343,6 +343,7 @@ const stateSchema = z.array(
   z.object({
     type: z.string(),
     state_key: z.string().optional(),
+    origin_server_ts: z.number().optional(),
     content: z.object({
       type: z.string().optional(),
       users: z.record(z.string(), z.number()).optional(),

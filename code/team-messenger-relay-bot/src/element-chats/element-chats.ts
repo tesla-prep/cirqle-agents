@@ -6,6 +6,7 @@ import { primaryLogin } from "../account-logins.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import type { RoomStateEvent } from "../bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import type { ContactBook } from "../contact-book.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
 import {
@@ -26,7 +27,6 @@ import {
   numberOf,
   parseNewChatUserId,
   personIdentifier,
-  phoneBookEntry,
   puppetContact,
   type NewChatUser,
   type PhoneBookEntry,
@@ -136,6 +136,8 @@ export class ElementChats {
       registry: ConnectedAccountRegistry;
       staff: TeamStaffRegistry;
       readers: InboxReaderRegistry;
+      /** The shared contact book «New chat» lists on every number (contact-book.ts). */
+      book: Pick<ContactBook, "list">;
       /** Joins the owner to a chat the bridge opened and gives it relay and the inbox's readers. */
       prepareChat: (account: ConnectedAccount, room: MatrixRoomId) => Promise<void>;
       /** What the homeserver pushes to the relay bot, such as the bridges' answers to the owners' events. */
@@ -185,11 +187,16 @@ export class ElementChats {
     return contacts;
   }
 
-  /** The whole phone book of one inbox the person reads, as the @newchat_… users the search offers. */
+  /**
+   * The shared contact book (VLA-864) as contacts of one inbox the person reads, the @newchat_… users
+   * the search offers, so the same book is on every number. The number's own phone book is not listed.
+   */
   async phoneBook(userId: MatrixUserId, bridge: BridgeName, accountName: string): Promise<PhoneBookEntry[]> {
-    const { account, loginId } = await this.connectedInbox(userId, bridge, accountName);
-    const people = await this.deps.provisioning[bridge].contacts(account.ownerId, loginId);
-    return people.flatMap(person => phoneBookEntry(bridge, accountName, person, this.deps.serverName) ?? []);
+    await this.connectedInbox(userId, bridge, accountName);
+    return (await this.deps.book.list()).flatMap(contact => {
+      const user_id = newChatUserId({ bridge, accountName, identifier: contact.number }, this.deps.serverName);
+      return user_id ? [{ user_id, name: contact.name, number: contact.number }] : [];
+    });
   }
 
   /**
