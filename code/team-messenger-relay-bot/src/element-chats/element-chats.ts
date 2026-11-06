@@ -29,8 +29,8 @@ import {
   personIdentifier,
   puppetContact,
   type NewChatUser,
-  type PhoneBookEntry,
 } from "./new-chat-users.js";
+import { inboxBook, type PhoneBookEntry } from "./inbox-book.js";
 
 /** One row of Element's people search. */
 export interface DirectoryUser {
@@ -168,35 +168,27 @@ export class ElementChats {
     const bridge = account.bridge.name;
     const provisioning = this.deps.provisioning[bridge];
     const contact = (identifier: string): NewChatUser => ({ bridge, accountName: account.accountName, identifier });
-    const contacts: [NewChatUser, string][] = [];
+    // A typed number or username is that one person only: the number's own phone book is not searched for it (VLA-864).
     const typed = personIdentifier(query, bridge);
-    const resolved = typed
-      ? await provisioning.resolvePerson(account.ownerId, typed, false, loginId).catch(() => undefined)
-      : undefined;
-    if (typed && resolved) contacts.push([contact(typed), newChatUserName(resolved.name || typed, typed, account.displayName)]);
-    if (query.replace(/^[+@]/, "").length < 2) return contacts;
+    if (typed) {
+      const resolved = await provisioning.resolvePerson(account.ownerId, typed, false, loginId).catch(() => undefined);
+      return resolved ? [[contact(typed), newChatUserName(resolved.name || typed, typed, account.displayName)]] : [];
+    }
+    if (query.replace(/^[+@]/, "").length < 2) return [];
     const people = await provisioning.searchPeople(account.ownerId, query, loginId).catch((error: Error) => {
       console.error(`${account.ownerId}: contact search failed`, error.message);
       return [];
     });
-    for (const person of people.slice(0, 8)) {
-      if (person.id === resolved?.id) continue;
+    return people.slice(0, 8).map((person): [NewChatUser, string] => {
       const number = numberOf(bridge, person);
-      contacts.push([contact(contactIdentifier(bridge, person.id)), newChatUserName(person.name || number || person.id, number, account.displayName)]);
-    }
-    return contacts;
+      return [contact(contactIdentifier(bridge, person.id)), newChatUserName(person.name || number || person.id, number, account.displayName)];
+    });
   }
 
-  /**
-   * The shared contact book (VLA-864) as contacts of one inbox the person reads, the @newchat_… users
-   * the search offers, so the same book is on every number. The number's own phone book is not listed.
-   */
+  /** The shared contact book as contacts of one inbox the person reads (inbox-book.ts). */
   async phoneBook(userId: MatrixUserId, bridge: BridgeName, accountName: string): Promise<PhoneBookEntry[]> {
     await this.connectedInbox(userId, bridge, accountName);
-    return (await this.deps.book.list()).flatMap(contact => {
-      const user_id = newChatUserId({ bridge, accountName, identifier: contact.number }, this.deps.serverName);
-      return user_id ? [{ user_id, name: contact.name, number: contact.number }] : [];
-    });
+    return inboxBook(await this.deps.book.list(), bridge, accountName, this.deps.serverName);
   }
 
   /**

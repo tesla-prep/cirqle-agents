@@ -224,7 +224,8 @@ and in Element X (`element-chats/`):
 
 ```text
 search ("+1 469…", "Anna") ──> nginx ──> relay bot: tuwunel's results + the person's inboxes'
-                                         contacts and typed numbers, as @newchat_<bridge>_<inbox>_<contact>
+                                         contacts for a name, or only the exact typed number or username,
+                                         as @newchat_<bridge>_<inbox>_<contact>
                                          labelled "+14695551234 · Main #1" (bridge resolve_identifier, search_users)
 Start chat with one (createRoom, is_direct) ──> bridge create_dm through that inbox's connected number
                                          ──> the real chat's room id is the answer; Element opens it

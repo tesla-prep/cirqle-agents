@@ -68,12 +68,6 @@ export function newChatUserName(contact: string, number: string | undefined, inb
   return `${person} · ${inboxName}`;
 }
 
-/** A contact of the shared book as one inbox would reach them, as CIRQLE Messenger lists it under «New chat». */
-export interface PhoneBookEntry {
-  user_id: MatrixUserId;
-  name: string;
-  number: string;
-}
 
 /** The contact's phone number when the bridge knows it. */
 export function numberOf(bridge: BridgeName, person: ResolvedPerson): string | undefined {

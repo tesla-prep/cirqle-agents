@@ -79,7 +79,12 @@ test("staff reactions are mirrored once per emoji and taken back with the last o
 
 const room = { invite: [], isDirect: false, isPublic: false, name: undefined, parentSpace: undefined };
 
-function chatsWith({ readers = [anna], loggedOut = false, inboxes = 1, members = [{ userId: anna, membership: "join" }], homeserver = {} } = {}) {
+const sharedBook = [
+  { number: "+14695559999", name: "qa-Anna Client", changed_by: anna, changed_at: 1 },
+  { number: "+79181888877", name: "qa-Борис", changed_by: anna, changed_at: 2 },
+];
+
+function chatsWith({ readers = [anna], loggedOut = false, inboxes = 1, members = [{ userId: anna, membership: "join" }], homeserver = {}, book = sharedBook } = {}) {
   const calls = [];
   const events = new AppserviceEventWaiter();
   const account = {
@@ -137,12 +142,7 @@ function chatsWith({ readers = [anna], loggedOut = false, inboxes = 1, members =
     registry: { list: async () => accounts },
     staff: { list: async () => [anna, `@boris:${server}`] },
     readers: { readers: async () => new Map([["whatsapp/wa-main", readers], ["whatsapp/wa-second", readers]]) },
-    book: {
-      list: async () => [
-        { number: "+14695559999", name: "qa-Anna Client", changed_by: anna, changed_at: 1 },
-        { number: "+79181888877", name: "qa-Борис", changed_by: anna, changed_at: 2 },
-      ],
-    },
+    book: { list: async () => book },
     prepareChat: async (_account, room) => calls.push(["prepare", room]),
     events,
   });
@@ -184,14 +184,26 @@ test("someone who does not read the inbox, or a disconnected inbox, gets a refus
   await assert.rejects(chatsWith({ loggedOut: true }).chats.openRoom(anna, { ...room, invite: [contact], isDirect: true }), ElementChatRefusal);
 });
 
-test("the search shows a typed number and matching contacts of the inboxes the person reads", async () => {
-  const { chats } = chatsWith();
+test("the search shows a typed number alone, and contacts of the inboxes the person reads for a name", async () => {
+  const { chats, calls } = chatsWith();
   assert.deepEqual(await chats.search(anna, "+1 469 555 1234"), [
     { user_id: `@newchat_whatsapp_wa-main_=14695551234:${server}`, display_name: "Client, +14695551234 · Main #1" },
+  ]);
+  assert.equal(calls.some(call => call[0] === "search"), false);
+  assert.deepEqual(await chats.search(anna, "Anna"), [
     { user_id: `@newchat_whatsapp_wa-main_=14695559999:${server}`, display_name: "Anna Client, +14695559999 · Main #1" },
   ]);
   assert.deepEqual(await chatsWith({ readers: [] }).chats.search(anna, "+14695551234"), []);
   assert.deepEqual(await chatsWith().chats.search(`@stranger:${server}`, "+14695551234"), []);
+});
+
+test("with an empty shared book, typed digits give only that exact number, never the number's phone book", async () => {
+  const { chats, calls } = chatsWith({ book: [] });
+  assert.deepEqual(await chats.phoneBook(anna, "whatsapp", "wa-main"), []);
+  assert.deepEqual(await chats.search(anna, "1888877"), [
+    { user_id: `@newchat_whatsapp_wa-main_=1888877:${server}`, display_name: "Client, +1888877 · Main #1" },
+  ]);
+  assert.deepEqual(calls.filter(call => call[0] !== "name").map(call => call.slice(0, 2)), [["resolve", "+1888877"]]);
 });
 
 test("the phone book is the shared contact book, as the search's users of an inbox the person reads", async () => {
