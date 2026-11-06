@@ -232,38 +232,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
   }
 
   async function handleAdminApi(request: IncomingMessage, response: ServerResponse, path: string) {
-    // Learning Center reads only the WhatsApp LID → number pairs, with its own token.
-    if (request.method === "GET" && path === "/api/whatsapp/lid-phones") {
-      if (options.whatsappBridgeDatabase === null || options.lidPhonesApiToken === null) {
-        sendJson(response, 404, { error: "not found" });
-        return;
-      }
-      if (!bearerMatches(request, options.lidPhonesApiToken)) {
-        sendJson(response, 401, { error: "unauthorized" });
-        return;
-      }
-      sendJson(response, 200, { pairs: readWhatsAppLidPhones(options.whatsappBridgeDatabase) });
-      return;
-    }
-    // The Respond.io adapter only opens private chats, with its own token.
-    if (request.method === "POST" && path === "/api/respond-io/chats") {
-      if (options.respondIoApiToken === null) {
-        sendJson(response, 404, { error: "not found" });
-        return;
-      }
-      if (!bearerMatches(request, options.respondIoApiToken)) {
-        sendJson(response, 401, { error: "unauthorized" });
-        return;
-      }
-      const body = respondIoChatSchema.safeParse(JSON.parse((await readBody(request)) || "{}"));
-      if (!body.success) {
-        sendJson(response, 400, { error: "phone must be + and 8 to 15 digits" });
-        return;
-      }
-      const chat = await options.openRespondIoChat(body.data.phone);
-      sendJson(response, "room" in chat ? 200 : 404, "room" in chat ? chat : { error: chat.refused });
-      return;
-    }
+    if (await handleOwnTokenApi(request, response, path, options)) return;
     if (!bearerMatches(request, options.adminApiToken)) {
       sendJson(response, 401, { error: "unauthorized" });
       return;
@@ -278,71 +247,9 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       sendJson(response, 200, await options.fillContactBook(apply));
       return;
     }
-    if (request.method === "GET" && path === "/api/accounts") {
-      const accounts = await options.registry.list();
-      sendJson(response, 200, {
-        accounts: await Promise.all(
-          accounts.map(async account => {
-            const login = primaryLogin(await options.provisioning[account.bridge.name].logins(account.ownerId));
-            return {
-              bridge: account.bridge.name,
-              accountName: account.accountName,
-              displayName: account.displayName,
-              connectedAs: login && !login.loggedOut ? login.name : null,
-              relinking: options.relink.isRelinking(account.ownerId),
-            };
-          }),
-        ),
-      });
-      return;
-    }
-    if (request.method === "GET" && path === "/api/staff") {
-      const staff = await options.staff.list();
-      sendJson(response, 200, { staff: staff.map(userId => userId.slice(1, userId.indexOf(":"))) });
-      return;
-    }
-    const staffAction = path.match(/^\/api\/staff\/([^/]+)\/(grant|revoke)$/);
-    if (staffAction) {
-      const userId = staffUserId(staffAction[1] ?? "", options.serverName);
-      if (request.method !== "POST" || !userId) {
-        sendJson(response, 404, { error: "not found" });
-        return;
-      }
-      const granted = staffAction[2] === "grant";
-      await options.staff.set(userId, granted);
-      console.log(`${userId} ${granted ? "granted" : "revoked"} by Directory`);
-      options.onStaffChanged(userId, granted);
-      sendJson(response, 200, { granted });
-      return;
-    }
-    const relinkLink = path.match(/^\/api\/accounts\/whatsapp\/([^/]+)\/relink-link$/)?.[1];
-    if (request.method === "GET" && relinkLink && accountNamePattern.test(relinkLink)) {
-      sendJson(response, 200, { url: `${options.publicUrl}/relink/${createRelinkToken(relinkLink, options.connectionSecret)}` });
-      return;
-    }
-    const deleted = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)$/);
-    if (request.method === "DELETE" && deleted?.[2] && accountNamePattern.test(deleted[2])) {
-      const result = await options.deletion.delete(deleted[1] as BridgeName, deleted[2]);
-      sendJson(response, result.status, result.body);
-      return;
-    }
-    const action = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)\/(invite|disconnect)$/);
-    const bridge = action?.[1] as BridgeName | undefined;
-    const accountName = action?.[2] ?? "";
-    if (request.method !== "POST" || !bridge || !accountNamePattern.test(accountName)) {
-      sendJson(response, 404, { error: "not found" });
-      return;
-    }
-    if (action?.[3] === "disconnect") {
-      await options.provisioning[bridge].logoutAll(ownerOf(bridge, accountName));
-      sendJson(response, 200, { disconnected: true });
-      return;
-    }
-    const body = inviteRequestSchema.parse(JSON.parse((await readBody(request)) || "{}"));
-    await options.registry.register({ bridge, accountName, displayName: body.displayName });
-    const expiresAt = new Date(Date.now() + body.validHours * 3_600_000);
-    const token = createConnectionToken({ bridge, accountName, expiresAt }, options.connectionSecret);
-    sendJson(response, 200, { url: `${options.publicUrl}/connect/${token}`, expiresAt: expiresAt.toISOString() });
+    if (await handleStaffApi(request, response, path, options)) return;
+    if (await handleAccountApi(request, response, path, options)) return;
+    await handleAccountAction(request, response, path, options);
   }
 
   return createServer((request, response) => {
@@ -354,6 +261,120 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
 }
 
 const respondIoChatSchema = z.object({ phone: z.string().regex(/^\+\d{8,15}$/) });
+
+/**
+ * Routes with their own tokens, which the admin token does not open:
+ * Learning Center reads only the WhatsApp LID → number pairs, and the Respond.io adapter only opens private chats.
+ * Returns false for any other path.
+ */
+async function handleOwnTokenApi(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<boolean> {
+  if (request.method === "GET" && path === "/api/whatsapp/lid-phones") {
+    if (options.whatsappBridgeDatabase === null || options.lidPhonesApiToken === null) {
+      sendJson(response, 404, { error: "not found" });
+      return true;
+    }
+    if (!bearerMatches(request, options.lidPhonesApiToken)) {
+      sendJson(response, 401, { error: "unauthorized" });
+      return true;
+    }
+    sendJson(response, 200, { pairs: readWhatsAppLidPhones(options.whatsappBridgeDatabase) });
+    return true;
+  }
+  if (request.method !== "POST" || path !== "/api/respond-io/chats") return false;
+  if (options.respondIoApiToken === null) {
+    sendJson(response, 404, { error: "not found" });
+    return true;
+  }
+  if (!bearerMatches(request, options.respondIoApiToken)) {
+    sendJson(response, 401, { error: "unauthorized" });
+    return true;
+  }
+  const body = respondIoChatSchema.safeParse(JSON.parse((await readBody(request)) || "{}"));
+  if (!body.success) {
+    sendJson(response, 400, { error: "phone must be + and 8 to 15 digits" });
+    return true;
+  }
+  const chat = await options.openRespondIoChat(body.data.phone);
+  sendJson(response, "room" in chat ? 200 : 404, "room" in chat ? chat : { error: chat.refused });
+  return true;
+}
+
+/** Who may sign in to the messenger (admin token checked by the caller). Returns false for any other path. */
+async function handleStaffApi(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<boolean> {
+  if (request.method === "GET" && path === "/api/staff") {
+    const staff = await options.staff.list();
+    sendJson(response, 200, { staff: staff.map(userId => userId.slice(1, userId.indexOf(":"))) });
+    return true;
+  }
+  const staffAction = path.match(/^\/api\/staff\/([^/]+)\/(grant|revoke)$/);
+  if (!staffAction) return false;
+  const userId = staffUserId(staffAction[1] ?? "", options.serverName);
+  if (request.method !== "POST" || !userId) {
+    sendJson(response, 404, { error: "not found" });
+    return true;
+  }
+  const granted = staffAction[2] === "grant";
+  await options.staff.set(userId, granted);
+  console.log(`${userId} ${granted ? "granted" : "revoked"} by Directory`);
+  options.onStaffChanged(userId, granted);
+  sendJson(response, 200, { granted });
+  return true;
+}
+
+/** Directory's list of accounts, a WhatsApp relink link, and Delete (admin token checked by the caller). Returns false for any other path. */
+async function handleAccountApi(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<boolean> {
+  if (request.method === "GET" && path === "/api/accounts") {
+    const accounts = await options.registry.list();
+    sendJson(response, 200, {
+      accounts: await Promise.all(
+        accounts.map(async account => {
+          const login = primaryLogin(await options.provisioning[account.bridge.name].logins(account.ownerId));
+          return {
+            bridge: account.bridge.name,
+            accountName: account.accountName,
+            displayName: account.displayName,
+            connectedAs: login && !login.loggedOut ? login.name : null,
+            relinking: options.relink.isRelinking(account.ownerId),
+          };
+        }),
+      ),
+    });
+    return true;
+  }
+  const relinkLink = path.match(/^\/api\/accounts\/whatsapp\/([^/]+)\/relink-link$/)?.[1];
+  if (request.method === "GET" && relinkLink && accountNamePattern.test(relinkLink)) {
+    sendJson(response, 200, { url: `${options.publicUrl}/relink/${createRelinkToken(relinkLink, options.connectionSecret)}` });
+    return true;
+  }
+  const deleted = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)$/);
+  if (request.method === "DELETE" && deleted?.[2] && accountNamePattern.test(deleted[2])) {
+    const result = await options.deletion.delete(deleted[1] as BridgeName, deleted[2]);
+    sendJson(response, result.status, result.body);
+    return true;
+  }
+  return false;
+}
+
+/** A connection link for an account, or its disconnect; anything else on /api is not found. */
+async function handleAccountAction(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<void> {
+  const action = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)\/(invite|disconnect)$/);
+  const bridge = action?.[1] as BridgeName | undefined;
+  const accountName = action?.[2] ?? "";
+  if (request.method !== "POST" || !bridge || !accountNamePattern.test(accountName)) {
+    sendJson(response, 404, { error: "not found" });
+    return;
+  }
+  if (action?.[3] === "disconnect") {
+    await options.provisioning[bridge].logoutAll(accountOwnerId(bridge, accountName, options.serverName));
+    sendJson(response, 200, { disconnected: true });
+    return;
+  }
+  const body = inviteRequestSchema.parse(JSON.parse((await readBody(request)) || "{}"));
+  await options.registry.register({ bridge, accountName, displayName: body.displayName });
+  const expiresAt = new Date(Date.now() + body.validHours * 3_600_000);
+  const token = createConnectionToken({ bridge, accountName, expiresAt }, options.connectionSecret);
+  sendJson(response, 200, { url: `${options.publicUrl}/connect/${token}`, expiresAt: expiresAt.toISOString() });
+}
 const connectRequestSchema = z.object({
   flow: z.enum(["qr", "phone"]).default("qr"),
   fields: z.record(z.string(), z.string()).optional(),

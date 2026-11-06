@@ -43,102 +43,29 @@ export async function handleClientApi(
     await handleContactBook(request, response, path, body, options);
     return;
   }
-  const pass = () => passThrough(request, response, body, options.homeserverUrl);
   const userId = request.method === "POST" ? await whoAmI(request, options.homeserverUrl) : undefined;
   if (!userId || !body) {
-    await pass();
+    await passThrough(request, response, body, options.homeserverUrl);
     return;
   }
-  if (path === leaveGroupPath) {
-    const room = z.object({ room_id: z.string().startsWith("!") }).safeParse(JSON.parse(body)).data?.room_id;
-    if (!room) {
-      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id is missing" }));
-      return;
-    }
-    try {
-      await options.chats.leaveGroup(userId, room as MatrixRoomId);
-      reply(response, 200, "{}");
-    } catch (error) {
-      refuse(response, error as Error, `leaving ${room} for ${userId}`);
-    }
-    return;
-  }
-  if (path === groupAdminPath) {
-    const change = groupAdminSchema.safeParse(JSON.parse(body)).data;
-    if (!change) {
-      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id, user_id and admin are required" }));
-      return;
-    }
-    try {
-      await options.chats.setGroupAdmin(userId, change.room_id as MatrixRoomId, change.user_id as MatrixUserId, change.admin);
-      reply(response, 200, "{}");
-    } catch (error) {
-      refuse(response, error as Error, `group admin ${change.admin} for ${change.user_id} in ${change.room_id} by ${userId}`);
-    }
+  const call: ClientCall = { request, response, body, userId, options };
+  if (path === leaveGroupPath || path === groupAdminPath) {
+    await handleGroupApi(call, path);
     return;
   }
   if (path === phoneBookPath) {
-    const inbox = phoneBookSchema.safeParse(JSON.parse(body)).data;
-    if (!inbox) {
-      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "network and account are required" }));
-      return;
-    }
-    try {
-      reply(response, 200, JSON.stringify({ contacts: await options.chats.phoneBook(userId, inbox.network, inbox.account) }));
-    } catch (error) {
-      refuse(response, error as Error, `phone book of ${inbox.network}/${inbox.account} for ${userId}`);
-    }
+    await handlePhoneBook(call);
     return;
   }
   if (/\/user_directory\/search$/.test(path)) {
-    const term = searchSchema.safeParse(JSON.parse(body)).data?.search_term ?? "";
-    const [homeserver, contacts] = await Promise.all([
-      forward(request, body, options.homeserverUrl),
-      withTimeout(options.chats.search(userId, term), 10_000).catch((error: Error) => {
-        console.error(`search for ${userId} failed`, error.message);
-        return [] as DirectoryUser[];
-      }),
-    ]);
-    const results = homeserverResultsSchema.safeParse(JSON.parse(homeserver.text || "{}"));
-    if (!homeserver.ok || !results.success || !contacts.length) {
-      reply(response, homeserver.status, homeserver.text);
-      return;
-    }
-    reply(response, 200, JSON.stringify({ ...results.data, results: [...results.data.results, ...contacts] }));
+    await handlePeopleSearch(call);
     return;
   }
   if (/\/createRoom$/.test(path)) {
-    const room = createRoomSchema.safeParse(JSON.parse(body));
-    if (!room.success) {
-      await pass();
-      return;
-    }
-    try {
-      const outcome = await options.chats.openRoom(userId, {
-        invite: room.data.invite ?? [],
-        isDirect: room.data.is_direct ?? false,
-        isPublic: room.data.visibility === "public" || room.data.preset === "public_chat",
-        name: room.data.name,
-        parentSpace: room.data.initial_state?.find(event => event.type === "m.space.parent")?.state_key,
-      });
-      if (outcome.kind === "opened") {
-        reply(response, 200, JSON.stringify({ room_id: outcome.room }));
-        return;
-      }
-      const created = await forward(request, outcome.privately ? privateRoomBody(body) : body, options.homeserverUrl);
-      reply(response, created.status, created.text, created.contentType);
-      const createdRoom = z.object({ room_id: z.string() }).safeParse(created.ok ? JSON.parse(created.text) : undefined).data;
-      if (outcome.afterCreate && createdRoom) {
-        void outcome.afterCreate(createdRoom.room_id as MatrixRoomId).catch((error: Error) =>
-          console.error(`${createdRoom.room_id}: after creating it for ${userId}`, error.message),
-        );
-      }
-    } catch (error) {
-      refuse(response, error as Error, `createRoom for ${userId}`);
-    }
+    await handleCreateRoom(call);
     return;
   }
-  await pass();
+  await passThrough(request, response, body, options.homeserverUrl);
 }
 
 export interface ClientApiOptions {
@@ -218,6 +145,107 @@ const groupAdminPath = "/_matrix/client/unstable/com.cirqle/group_admin";
 const phoneBookPath = "/_matrix/client/unstable/com.cirqle/phone_book";
 const phoneBookSchema = z.object({ network: z.enum(["whatsapp", "telegram"]), account: z.string() });
 const groupAdminSchema = z.object({ room_id: z.string().startsWith("!"), user_id: z.string().startsWith("@"), admin: z.boolean() });
+
+/** A POST from a person the homeserver knows, to one of the routes below. */
+interface ClientCall {
+  request: IncomingMessage;
+  response: ServerResponse;
+  body: string;
+  userId: MatrixUserId;
+  options: ClientApiOptions;
+}
+
+/** A WhatsApp group: the number leaves it for everyone, or makes a member an admin or dismisses them. */
+async function handleGroupApi({ response, body, userId, options }: ClientCall, path: string): Promise<void> {
+  if (path === leaveGroupPath) {
+    const room = z.object({ room_id: z.string().startsWith("!") }).safeParse(JSON.parse(body)).data?.room_id;
+    if (!room) {
+      reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id is missing" }));
+      return;
+    }
+    try {
+      await options.chats.leaveGroup(userId, room as MatrixRoomId);
+      reply(response, 200, "{}");
+    } catch (error) {
+      refuse(response, error as Error, `leaving ${room} for ${userId}`);
+    }
+    return;
+  }
+  const change = groupAdminSchema.safeParse(JSON.parse(body)).data;
+  if (!change) {
+    reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id, user_id and admin are required" }));
+    return;
+  }
+  try {
+    await options.chats.setGroupAdmin(userId, change.room_id as MatrixRoomId, change.user_id as MatrixUserId, change.admin);
+    reply(response, 200, "{}");
+  } catch (error) {
+    refuse(response, error as Error, `group admin ${change.admin} for ${change.user_id} in ${change.room_id} by ${userId}`);
+  }
+}
+
+async function handlePhoneBook({ response, body, userId, options }: ClientCall): Promise<void> {
+  const inbox = phoneBookSchema.safeParse(JSON.parse(body)).data;
+  if (!inbox) {
+    reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "network and account are required" }));
+    return;
+  }
+  try {
+    reply(response, 200, JSON.stringify({ contacts: await options.chats.phoneBook(userId, inbox.network, inbox.account) }));
+  } catch (error) {
+    refuse(response, error as Error, `phone book of ${inbox.network}/${inbox.account} for ${userId}`);
+  }
+}
+
+/** The homeserver's results, then the contacts of the person's inboxes. */
+async function handlePeopleSearch({ request, response, body, userId, options }: ClientCall): Promise<void> {
+  const term = searchSchema.safeParse(JSON.parse(body)).data?.search_term ?? "";
+  const [homeserver, contacts] = await Promise.all([
+    forward(request, body, options.homeserverUrl),
+    withTimeout(options.chats.search(userId, term), 10_000).catch((error: Error) => {
+      console.error(`search for ${userId} failed`, error.message);
+      return [] as DirectoryUser[];
+    }),
+  ]);
+  const results = homeserverResultsSchema.safeParse(JSON.parse(homeserver.text || "{}"));
+  if (!homeserver.ok || !results.success || !contacts.length) {
+    reply(response, homeserver.status, homeserver.text);
+    return;
+  }
+  reply(response, 200, JSON.stringify({ ...results.data, results: [...results.data.results, ...contacts] }));
+}
+
+/** The bridge opens a chat with contacts or a WhatsApp channel; any other room the homeserver creates as asked. */
+async function handleCreateRoom({ request, response, body, userId, options }: ClientCall): Promise<void> {
+  const room = createRoomSchema.safeParse(JSON.parse(body));
+  if (!room.success) {
+    await passThrough(request, response, body, options.homeserverUrl);
+    return;
+  }
+  try {
+    const outcome = await options.chats.openRoom(userId, {
+      invite: room.data.invite ?? [],
+      isDirect: room.data.is_direct ?? false,
+      isPublic: room.data.visibility === "public" || room.data.preset === "public_chat",
+      name: room.data.name,
+      parentSpace: room.data.initial_state?.find(event => event.type === "m.space.parent")?.state_key,
+    });
+    if (outcome.kind === "opened") {
+      reply(response, 200, JSON.stringify({ room_id: outcome.room }));
+      return;
+    }
+    const created = await forward(request, outcome.privately ? privateRoomBody(body) : body, options.homeserverUrl);
+    reply(response, created.status, created.text, created.contentType);
+    const createdRoom = z.object({ room_id: z.string() }).safeParse(created.ok ? JSON.parse(created.text) : undefined).data;
+    if (outcome.afterCreate && createdRoom) {
+      void outcome.afterCreate(createdRoom.room_id as MatrixRoomId).catch((error: Error) =>
+        console.error(`${createdRoom.room_id}: after creating it for ${userId}`, error.message),
+      );
+    }
+  } catch (error) {
+    refuse(response, error as Error, `createRoom for ${userId}`);
+  }
+}
 
 /** A refusal is shown to the person as is; anything else is logged and answered in general terms. */
 function refuse(response: ServerResponse, error: Error, what: string): void {
