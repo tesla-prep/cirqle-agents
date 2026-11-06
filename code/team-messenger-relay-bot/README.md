@@ -224,7 +224,8 @@ and in Element X (`element-chats/`):
 
 ```text
 search ("+1 469…", "Anna") ──> nginx ──> relay bot: tuwunel's results + the person's inboxes'
-                                         contacts and typed numbers, as @newchat_<bridge>_<inbox>_<contact>
+                                         contacts for a name, or only the exact typed number or username,
+                                         as @newchat_<bridge>_<inbox>_<contact>
                                          labelled "+14695551234 · Main #1" (bridge resolve_identifier, search_users)
 Start chat with one (createRoom, is_direct) ──> bridge create_dm through that inbox's connected number
                                          ──> the real chat's room id is the answer; Element opens it
@@ -282,20 +283,74 @@ is no longer lost.
 
 Messages staff see from these buttons are in English, like CIRQLE Messenger.
 
-## Phone book
+## Shared contact book
 
-CIRQLE Messenger's «New chat» lists the whole phone book of the number staff
-write from (VLA-756), the same @newchat_… users the search offers:
+One book of the company's contacts (VLA-864): the same names and numbers on
+every WhatsApp number and Telegram account, kept by staff in CIRQLE Messenger's
+Contacts and by employees' agents through QBrain (`messenger_contacts__*` in
+Learning Center). The numbers' own phone books (what WhatsApp copies from the
+phone) are no longer shown.
+
+```text
+room «CIRQLE contacts», only the relay bot in it (id in the bot's account data com.cirqle.team_messenger.contact_book)
+  state com.cirqle.team_messenger.contact, key "+14695551234":  {"name": "Anna Petrova", "changed_by": "@vchizhov:…"}
+  a deleted contact: the same key with {"changed_by": "@…"} and no name; when: the event's origin_server_ts
+```
+
+The number in E.164 is the key, so one number is one contact; changing a number
+writes the new key and empties the old one. Only the relay bot writes
+(`contact-book.ts`, one change at a time). All requests are `POST` through nginx
+on both hosts (`element-chats/client-api-proxy.ts`):
+
+```text
+/_matrix/client/unstable/com.cirqle/contacts          {}                               → {"contacts": [{number, name, changed_by, changed_at}], "can_edit"}
+/_matrix/client/unstable/com.cirqle/contacts/save     {number, name, previous_number?} → {"contact": …}  (no previous_number: add)
+/_matrix/client/unstable/com.cirqle/contacts/delete   {number}                         → {}
+/_matrix/client/unstable/com.cirqle/contacts/editors  {"editors": [uid, …]}            → {"editors": […]}  (Learning Center only)
+```
+
+- **Staff**, with their own token: everyone on the staff list reads the book;
+  only the editors change it (403 «You can't change contacts» otherwise).
+- **Editors** are the Directory uids with Write on «Messenger contacts»
+  (Directory → person → QBrain → Live MCP access). Learning Center keeps that
+  grant and, after every change of it, sends the whole list to `/editors`; the
+  bot keeps it in its account data `com.cirqle.team_messenger.contact_editors`.
+- **Learning Center**, with its appservice token (`TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN`)
+  and `?user_id=@<uid>:<server>`: its QBrain tools read and change the book for
+  that employee, who is `changed_by`. LC shows write tools only with
+  `messenger_contacts.write`, so the bot does not check the grant again, nor
+  that the employee is staff (Read in QBrain is enough to read).
+- Refusals come back as `{"errcode", "error"}` with `error` for people: a number
+  without its country code (400), a number already in the book (409, «… is
+  already in contacts as «Anna»»), a contact no longer there (404).
+
+### New chat
+
+«New chat» lists the shared book as contacts of the number staff write from,
+the same @newchat_… users the search offers, so picking one starts the chat
+through that number:
 
 ```text
 POST /_matrix/client/unstable/com.cirqle/phone_book {"network": "whatsapp", "account": "wa-e7d32330"}  (nginx ──> relay bot, the person's token)
   ──> the person reads the inbox and its number is connected (otherwise 403 / 400 with a message)
-  ──> bridge GET /_matrix/provision/v3/contacts?user_id=<owner>&login_id=<login>
-  ──> 200 {"contacts": [{"user_id": "@newchat_whatsapp_wa-e7d32330_lid-…", "name": "Anna Petrova", "number": "+14695551234"}]}
+  ──> 200 {"contacts": [{"user_id": "@newchat_whatsapp_wa-e7d32330_=14695551234", "name": "Anna Petrova", "number": "+14695551234"}]}
 ```
 
-`name` is the bridge's name for the contact (the phone book's, on our WhatsApp
-build), else the number; the client sorts and filters the list itself.
+The client sorts and filters the list itself and lists the number's own chats under it.
+
+### First fill
+
+At rollout the book is filled once from the people of every number's private
+chats, named as the chat is (decided 2026-11-06): WhatsApp chats give the number
+from the chat id, or from the bridge's LID → number pairs; Telegram chats have no
+number and are left out. Numbers the book already has are left as they are; a
+person in chats of several numbers takes the first chat's name; `changed_by` is
+the relay bot. Without `apply` it only counts:
+
+```sh
+cd /opt/team-messenger/prod && sudo docker compose exec relay-bot node -e 'fetch("http://127.0.0.1:" + (process.env.TEAM_MESSENGER_CONNECTION_LISTEN_PORT || 9020) + "/api/contacts/fill-from-chats", {method: "POST", headers: {Authorization: "Bearer " + process.env.TEAM_MESSENGER_ADMIN_API_TOKEN}, body: JSON.stringify({apply: false})}).then(r => r.text()).then(console.log)'
+# {"chats":…,"numbers":…,"alreadyInBook":…,"added":0}; then the same with apply: true
+```
 
 ## Leaving a group
 

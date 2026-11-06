@@ -6,6 +6,7 @@ import { primaryLogin } from "../account-logins.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
 import type { RoomStateEvent } from "../bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
+import type { ContactBook } from "../contact-book.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
 import {
@@ -26,11 +27,10 @@ import {
   numberOf,
   parseNewChatUserId,
   personIdentifier,
-  phoneBookEntry,
   puppetContact,
   type NewChatUser,
-  type PhoneBookEntry,
 } from "./new-chat-users.js";
+import { inboxBook, type PhoneBookEntry } from "./inbox-book.js";
 
 /** One row of Element's people search. */
 export interface DirectoryUser {
@@ -136,6 +136,8 @@ export class ElementChats {
       registry: ConnectedAccountRegistry;
       staff: TeamStaffRegistry;
       readers: InboxReaderRegistry;
+      /** The shared contact book «New chat» lists on every number (contact-book.ts). */
+      book: Pick<ContactBook, "list">;
       /** Joins the owner to a chat the bridge opened and gives it relay and the inbox's readers. */
       prepareChat: (account: ConnectedAccount, room: MatrixRoomId) => Promise<void>;
       /** What the homeserver pushes to the relay bot, such as the bridges' answers to the owners' events. */
@@ -166,30 +168,27 @@ export class ElementChats {
     const bridge = account.bridge.name;
     const provisioning = this.deps.provisioning[bridge];
     const contact = (identifier: string): NewChatUser => ({ bridge, accountName: account.accountName, identifier });
-    const contacts: [NewChatUser, string][] = [];
+    // A typed number or username is that one person only: the number's own phone book is not searched for it (VLA-864).
     const typed = personIdentifier(query, bridge);
-    const resolved = typed
-      ? await provisioning.resolvePerson(account.ownerId, typed, false, loginId).catch(() => undefined)
-      : undefined;
-    if (typed && resolved) contacts.push([contact(typed), newChatUserName(resolved.name || typed, typed, account.displayName)]);
-    if (query.replace(/^[+@]/, "").length < 2) return contacts;
+    if (typed) {
+      const resolved = await provisioning.resolvePerson(account.ownerId, typed, false, loginId).catch(() => undefined);
+      return resolved ? [[contact(typed), newChatUserName(resolved.name || typed, typed, account.displayName)]] : [];
+    }
+    if (query.replace(/^[+@]/, "").length < 2) return [];
     const people = await provisioning.searchPeople(account.ownerId, query, loginId).catch((error: Error) => {
       console.error(`${account.ownerId}: contact search failed`, error.message);
       return [];
     });
-    for (const person of people.slice(0, 8)) {
-      if (person.id === resolved?.id) continue;
+    return people.slice(0, 8).map((person): [NewChatUser, string] => {
       const number = numberOf(bridge, person);
-      contacts.push([contact(contactIdentifier(bridge, person.id)), newChatUserName(person.name || number || person.id, number, account.displayName)]);
-    }
-    return contacts;
+      return [contact(contactIdentifier(bridge, person.id)), newChatUserName(person.name || number || person.id, number, account.displayName)];
+    });
   }
 
-  /** The whole phone book of one inbox the person reads, as the @newchat_… users the search offers. */
+  /** The shared contact book as contacts of one inbox the person reads (inbox-book.ts). */
   async phoneBook(userId: MatrixUserId, bridge: BridgeName, accountName: string): Promise<PhoneBookEntry[]> {
-    const { account, loginId } = await this.connectedInbox(userId, bridge, accountName);
-    const people = await this.deps.provisioning[bridge].contacts(account.ownerId, loginId);
-    return people.flatMap(person => phoneBookEntry(bridge, accountName, person, this.deps.serverName) ?? []);
+    await this.connectedInbox(userId, bridge, accountName);
+    return inboxBook(await this.deps.book.list(), bridge, accountName, this.deps.serverName);
   }
 
   /**
