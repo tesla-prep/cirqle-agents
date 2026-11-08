@@ -30,6 +30,7 @@ export interface TaskProposalDraft {
   routing?: TaskRouting;
   recipientTelegramUserId?: number | undefined;
   note?: string;
+  forwarded?: true | undefined;
 }
 
 export interface TaskRouting {

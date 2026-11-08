@@ -58,6 +58,7 @@ function fakeActivities() {
     },
     async createPlanIssue(proposal) {
       calls.created.push(proposal.proposalKey);
+      calls.assignees = [...(calls.assignees ?? []), proposal.assignee];
       return { identifier: "TASK-9", url: "https://plan.example.test/7/issue/TASK-9" };
     },
     async sendJoinRequest(person) {
@@ -447,6 +448,37 @@ test("the person hears the reviewer's answer, and a failed message does not undo
   assert.equal((await failing.agent.decideJoin({ telegramUserId: YURA.telegramUserId, approve: false })).kind, "declined");
   assert.deepEqual(failing.agent.members(), [ALINA]);
   assert.deepEqual(failing.agent.state.team.map(person => person.status), ["member", "denied"]);
+});
+
+test("a forwarded card approved by the member is created on that member, a returned one approved by the reviewer is not", async () => {
+  const { agent, activities } = secretary();
+  await addMember(agent, ALINA);
+  await addMember(agent, YURA);
+  activities.drafts = [
+    { ...draft("Позвонить юристу", null), assignee: "Андрей" },
+    { ...draft("Заказать стикеры", ALINA.telegramUserId), assignee: "Алина" },
+  ];
+  await agent.scan();
+  const unsure = activities.calls.sent.find(card => card.title === "Позвонить юристу");
+  await agent.decide({ ...reviewer, telegramMessageId: unsure.id, decision: "forward", forwardTo: YURA.telegramUserId });
+  const yuraCard = lastCard(activities, YURA.telegramUserId);
+  assert.equal((await agent.decide({ ...as(YURA), telegramMessageId: yuraCard.id, decision: "approve" })).kind, "created");
+
+  const alinaCard = lastCard(activities, ALINA.telegramUserId);
+  await agent.decide({ ...as(ALINA), telegramMessageId: alinaCard.id, decision: "not_mine" });
+  const returned = lastCard(activities, ANDREY);
+  assert.equal((await agent.decide({ ...reviewer, telegramMessageId: returned.id, decision: "approve" })).kind, "created");
+
+  assert.deepEqual(activities.calls.assignees, ["Юрий", "Алина"]);
+  assert.deepEqual(
+    agent.state.journal.map(record => [record.title, record.by, record.decision, record.forwardedTo]),
+    [
+      ["Позвонить юристу", ANDREY, "forward", YURA.telegramUserId],
+      ["Позвонить юристу", YURA.telegramUserId, "approve", null],
+      ["Заказать стикеры", ALINA.telegramUserId, "not_mine", null],
+      ["Заказать стикеры", ANDREY, "approve", null],
+    ],
+  );
 });
 
 function cursor() {

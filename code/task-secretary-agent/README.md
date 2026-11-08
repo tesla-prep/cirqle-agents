@@ -43,6 +43,11 @@ ingress removes the buttons and replies with the card link or the outcome
   when nobody fits, and a one-line reason shown on the card (**Почему:**). An
   id that is not on the list is dropped. A card picked for a member goes to
   that member; everything else goes to the reviewer.
+- **Forwarded cards.** When a member presses Согласен on a card the reviewer
+  forwarded to them, the It's a Plan card is created on that member (their
+  name from the list, matched to a board member as in **Assignee** below; otherwise
+  "Исполнитель: <name>" in the description). Everywhere else the assignee is
+  the person named in the chat.
 - **Cards are found by chat.** Telegram message ids are per chat, so a press is
   matched by the presser's chat and the message id. A member can press only
   their own cards; a press from anyone who is neither the reviewer nor a

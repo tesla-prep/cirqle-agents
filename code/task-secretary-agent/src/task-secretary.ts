@@ -104,7 +104,7 @@ export class TaskSecretary {
         pending.recipientTelegramUserId === recipient,
     );
     if (!proposal || this.approving.has(proposal.proposalKey)) return { kind: "missing" };
-    if (decision === "approve") return await this.approve(proposal, telegramUserId);
+    if (decision === "approve") return await this.approve(proposal, telegramUserId, isReviewer);
     if (decision === "reject") {
       this.settle(proposal, telegramUserId, "reject");
       return { kind: "rejected" };
@@ -117,7 +117,7 @@ export class TaskSecretary {
     const target = this.member(forwardTo);
     if (!target) return { kind: "denied" };
     this.settle(proposal, telegramUserId, "forward", target.telegramUserId);
-    await this.handOver(proposal, target.telegramUserId, "Переслано вам на разбор");
+    await this.handOver(proposal, target.telegramUserId, "Переслано вам на разбор", true);
     return { kind: "forwarded", to: target.name };
   }
 
@@ -175,10 +175,14 @@ export class TaskSecretary {
   private async approve(
     proposal: PendingTaskProposal,
     telegramUserId: number,
+    isReviewer: boolean,
   ): Promise<TaskProposalDecisionResult> {
+    const forwardedTo = proposal.forwarded && !isReviewer ? this.member(telegramUserId) : undefined;
     this.approving.add(proposal.proposalKey);
     try {
-      const issue = await this.activities.createPlanIssue(proposal);
+      const issue = await this.activities.createPlanIssue(
+        forwardedTo ? { ...proposal, assignee: forwardedTo.name } : proposal,
+      );
       this.settle(proposal, telegramUserId, "approve");
       return { kind: "created", issue };
     } catch {
@@ -215,8 +219,14 @@ export class TaskSecretary {
     proposal: PendingTaskProposal,
     recipientTelegramUserId: number | undefined,
     note: string,
+    forwarded = false,
   ): Promise<void> {
-    await this.deliver({ ...proposal, recipientTelegramUserId, note });
+    await this.deliver({
+      ...proposal,
+      recipientTelegramUserId,
+      note,
+      forwarded: forwarded ? true : undefined,
+    });
   }
 
   private queue(drafts: readonly TaskProposalDraft[]): void {
