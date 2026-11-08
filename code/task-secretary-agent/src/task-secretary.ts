@@ -117,7 +117,7 @@ export class TaskSecretary {
     const target = this.member(forwardTo);
     if (!target) return { kind: "denied" };
     this.settle(proposal, telegramUserId, "forward", target.telegramUserId);
-    await this.handOver(proposal, target.telegramUserId, "Переслано вам на разбор", true);
+    await this.handOver(proposal, target.telegramUserId, "Переслано вам на разбор");
     return { kind: "forwarded", to: target.name };
   }
 
@@ -177,7 +177,8 @@ export class TaskSecretary {
     telegramUserId: number,
     isReviewer: boolean,
   ): Promise<TaskProposalDecisionResult> {
-    const forwardedTo = proposal.forwarded && !isReviewer ? this.member(telegramUserId) : undefined;
+    const forwardedTo =
+      !isReviewer && proposal.routing?.picked !== telegramUserId ? this.member(telegramUserId) : undefined;
     this.approving.add(proposal.proposalKey);
     try {
       const issue = await this.activities.createPlanIssue(
@@ -219,14 +220,8 @@ export class TaskSecretary {
     proposal: PendingTaskProposal,
     recipientTelegramUserId: number | undefined,
     note: string,
-    forwarded = false,
   ): Promise<void> {
-    await this.deliver({
-      ...proposal,
-      recipientTelegramUserId,
-      note,
-      forwarded: forwarded ? true : undefined,
-    });
+    await this.deliver({ ...proposal, recipientTelegramUserId, note });
   }
 
   private queue(drafts: readonly TaskProposalDraft[]): void {
