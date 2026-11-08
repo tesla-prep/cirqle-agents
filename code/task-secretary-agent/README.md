@@ -183,7 +183,9 @@ cannot replay the running execution. In this order:
    press can change the state after it is saved, and a restarted ingress
    cannot start the workflow with an empty state.
 2. With the old worker still running, save the state and terminate the run.
-3. Deploy, start the worker and wait for `task_secretary_worker_started`.
+3. Deploy, restart the worker
+   (`systemctl restart cirqle-task-secretary-worker.service`) and wait for a new
+   `task_secretary_worker_started` in its journal.
 4. Start the workflow with the saved state, then start the ingress.
 
 ```js

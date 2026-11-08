@@ -234,7 +234,9 @@ export class TaskSecretary {
       const telegramUserId = proposal.recipientTelegramUserId;
       const deliveredAt = Date.parse(proposal.deliveredAt ?? "");
       if (telegramUserId === undefined || !(now - deliveredAt >= ANSWER_WAIT_MS)) continue;
-      if (this.approving.has(proposal.proposalKey)) continue;
+      if (!this.state.pending.includes(proposal) || this.approving.has(proposal.proposalKey)) {
+        continue;
+      }
       this.settle(proposal, telegramUserId, "timeout");
       try {
         await this.activities.closeTaskProposalCard({

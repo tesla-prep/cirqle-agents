@@ -395,11 +395,25 @@ test("a failed or broken routing answer sends the card to the reviewer instead o
       { picked: null, reason: "Не удалось определить исполнителя." },
     );
   }
-  const { agent, activities } = secretary();
+});
+
+test("a card decided while expired cards are being handed over stays decided", async () => {
+  const { agent, activities, clock } = secretary();
   await addMember(agent, ALINA);
-  activities.drafts = [draft("Подготовить разбор", null)];
+  activities.drafts = [draft("Первая", ALINA.telegramUserId), draft("Вторая", ALINA.telegramUserId)];
   await agent.scan();
-  assert.deepEqual(activities.calls.sent.map(card => card.to), [ANDREY]);
+  const second = lastCard(activities, ALINA.telegramUserId);
+  const close = activities.closeTaskProposalCard;
+  activities.closeTaskProposalCard = async input => {
+    await close.call(activities, input);
+    if (activities.calls.closed.length === 1) {
+      assert.equal((await agent.decide({ ...as(ALINA), telegramMessageId: second.id, decision: "reject" })).kind, "rejected");
+    }
+  };
+  clock.now = START + 24 * HOUR;
+  await agent.scan();
+  assert.deepEqual(activities.calls.sent.filter(card => card.to === ANDREY).map(card => card.title), ["Первая"]);
+  assert.deepEqual(agent.state.journal.map(record => `${record.title}:${record.decision}`), ["Первая:timeout", "Вторая:reject"]);
 });
 
 test("a card being approved at the 24th hour is not handed to the reviewer", async () => {
