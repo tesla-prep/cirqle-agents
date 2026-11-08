@@ -73,6 +73,7 @@ export async function taskSecretaryWorkflow(
       sendTaskProposalCard: delivery.sendTaskProposalCard,
       createPlanIssue: delivery.createPlanIssue,
       sendJoinRequest: delivery.sendJoinRequest,
+      sendJoinOutcome: delivery.sendJoinOutcome,
       sendWeeklySummary: delivery.sendWeeklySummary,
     },
     event => log.warn(event),
@@ -81,7 +82,7 @@ export async function taskSecretaryWorkflow(
   setHandler(teamMembersQuery, () => secretary.members());
   setHandler(decideTaskProposalUpdate, async decision => await secretary.decide(decision));
   setHandler(requestJoinUpdate, async person => await secretary.requestJoin(person));
-  setHandler(decideJoinUpdate, decision => secretary.decideJoin(decision));
+  setHandler(decideJoinUpdate, async decision => await secretary.decideJoin(decision));
 
   for (let scan = 0; scan < SCANS_PER_RUN; scan += 1) {
     await secretary.scan();

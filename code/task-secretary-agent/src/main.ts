@@ -22,6 +22,7 @@ import type {
 import { personLabel, telegramPerson, type JoinRequestResult } from "./team.js";
 import {
   JOIN_CALLBACK_DATA_PREFIX,
+  JOIN_OUTCOME_TEXT,
   TASK_FORWARD_CALLBACK_DATA,
   TASK_PROPOSAL_CALLBACK_DATA,
   escapeTelegramHtml,
@@ -53,7 +54,7 @@ const JOIN_REPLIES: Readonly<Record<JoinRequestResult["kind"], string>> = {
   requested: "Запрос отправлен. После подтверждения сюда начнут приходить ваши задачи.",
   waiting: "Запрос уже отправлен, ждём подтверждения.",
   member: "Вы уже в списке: ваши задачи приходят сюда.",
-  denied: "Запрос отклонён.",
+  denied: JOIN_OUTCOME_TEXT.declined,
   failed: "Не получилось отправить запрос. Отправьте /start ещё раз.",
 };
 

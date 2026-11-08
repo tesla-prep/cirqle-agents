@@ -22,6 +22,7 @@ import {
   type WaitingMedia,
 } from "../task-proposals.js";
 import {
+  JOIN_OUTCOME_TEXT,
   sendJoinRequest,
   sendTaskProposalCard,
   taskProposalKeyboard,
@@ -54,6 +55,7 @@ export interface TaskSecretaryActivities {
   sendTaskProposalCard(proposal: TaskProposalDraft, canForward: boolean): Promise<number>;
   createPlanIssue(proposal: TaskProposalDraft): Promise<CreatedPlanIssue>;
   sendJoinRequest(person: TelegramPerson): Promise<void>;
+  sendJoinOutcome(input: { telegramUserId: number; added: boolean }): Promise<void>;
   sendWeeklySummary(input: WeeklySummaryInput): Promise<void>;
 }
 
@@ -204,6 +206,12 @@ export function createTaskSecretaryActivities(
     },
     async sendJoinRequest(person) {
       await sendJoinRequest(dependencies.telegram, dependencies.reviewerTelegramUserId, person);
+    },
+    async sendJoinOutcome({ telegramUserId, added }) {
+      await dependencies.telegram.sendMessage(
+        telegramUserId,
+        added ? JOIN_OUTCOME_TEXT.added : JOIN_OUTCOME_TEXT.declined,
+      );
     },
     async sendWeeklySummary({ records, unanswered, team, from, to }) {
       const text = weeklySummary(

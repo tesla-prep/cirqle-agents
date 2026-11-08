@@ -22,6 +22,11 @@ export const TASK_FORWARD_CALLBACK_DATA = {
 
 export const JOIN_CALLBACK_DATA_PREFIX = { add: "team:add:", deny: "team:deny:" } as const;
 
+export const JOIN_OUTCOME_TEXT = {
+  added: "Готово, сюда будут приходить ваши задачи.",
+  declined: "Запрос отклонён.",
+} as const;
+
 export function escapeTelegramHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")

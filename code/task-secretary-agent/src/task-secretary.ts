@@ -136,12 +136,17 @@ export class TaskSecretary {
     }
   }
 
-  decideJoin({ telegramUserId, approve }: JoinDecisionInput): JoinDecisionResult {
+  async decideJoin({ telegramUserId, approve }: JoinDecisionInput): Promise<JoinDecisionResult> {
     const entry = this.state.team.find(
       person => person.telegramUserId === telegramUserId && person.status === "requested",
     );
     if (!entry) return { kind: "missing" };
     entry.status = approve ? "member" : "denied";
+    try {
+      await this.activities.sendJoinOutcome({ telegramUserId, added: approve });
+    } catch {
+      this.warn("task_secretary_join_outcome_failed");
+    }
     const { name, username } = entry;
     return { kind: approve ? "added" : "declined", person: { telegramUserId, name, username } };
   }

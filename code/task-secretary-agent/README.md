@@ -30,8 +30,9 @@ ingress removes the buttons and replies with the card link or the outcome
 - **Team list.** A person presses Start in the bot; the reviewer gets
   "Добавить …?" with Да / Нет and the person's Telegram name and @username.
   Only after Да the person is on the list (`team` in the workflow state, with
-  status requested, member or denied). A declined person is not asked about
-  again. The reviewer is not stored in the list: it is
+  status requested, member or denied), and the bot tells the person the answer
+  in their chat; if that message fails, the answer still stands. A declined
+  person is not asked about again. The reviewer is not stored in the list: it is
   `TASK_SECRETARY_REVIEWER_TELEGRAM_USER_ID`, read from Telegram (`getChat`)
   when a scan needs the name.
 - **Who gets a card.** When the list has members, every task found by the scan

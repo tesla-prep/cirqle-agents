@@ -38,7 +38,7 @@ function draft(title, picked) {
 }
 
 function fakeActivities() {
-  const calls = { scans: [], sent: [], created: [], joinRequests: [], summaries: [] };
+  const calls = { scans: [], sent: [], created: [], joinRequests: [], joinOutcomes: [], summaries: [] };
   const messageIds = new Map();
   return {
     calls,
@@ -63,6 +63,9 @@ function fakeActivities() {
     async sendJoinRequest(person) {
       calls.joinRequests.push(person.telegramUserId);
     },
+    async sendJoinOutcome(input) {
+      calls.joinOutcomes.push(input);
+    },
     async sendWeeklySummary(input) {
       calls.summaries.push(structuredClone(input));
     },
@@ -78,7 +81,7 @@ function secretary(state = initialTaskSecretaryState(START)) {
 
 async function addMember(agent, person) {
   assert.equal((await agent.requestJoin(person)).kind, "requested");
-  assert.equal(agent.decideJoin({ telegramUserId: person.telegramUserId, approve: true }).kind, "added");
+  assert.equal((await agent.decideJoin({ telegramUserId: person.telegramUserId, approve: true })).kind, "added");
 }
 
 const lastCard = (activities, to) => activities.calls.sent.filter(card => card.to === to).at(-1);
@@ -138,16 +141,16 @@ test("Start puts a person on the list only after the reviewer says yes", async (
   assert.equal(lastCard(activities, ANDREY).title, "Подготовить разбор");
   assert.equal(lastCard(activities, ALINA.telegramUserId), undefined);
 
-  assert.equal(agent.decideJoin({ telegramUserId: ALINA.telegramUserId, approve: true }).kind, "added");
+  assert.equal((await agent.decideJoin({ telegramUserId: ALINA.telegramUserId, approve: true })).kind, "added");
   assert.deepEqual(agent.members(), [ALINA]);
   assert.equal((await agent.requestJoin(ALINA)).kind, "member");
-  assert.equal(agent.decideJoin({ telegramUserId: ALINA.telegramUserId, approve: false }).kind, "missing");
+  assert.equal((await agent.decideJoin({ telegramUserId: ALINA.telegramUserId, approve: false })).kind, "missing");
 });
 
 test("a declined person gets nothing and a new Start does not ask the reviewer again", async () => {
   const { agent, activities } = secretary();
   await agent.requestJoin(YURA);
-  assert.equal(agent.decideJoin({ telegramUserId: YURA.telegramUserId, approve: false }).kind, "declined");
+  assert.equal((await agent.decideJoin({ telegramUserId: YURA.telegramUserId, approve: false })).kind, "declined");
   assert.equal((await agent.requestJoin(YURA)).kind, "denied");
   assert.deepEqual(activities.calls.joinRequests, [YURA.telegramUserId]);
   activities.drafts = [draft("Обновить сайт", YURA.telegramUserId)];
@@ -423,6 +426,27 @@ test("the summary lists unanswered cards per person, and goes out even when noth
       "• Юрий — 1: «Прислать &lt;чертежи&gt;»",
     ].join("\n"),
   );
+});
+
+test("the person hears the reviewer's answer, and a failed message does not undo it", async () => {
+  const { agent, activities } = secretary();
+  await agent.requestJoin(ALINA);
+  await agent.requestJoin(YURA);
+  assert.equal((await agent.decideJoin({ telegramUserId: ALINA.telegramUserId, approve: true })).kind, "added");
+  assert.equal((await agent.decideJoin({ telegramUserId: YURA.telegramUserId, approve: false })).kind, "declined");
+  assert.deepEqual(activities.calls.joinOutcomes, [
+    { telegramUserId: ALINA.telegramUserId, added: true },
+    { telegramUserId: YURA.telegramUserId, added: false },
+  ]);
+
+  const failing = secretary();
+  failing.activities.sendJoinOutcome = async () => { throw new Error("Forbidden: bot was blocked by the user"); };
+  await failing.agent.requestJoin(ALINA);
+  await failing.agent.requestJoin(YURA);
+  assert.equal((await failing.agent.decideJoin({ telegramUserId: ALINA.telegramUserId, approve: true })).kind, "added");
+  assert.equal((await failing.agent.decideJoin({ telegramUserId: YURA.telegramUserId, approve: false })).kind, "declined");
+  assert.deepEqual(failing.agent.members(), [ALINA]);
+  assert.deepEqual(failing.agent.state.team.map(person => person.status), ["member", "denied"]);
 });
 
 function cursor() {
