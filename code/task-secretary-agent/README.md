@@ -1,10 +1,14 @@
 # Task Secretary Agent
 
 Task Secretary reads new messages from CIRQLE work chats in QBrain every two
-hours, finds tasks in them, and sends each task to one reviewer (Andrey) as a
-private Telegram card with **✓ Approve** and **✕ Reject**. Approve creates a
-card in the Backlog of one It's a Plan project; Reject creates nothing. Nothing
-reaches It's a Plan without the button.
+hours, finds tasks in them, and sends each task as a private Telegram card
+either to the team member it is assigned to or to the reviewer (Andrey).
+**✓ Согласен** creates a card in the Backlog of one It's a Plan project;
+**✕ Не задача** creates nothing. Nothing reaches It's a Plan without the button.
+A member can send a card back with **↩ Не моё**; the reviewer can send a card
+to a member with **↪ Переслать**. While nobody but the reviewer is on the
+list, every card goes to the reviewer, the model that picks a person is not
+called, and there is no Переслать button.
 
 ## How it works
 
@@ -16,11 +20,43 @@ taskSecretaryWorkflow (Temporal, workflow id "task-secretary")
         |  scanChatsForTasks: new messages -> model -> task drafts
         |  sendTaskProposalCard: Telegram card to the reviewer
         v
-reviewer presses a button -> ingress -> decideTaskProposal update
-        |  Approve: createPlanIssue (It's a Plan REST, Backlog column)
+reviewer or member presses a button -> ingress -> decideTaskProposal update
+        |  Согласен: createPlanIssue (It's a Plan REST, Backlog column)
+        |  Не моё / Переслать: the same card to the reviewer / the member
         v
-ingress removes the buttons and replies with the card link or "rejected"
+ingress removes the buttons and replies with the card link or the outcome
 ```
+
+- **Team list.** A person presses Start in the bot; the reviewer gets
+  "Добавить …?" with Да / Нет and the person's Telegram name and @username.
+  Only after Да the person is on the list (`team` in the workflow state, with
+  status requested, member or denied). A declined person is not asked about
+  again. The reviewer is not stored in the list: it is
+  `TASK_SECRETARY_REVIEWER_TELEGRAM_USER_ID`, read from Telegram (`getChat`)
+  when a scan needs the name.
+- **Who gets a card.** When the list has members, every task found by the scan
+  goes to a second model call (`task_routing`) with the task message, up to
+  ten messages before and three after it, the chat title, the reviewer and the
+  members (Telegram id, name, @username) and the last 30 decisions from the
+  journal as examples. The model returns a Telegram id from that list, or null
+  when nobody fits, and a one-line reason shown on the card (**Почему:**). An
+  id that is not on the list is dropped. A card picked for a member goes to
+  that member; everything else goes to the reviewer.
+- **Cards are found by chat.** Telegram message ids are per chat, so a press is
+  matched by the presser's chat and the message id. A member can press only
+  their own cards; a press from anyone who is neither the reviewer nor a
+  member gets "Нет доступа.". Cards from before the team list (no recipient)
+  belong to the reviewer.
+- **No answer in 24 hours.** A member's card that is not decided within 24
+  hours loses its buttons and goes to the reviewer with a note.
+- **Decision journal.** Every decision is kept in `journal` in the workflow
+  state (the last 1000): the task, who the bot picked and why, who pressed what,
+  to whom it was forwarded, when. A guess counts as right when the person the
+  bot picked pressed Согласен or Не задача, and as wrong when that person
+  pressed Не моё or the reviewer forwarded it. Once a week the reviewer gets a
+  summary from the journal: share of right guesses overall and per person,
+  share of "не уверен" and up to five recent mistakes. No summary is sent
+  while no task went through the model.
 
 - **Only new messages.** The workflow keeps a QBrain cursor: the
   `list_pages` keyset (`updated_at_iso`, slug), the last message id seen in
@@ -43,10 +79,11 @@ ingress removes the buttons and replies with the card link or "rejected"
   reads them one by one along `next_cursor` and joins them. A page whose body
   cannot be read is skipped with a warning, and the scan goes on with the
   other pages.
-- **No own tables.** Pending proposals, cards not yet delivered and the
-  cursor live in the workflow state, carried through `continueAsNew` every 48
-  scans. Reject only removes the proposal; nothing about it is remembered, so
-  a later task with a similar title is proposed again.
+- **No own tables.** Pending proposals, cards not yet delivered, the cursor,
+  the team list and the journal live in the workflow state, carried through
+  `continueAsNew` every 48 scans. Не задача removes the proposal and writes a
+  journal line; the journal is not used to skip later tasks, so a later task
+  with a similar title is proposed again.
 - **A failure does not stop the agent.** A failed scan keeps the cursor and is
   retried on the next scan. A card Telegram did not accept stays in the state
   and is sent again on the next scan. A failed Approve keeps the proposal and
@@ -83,9 +120,11 @@ ingress removes the buttons and replies with the card link or "rejected"
 
 ## Processes
 
-- `dist/main.js` — ingress. Starts the workflow if it is not running and
-  long-polls Telegram for button presses only. Holds the bot token and the
-  Temporal connection. A press is accepted only in a private chat from
+- `dist/main.js` — ingress. Starts the workflow
+  (`TASK_SECRETARY_WORKFLOW_ID`, `task-secretary` by default) if it is not
+  running and long-polls Telegram for button presses and /start. Holds the bot
+  token and the Temporal connection. Presses are accepted only in private
+  chats; Переслать and Да / Нет only from
   `TASK_SECRETARY_REVIEWER_TELEGRAM_USER_ID`.
 - `dist/worker-main.js` — Temporal worker. Holds the GBrain client, the
   It's a Plan key and the bot token (to send cards). Checks It's a Plan, the bot
@@ -104,7 +143,9 @@ ingress removes the buttons and replies with the card link or "rejected"
   calls and contractor chats are excluded). A new work chat is read only after
   its source is added to that list on the GBrain host.
 - **Telegram.** Bot `@cirqle_tasks_bot`. The reviewer must press Start once so
-  the bot can write to them.
+  the bot can write to them; a team member presses Start to ask to be added.
+  A test instance uses its own bot (`@cirqle_tasks_test_bot`), workflow id and
+  task queue, so it never touches the production workflow.
 
 ## Configuration
 
@@ -134,6 +175,26 @@ it.
 3. Install `deploy/task-secretary-agent/*.service` into
    `/etc/systemd/system`, `systemctl daemon-reload`, start the worker, wait
    for `task_secretary_worker_started` in its journal, then start the ingress.
+
+**Upgrading a running workflow.** A release that changes the workflow code
+cannot replay the running execution. With the old worker still running, save
+the state, terminate the run, deploy, start the worker, and start the workflow
+again with the saved state before starting the ingress:
+
+```js
+// node --input-type=module, in the release directory with the worker env loaded
+import { Client, Connection } from "@temporalio/client";
+const e = process.env;
+const connection = await Connection.connect({ address: e.TEMPORAL_ADDRESS, tls: true, apiKey: e.TEMPORAL_API_KEY, metadata: { "temporal-namespace": e.TEMPORAL_NAMESPACE } });
+const client = new Client({ connection, namespace: e.TEMPORAL_NAMESPACE });
+const id = e.TASK_SECRETARY_WORKFLOW_ID ?? "task-secretary";
+// before the deploy:
+//   writeFileSync("state.json", JSON.stringify(await client.workflow.getHandle(id).query("taskSecretaryState")));
+//   await client.workflow.getHandle(id).terminate("release");
+// after the new worker is up:
+//   await client.workflow.start("taskSecretaryWorkflow", { workflowId: id, taskQueue: e.TEMPORAL_TASK_SECRETARY_TASK_QUEUE,
+//     args: [{ scanIntervalMs: Number(e.TASK_SECRETARY_SCAN_INTERVAL_MS ?? 7200000), state: JSON.parse(readFileSync("state.json", "utf8")) }] });
+```
 
 Rollback: stop `cirqle-task-secretary-agent.service` (no more button presses
 and no workflow start), then `cirqle-task-secretary-worker.service`. The

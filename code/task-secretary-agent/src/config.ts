@@ -7,6 +7,7 @@ const httpsUrl = z.url().refine(value => new URL(value).protocol === "https:");
 const ingressEnvironmentSchema = z.object({
   TASK_SECRETARY_TELEGRAM_BOT_TOKEN: secret,
   TASK_SECRETARY_REVIEWER_TELEGRAM_USER_ID: z.coerce.number().int().positive(),
+  TASK_SECRETARY_WORKFLOW_ID: z.string().trim().min(1).default("task-secretary"),
   TASK_SECRETARY_SCAN_INTERVAL_MS: z.coerce
     .number()
     .int()
@@ -47,6 +48,7 @@ export class TaskSecretaryConfigurationError extends Error {
 export interface TaskSecretaryIngressConfiguration {
   telegramBotToken: string;
   reviewerTelegramUserId: number;
+  workflowId: string;
   scanIntervalMs: number;
   taskQueue: string;
   temporal: TemporalConnectionConfiguration;
@@ -91,6 +93,7 @@ function ingressConfiguration(
   return {
     telegramBotToken: parsed.TASK_SECRETARY_TELEGRAM_BOT_TOKEN,
     reviewerTelegramUserId: parsed.TASK_SECRETARY_REVIEWER_TELEGRAM_USER_ID,
+    workflowId: parsed.TASK_SECRETARY_WORKFLOW_ID,
     scanIntervalMs: parsed.TASK_SECRETARY_SCAN_INTERVAL_MS,
     taskQueue: parsed.TEMPORAL_TASK_SECRETARY_TASK_QUEUE,
     temporal: {

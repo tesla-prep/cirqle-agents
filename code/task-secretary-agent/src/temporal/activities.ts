@@ -1,9 +1,15 @@
 import type { Api } from "grammy";
 
+import {
+  routingExamples,
+  weeklySummary,
+  type DecisionRecord,
+} from "../decision-journal.js";
 import type { PlanBoard } from "../plan-board.js";
 import { parseChatDay } from "../qbrain-chat-day.js";
 import type { QBrainChats } from "../qbrain-chats.js";
 import type { TaskExtractor } from "../task-extraction.js";
+import type { TaskRouter } from "../task-routing.js";
 import {
   knownTask,
   type ChatDay,
@@ -14,11 +20,32 @@ import {
   type TaskProposalDraft,
   type WaitingMedia,
 } from "../task-proposals.js";
-import { sendTaskProposalCard } from "../telegram-cards.js";
+import {
+  closeTaskProposalCard,
+  sendJoinRequest,
+  sendTaskProposalCard,
+  taskProposalKeyboard,
+} from "../telegram-cards.js";
+import { telegramPerson, type TelegramPerson } from "../team.js";
 
 interface ChatScanInput {
   cursor: QBrainChatCursor;
   knownTasks: KnownTask[];
+  team: TelegramPerson[];
+  pastDecisions: DecisionRecord[];
+}
+
+interface CardCloseInput {
+  telegramUserId: number;
+  telegramMessageId: number;
+  note: string;
+}
+
+interface WeeklySummaryInput {
+  records: DecisionRecord[];
+  team: TelegramPerson[];
+  from: string;
+  to: string;
 }
 
 interface ChatScanResult {
@@ -28,13 +55,17 @@ interface ChatScanResult {
 
 export interface TaskSecretaryActivities {
   scanChatsForTasks(input: ChatScanInput): Promise<ChatScanResult>;
-  sendTaskProposalCard(proposal: TaskProposalDraft): Promise<number>;
+  sendTaskProposalCard(proposal: TaskProposalDraft, canForward: boolean): Promise<number>;
   createPlanIssue(proposal: TaskProposalDraft): Promise<CreatedPlanIssue>;
+  sendJoinRequest(person: TelegramPerson): Promise<void>;
+  closeTaskProposalCard(input: CardCloseInput): Promise<void>;
+  sendWeeklySummary(input: WeeklySummaryInput): Promise<void>;
 }
 
 interface TaskSecretaryDependencies {
   qbrain: QBrainChats;
   extractor: TaskExtractor;
+  router: TaskRouter;
   plan: PlanBoard;
   telegram: Api;
   reviewerTelegramUserId: number;
@@ -82,13 +113,25 @@ function unexpired(
   );
 }
 
+async function reviewer({
+  telegram,
+  reviewerTelegramUserId,
+}: TaskSecretaryDependencies): Promise<TelegramPerson> {
+  const chat = await telegram.getChat(reviewerTelegramUserId);
+  if (chat.type !== "private") throw new Error("Reviewer chat is not a private chat.");
+  return telegramPerson(chat);
+}
+
 async function scanChatsForTasks(
-  { qbrain, extractor, plan }: TaskSecretaryDependencies,
-  { cursor, knownTasks: undecided }: ChatScanInput,
+  dependencies: TaskSecretaryDependencies,
+  { cursor, knownTasks: undecided, team, pastDecisions }: ChatScanInput,
 ): Promise<ChatScanResult> {
+  const { qbrain, extractor, plan, router } = dependencies;
   const pages = await qbrain.listChatDaysUpdatedAfter(cursor);
   const last = pages.at(-1);
   if (!last) return { cursor, drafts: [] };
+  const people = team.length > 0 ? [await reviewer(dependencies), ...team] : [];
+  const examples = routingExamples(pastDecisions, people);
   const knownTasks = [...(await plan.listOpenTasks()), ...undecided];
   const now = Date.now();
   const lastMessageIdByChat = { ...cursor.lastMessageIdByChat };
@@ -114,7 +157,13 @@ async function scanChatsForTasks(
     }
     if (read.length === 0) continue;
     const extracted = await extractor.extract(day, read, knownTasks);
-    drafts.push(...extracted);
+    for (const draft of extracted) {
+      drafts.push(
+        people.length > 0
+          ? { ...draft, routing: await router.route(day, draft, people, examples) }
+          : draft,
+      );
+    }
     knownTasks.push(...extracted.map(knownTask));
   }
   return {
@@ -136,16 +185,36 @@ export function createTaskSecretaryActivities(
     async scanChatsForTasks(input) {
       return await scanChatsForTasks(dependencies, input);
     },
-    async sendTaskProposalCard(proposal) {
+    async sendTaskProposalCard(proposal, canForward) {
+      const member = proposal.recipientTelegramUserId;
       return await sendTaskProposalCard(
         dependencies.telegram,
-        dependencies.reviewerTelegramUserId,
+        member ?? dependencies.reviewerTelegramUserId,
         proposal,
         dependencies.timeZone,
+        taskProposalKeyboard(member === undefined ? "reviewer" : "member", canForward),
       );
     },
     async createPlanIssue(proposal) {
       return await dependencies.plan.createIssue(proposal);
+    },
+    async sendJoinRequest(person) {
+      await sendJoinRequest(dependencies.telegram, dependencies.reviewerTelegramUserId, person);
+    },
+    async closeTaskProposalCard({ telegramUserId, telegramMessageId, note }) {
+      await closeTaskProposalCard(dependencies.telegram, telegramUserId, telegramMessageId, note);
+    },
+    async sendWeeklySummary({ records, team, from, to }) {
+      const text = weeklySummary(
+        records,
+        [await reviewer(dependencies), ...team],
+        { from, to },
+        dependencies.timeZone,
+      );
+      if (text === null) return;
+      await dependencies.telegram.sendMessage(dependencies.reviewerTelegramUserId, text, {
+        parse_mode: "HTML",
+      });
     },
   };
 }

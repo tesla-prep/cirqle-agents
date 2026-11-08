@@ -84,7 +84,7 @@ test("a page that cannot be read is skipped with a warning and the scan goes on"
   });
   const result = await activities.scanChatsForTasks({
     cursor: { startedAt: "2026-07-28T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
-    knownTasks: [],
+    knownTasks: [], team: [], pastDecisions: [],
   });
   assert.deepEqual(read, ["Лиза, подготовь разбор"]);
   assert.equal(result.cursor.updatedAfterSlug, other.slug);

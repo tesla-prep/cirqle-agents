@@ -14,20 +14,38 @@ import type { TaskProposalDecisionResult } from "../task-proposals.js";
 import {
   TaskSecretary,
   initialTaskSecretaryState,
+  restoreTaskSecretaryState,
+  type JoinDecisionInput,
+  type StoredTaskSecretaryState,
   type TaskProposalDecisionInput,
   type TaskSecretaryState,
 } from "../task-secretary.js";
+import type {
+  JoinDecisionResult,
+  JoinRequestResult,
+  TelegramPerson,
+} from "../team.js";
 import type { TaskSecretaryActivities } from "./activities.js";
 
 export interface TaskSecretaryWorkflowInput {
   scanIntervalMs: number;
-  state?: TaskSecretaryState;
+  state?: StoredTaskSecretaryState;
 }
 
 export const decideTaskProposalUpdate = defineUpdate<
   TaskProposalDecisionResult,
   [TaskProposalDecisionInput]
 >("decideTaskProposal");
+
+export const requestJoinUpdate = defineUpdate<JoinRequestResult, [TelegramPerson]>(
+  "requestJoin",
+);
+
+export const decideJoinUpdate = defineUpdate<JoinDecisionResult, [JoinDecisionInput]>(
+  "decideJoin",
+);
+
+export const teamMembersQuery = defineQuery<TelegramPerson[]>("teamMembers");
 
 const taskSecretaryStateQuery =
   defineQuery<TaskSecretaryState>("taskSecretaryState");
@@ -47,16 +65,24 @@ export async function taskSecretaryWorkflow(
   input: TaskSecretaryWorkflowInput,
 ): Promise<void> {
   const secretary = new TaskSecretary(
-    input.state ?? initialTaskSecretaryState(Date.now()),
+    input.state
+      ? restoreTaskSecretaryState(input.state, Date.now())
+      : initialTaskSecretaryState(Date.now()),
     {
       scanChatsForTasks: scanning.scanChatsForTasks,
       sendTaskProposalCard: delivery.sendTaskProposalCard,
       createPlanIssue: delivery.createPlanIssue,
+      sendJoinRequest: delivery.sendJoinRequest,
+      closeTaskProposalCard: delivery.closeTaskProposalCard,
+      sendWeeklySummary: delivery.sendWeeklySummary,
     },
     event => log.warn(event),
   );
   setHandler(taskSecretaryStateQuery, () => secretary.state);
+  setHandler(teamMembersQuery, () => secretary.members());
   setHandler(decideTaskProposalUpdate, async decision => await secretary.decide(decision));
+  setHandler(requestJoinUpdate, async person => await secretary.requestJoin(person));
+  setHandler(decideJoinUpdate, decision => secretary.decideJoin(decision));
 
   for (let scan = 0; scan < SCANS_PER_RUN; scan += 1) {
     await secretary.scan();

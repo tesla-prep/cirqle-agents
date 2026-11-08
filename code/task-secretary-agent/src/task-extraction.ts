@@ -1,6 +1,7 @@
 import { z } from "zod";
 
 import type { GBrainClientCredentials } from "./gbrain-client-credentials.js";
+import { requestStructuredOutput } from "./gbrain-model.js";
 import { readableAttachments } from "./qbrain-chat-day.js";
 import {
   telegramMessageLink,
@@ -30,23 +31,6 @@ const extractedTasksSchema = z
   .strict();
 
 type ExtractedTask = z.infer<typeof extractedTasksSchema>["tasks"][number];
-
-const responsesOutputSchema = z.object({
-  output: z.array(
-    z.object({
-      type: z.string(),
-      content: z
-        .array(z.object({ type: z.string(), text: z.string().optional() }))
-        .optional(),
-    }),
-  ),
-});
-
-const extractedTasksJsonSchema = Object.fromEntries(
-  Object.entries(z.toJSONSchema(extractedTasksSchema)).filter(
-    ([keyword]) => keyword !== "$schema",
-  ),
-);
 
 const INSTRUCTIONS = `You read new messages from one CIRQLE work chat and find tasks for the company owner's task board.
 
@@ -170,36 +154,12 @@ export class TaskExtractor {
   }
 
   private async requestTasks(input: string): Promise<ExtractedTask[]> {
-    const response = await this.credentials.fetch(
-      "model_invocation",
-      new URL("/v1/responses", this.gbrainUrl),
-      {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          model: "codex",
-          instructions: INSTRUCTIONS,
-          input: [{ role: "user", content: input }],
-          text: {
-            format: {
-              type: "json_schema",
-              name: "chat_tasks",
-              schema: extractedTasksJsonSchema,
-              strict: true,
-            },
-          },
-          store: false,
-        }),
-      },
-    );
-    if (!response.ok) {
-      throw new Error(`Task extraction model request failed with status ${response.status}.`);
-    }
-    const text = responsesOutputSchema
-      .parse(await response.json())
-      .output.flatMap(item => item.content ?? [])
-      .find(content => content.type === "output_text")?.text;
-    if (text === undefined) throw new Error("Task extraction returned no text.");
-    return extractedTasksSchema.parse(JSON.parse(text)).tasks;
+    const { tasks } = await requestStructuredOutput(this.gbrainUrl, this.credentials, {
+      name: "chat_tasks",
+      instructions: INSTRUCTIONS,
+      input,
+      schema: extractedTasksSchema,
+    });
+    return tasks;
   }
 }
