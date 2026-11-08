@@ -1,7 +1,7 @@
 import type { TaskRouting } from "./task-proposals.js";
 import type { TelegramPerson } from "./team.js";
 
-export type DecisionKind = "approve" | "reject" | "not_mine" | "forward" | "timeout";
+export type DecisionKind = "approve" | "reject" | "not_mine" | "forward";
 
 export interface DecisionRecord {
   proposalKey: string;
@@ -12,6 +12,11 @@ export interface DecisionRecord {
   decision: DecisionKind;
   forwardedTo: number | null;
   at: string;
+}
+
+export interface UnansweredCard {
+  telegramUserId: number;
+  title: string;
 }
 
 export interface RoutingExample {
@@ -30,8 +35,7 @@ export function routingVerdict(record: DecisionRecord): "right" | "wrong" | null
   const picked = record.routing?.picked;
   if (picked === null || picked === undefined || record.by !== picked) return null;
   if (record.decision === "approve" || record.decision === "reject") return "right";
-  if (record.decision === "not_mine" || record.decision === "forward") return "wrong";
-  return null;
+  return "wrong";
 }
 
 export function nameOf(people: readonly TelegramPerson[]): (telegramUserId: number) => string {
@@ -42,7 +46,7 @@ export function nameOf(people: readonly TelegramPerson[]): (telegramUserId: numb
 
 export function recentRoutingRecords(records: readonly DecisionRecord[]): DecisionRecord[] {
   return records
-    .filter(record => record.routing !== null && record.decision !== "timeout")
+    .filter(record => record.routing !== null)
     .slice(-EXAMPLE_LIMIT);
 }
 

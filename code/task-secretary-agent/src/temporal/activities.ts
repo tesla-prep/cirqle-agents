@@ -4,6 +4,7 @@ import {
   routingExamples,
   type DecisionRecord,
   type RoutingExample,
+  type UnansweredCard,
 } from "../decision-journal.js";
 import type { PlanBoard } from "../plan-board.js";
 import { parseChatDay } from "../qbrain-chat-day.js";
@@ -21,7 +22,6 @@ import {
   type WaitingMedia,
 } from "../task-proposals.js";
 import {
-  closeTaskProposalCard,
   sendJoinRequest,
   sendTaskProposalCard,
   taskProposalKeyboard,
@@ -36,14 +36,9 @@ interface ChatScanInput {
   pastDecisions: DecisionRecord[];
 }
 
-interface CardCloseInput {
-  telegramUserId: number;
-  telegramMessageId: number;
-  note: string;
-}
-
 interface WeeklySummaryInput {
   records: DecisionRecord[];
+  unanswered: UnansweredCard[];
   team: TelegramPerson[];
   from: string;
   to: string;
@@ -59,7 +54,6 @@ export interface TaskSecretaryActivities {
   sendTaskProposalCard(proposal: TaskProposalDraft, canForward: boolean): Promise<number>;
   createPlanIssue(proposal: TaskProposalDraft): Promise<CreatedPlanIssue>;
   sendJoinRequest(person: TelegramPerson): Promise<void>;
-  closeTaskProposalCard(input: CardCloseInput): Promise<void>;
   sendWeeklySummary(input: WeeklySummaryInput): Promise<void>;
 }
 
@@ -211,15 +205,13 @@ export function createTaskSecretaryActivities(
     async sendJoinRequest(person) {
       await sendJoinRequest(dependencies.telegram, dependencies.reviewerTelegramUserId, person);
     },
-    async closeTaskProposalCard({ telegramUserId, telegramMessageId, note }) {
-      await closeTaskProposalCard(dependencies.telegram, telegramUserId, telegramMessageId, note);
-    },
-    async sendWeeklySummary({ records, team, from, to }) {
+    async sendWeeklySummary({ records, unanswered, team, from, to }) {
       const text = weeklySummary(
         records,
         [await reviewer(dependencies), ...team],
         { from, to },
         dependencies.timeZone,
+        unanswered,
       );
       if (text === null) return;
       await dependencies.telegram.sendMessage(dependencies.reviewerTelegramUserId, text, {

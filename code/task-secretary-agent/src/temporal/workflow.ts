@@ -73,7 +73,6 @@ export async function taskSecretaryWorkflow(
       sendTaskProposalCard: delivery.sendTaskProposalCard,
       createPlanIssue: delivery.createPlanIssue,
       sendJoinRequest: delivery.sendJoinRequest,
-      closeTaskProposalCard: delivery.closeTaskProposalCard,
       sendWeeklySummary: delivery.sendWeeklySummary,
     },
     event => log.warn(event),

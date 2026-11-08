@@ -38,7 +38,7 @@ function draft(title, picked) {
 }
 
 function fakeActivities() {
-  const calls = { scans: [], sent: [], created: [], joinRequests: [], closed: [], summaries: [] };
+  const calls = { scans: [], sent: [], created: [], joinRequests: [], summaries: [] };
   const messageIds = new Map();
   return {
     calls,
@@ -62,9 +62,6 @@ function fakeActivities() {
     },
     async sendJoinRequest(person) {
       calls.joinRequests.push(person.telegramUserId);
-    },
-    async closeTaskProposalCard(input) {
-      calls.closed.push(input);
     },
     async sendWeeklySummary(input) {
       calls.summaries.push(structuredClone(input));
@@ -126,7 +123,7 @@ test("the scan activity does not call the router while the list is empty", async
 
 test("a weekly summary with no routed tasks is not sent", () => {
   const records = [{ proposalKey: "k", title: "t", chatTitle: "Work", routing: null, by: ANDREY, decision: "approve", forwardedTo: null, at: "2026-11-08T01:00:00.000Z" }];
-  assert.equal(weeklySummary(records, [], { from: "2026-11-01T00:00:00Z", to: "2026-11-08T00:00:00Z" }, "UTC"), null);
+  assert.equal(weeklySummary(records, [], { from: "2026-11-01T00:00:00Z", to: "2026-11-08T00:00:00Z" }, "UTC", []), null);
 });
 
 test("Start puts a person on the list only after the reviewer says yes", async () => {
@@ -236,25 +233,6 @@ test("a card is looked up by its own chat, so equal message ids in two chats do 
   assert.deepEqual(agent.state.pending.map(pending => pending.title), ["Для Алины"]);
 });
 
-test("a member who does not answer in 24 hours loses the card to the reviewer", async () => {
-  const { agent, activities, clock } = secretary();
-  await addMember(agent, ALINA);
-  activities.drafts = [draft("Подготовить разбор", ALINA.telegramUserId)];
-  await agent.scan();
-  const card = lastCard(activities, ALINA.telegramUserId);
-  clock.now = START + 23 * HOUR;
-  await agent.scan();
-  assert.deepEqual(activities.calls.closed, []);
-  clock.now = START + 24 * HOUR;
-  await agent.scan();
-  assert.deepEqual(activities.calls.closed.map(input => [input.telegramUserId, input.telegramMessageId]), [[ALINA.telegramUserId, card.id]]);
-  assert.equal(lastCard(activities, ANDREY).note, "Алина Гарипова: нет ответа за 24 часа");
-  assert.deepEqual(agent.state.journal.map(record => record.decision), ["timeout"]);
-  clock.now = START + 72 * HOUR;
-  await agent.scan();
-  assert.equal(activities.calls.closed.length, 1);
-});
-
 test("the weekly summary goes out once a week with that week's records", async () => {
   const { agent, activities, clock } = secretary();
   await addMember(agent, ALINA);
@@ -287,17 +265,17 @@ test("the summary counts a guess as right only when the picked person answered i
       record("b", ALINA.telegramUserId, ANDREY, "forward", YURA.telegramUserId),
       record("c", ANDREY, ANDREY, "reject"),
       record("d", null, ANDREY, "forward", YURA.telegramUserId),
-      record("e", ALINA.telegramUserId, ALINA.telegramUserId, "timeout"),
     ],
     people,
     { from: "2026-11-01T00:00:00.000Z", to: "2026-11-08T00:00:00.000Z" },
     "UTC",
+    [],
   );
   assert.equal(
     text,
     [
       "<b>Разбор задач за неделю</b> (1 ноября – 8 ноября)",
-      "Задач с выбором человека: 5, из них «не уверен»: 1 (20%).",
+      "Задач с выбором человека: 4, из них «не уверен»: 1 (25%).",
       "Бот угадал человека: 2 из 3 (67%).",
       "• Алина Гарипова — 1 из 2",
       "• Андрей — 1 из 1",
@@ -397,44 +375,54 @@ test("a failed or broken routing answer sends the card to the reviewer instead o
   }
 });
 
-test("a card decided while expired cards are being handed over stays decided", async () => {
+test("a card nobody answers stays with the member and is listed in the weekly summary", async () => {
   const { agent, activities, clock } = secretary();
   await addMember(agent, ALINA);
-  activities.drafts = [draft("Первая", ALINA.telegramUserId), draft("Вторая", ALINA.telegramUserId)];
+  await addMember(agent, YURA);
+  activities.drafts = [
+    draft("Заказать стикеры", ALINA.telegramUserId),
+    draft("Прислать чертежи", YURA.telegramUserId),
+    draft("Заказать шторы", ALINA.telegramUserId),
+  ];
   await agent.scan();
-  const second = lastCard(activities, ALINA.telegramUserId);
-  const close = activities.closeTaskProposalCard;
-  activities.closeTaskProposalCard = async input => {
-    await close.call(activities, input);
-    if (activities.calls.closed.length === 1) {
-      assert.equal((await agent.decide({ ...as(ALINA), telegramMessageId: second.id, decision: "reject" })).kind, "rejected");
-    }
-  };
-  clock.now = START + 24 * HOUR;
+  await agent.decide({ ...as(YURA), telegramMessageId: lastCard(activities, YURA.telegramUserId).id, decision: "approve" });
+  clock.now = START + 6 * 24 * HOUR + 23 * HOUR;
+  activities.drafts = [draft("Свежая задача", ALINA.telegramUserId)];
   await agent.scan();
-  assert.deepEqual(activities.calls.sent.filter(card => card.to === ANDREY).map(card => card.title), ["Первая"]);
-  assert.deepEqual(agent.state.journal.map(record => `${record.title}:${record.decision}`), ["Первая:timeout", "Вторая:reject"]);
+  clock.now = START + 7 * 24 * HOUR;
+  await agent.scan();
+  assert.deepEqual(activities.calls.sent.map(card => card.to), [ALINA.telegramUserId, YURA.telegramUserId, ALINA.telegramUserId, ALINA.telegramUserId]);
+  assert.deepEqual(agent.state.pending.map(pending => pending.title), ["Заказать стикеры", "Заказать шторы", "Свежая задача"]);
+  assert.deepEqual(agent.state.journal.map(record => record.decision), ["approve"]);
+  assert.deepEqual(activities.calls.summaries[0].unanswered, [
+    { telegramUserId: ALINA.telegramUserId, title: "Заказать стикеры" },
+    { telegramUserId: ALINA.telegramUserId, title: "Заказать шторы" },
+  ]);
 });
 
-test("a card being approved at the 24th hour is not handed to the reviewer", async () => {
-  const { agent, activities, clock } = secretary();
-  await addMember(agent, ALINA);
-  activities.drafts = [draft("Подготовить разбор", ALINA.telegramUserId)];
-  await agent.scan();
-  const card = lastCard(activities, ALINA.telegramUserId);
-  let finishPlan;
-  activities.createPlanIssue = proposal => new Promise(resolve => {
-    finishPlan = () => resolve({ identifier: "TASK-9", url: "https://plan.example.test/7/issue/TASK-9" });
-    activities.calls.created.push(proposal.proposalKey);
-  });
-  const approving = agent.decide({ ...as(ALINA), telegramMessageId: card.id, decision: "approve" });
-  clock.now = START + 24 * HOUR;
-  await agent.scan();
-  finishPlan();
-  assert.equal((await approving).kind, "created");
-  assert.equal(lastCard(activities, ANDREY), undefined);
-  assert.deepEqual(activities.calls.closed, []);
-  assert.deepEqual(agent.state.journal.map(record => record.decision), ["approve"]);
+test("the summary lists unanswered cards per person, and goes out even when nothing was routed", () => {
+  const people = [{ telegramUserId: ANDREY, name: "Андрей", username: null }, ALINA, YURA];
+  const text = weeklySummary(
+    [],
+    people,
+    { from: "2026-11-01T00:00:00.000Z", to: "2026-11-08T00:00:00.000Z" },
+    "UTC",
+    [
+      { telegramUserId: ALINA.telegramUserId, title: "Заказать стикеры" },
+      { telegramUserId: YURA.telegramUserId, title: "Прислать <чертежи>" },
+      { telegramUserId: ALINA.telegramUserId, title: "Заказать шторы" },
+    ],
+  );
+  assert.equal(
+    text,
+    [
+      "<b>Разбор задач за неделю</b> (1 ноября – 8 ноября)",
+      "",
+      "Без ответа больше суток: 3",
+      "• Алина Гарипова — 2: «Заказать стикеры», «Заказать шторы»",
+      "• Юрий — 1: «Прислать &lt;чертежи&gt;»",
+    ].join("\n"),
+  );
 });
 
 function cursor() {

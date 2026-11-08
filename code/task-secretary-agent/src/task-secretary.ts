@@ -159,7 +159,6 @@ export class TaskSecretary {
     } catch {
       this.warn("task_secretary_scan_failed");
     }
-    await this.returnUnanswered();
     for (const draft of [...this.state.unsent]) await this.deliver(draft);
     await this.sendWeeklySummary();
   }
@@ -228,30 +227,6 @@ export class TaskSecretary {
     }
   }
 
-  private async returnUnanswered(): Promise<void> {
-    const now = this.now();
-    for (const proposal of [...this.state.pending]) {
-      const telegramUserId = proposal.recipientTelegramUserId;
-      const deliveredAt = Date.parse(proposal.deliveredAt ?? "");
-      if (telegramUserId === undefined || !(now - deliveredAt >= ANSWER_WAIT_MS)) continue;
-      if (!this.state.pending.includes(proposal) || this.approving.has(proposal.proposalKey)) {
-        continue;
-      }
-      this.settle(proposal, telegramUserId, "timeout");
-      try {
-        await this.activities.closeTaskProposalCard({
-          telegramUserId,
-          telegramMessageId: proposal.telegramMessageId,
-          note: "⌛ Нет ответа за 24 часа, карточка передана на разбор.",
-        });
-      } catch {
-        this.warn("task_secretary_card_close_failed");
-      }
-      const name = this.member(telegramUserId)?.name ?? `id ${telegramUserId}`;
-      await this.handOver(proposal, undefined, `${name}: нет ответа за 24 часа`);
-    }
-  }
-
   private async deliver(draft: TaskProposalDraft): Promise<void> {
     const canForward = draft.recipientTelegramUserId === undefined && this.members().length > 0;
     try {
@@ -276,6 +251,12 @@ export class TaskSecretary {
     try {
       await this.activities.sendWeeklySummary({
         records: this.state.journal.filter(record => record.at >= from),
+        unanswered: this.state.pending.flatMap(({ recipientTelegramUserId, deliveredAt, title }) =>
+          recipientTelegramUserId !== undefined &&
+          now - Date.parse(deliveredAt ?? "") >= ANSWER_WAIT_MS
+            ? [{ telegramUserId: recipientTelegramUserId, title }]
+            : [],
+        ),
         team: this.members(),
         from,
         to,

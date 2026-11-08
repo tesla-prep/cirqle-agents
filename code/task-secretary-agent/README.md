@@ -47,16 +47,16 @@ ingress removes the buttons and replies with the card link or the outcome
   their own cards; a press from anyone who is neither the reviewer nor a
   member gets "Нет доступа.". Cards from before the team list (no recipient)
   belong to the reviewer.
-- **No answer in 24 hours.** A member's card that is not decided within 24
-  hours loses its buttons and goes to the reviewer with a note.
 - **Decision journal.** Every decision is kept in `journal` in the workflow
   state (the last 1000): the task, who the bot picked and why, who pressed what,
   to whom it was forwarded, when. A guess counts as right when the person the
   bot picked pressed Согласен or Не задача, and as wrong when that person
   pressed Не моё or the reviewer forwarded it. Once a week the reviewer gets a
   summary from the journal: share of right guesses overall and per person,
-  share of "не уверен" and up to five recent mistakes. No summary is sent
-  while no task went through the model.
+  share of "не уверен", up to five recent mistakes, and the cards a member
+  has left without an answer for more than a day (count and titles per
+  person). An unanswered card stays with the member. No summary is sent while
+  no task went through the model and no card waits for an answer.
 
 - **Only new messages.** The workflow keeps a QBrain cursor: the
   `list_pages` keyset (`updated_at_iso`, slug), the last message id seen in

@@ -128,17 +128,3 @@ export async function sendJoinRequest(
     },
   );
 }
-
-export async function closeTaskProposalCard(
-  api: Api,
-  telegramUserId: number,
-  telegramMessageId: number,
-  note: string,
-): Promise<void> {
-  await api.editMessageReplyMarkup(telegramUserId, telegramMessageId, {
-    reply_markup: { inline_keyboard: [] },
-  });
-  await api.sendMessage(telegramUserId, note, {
-    reply_parameters: { message_id: telegramMessageId },
-  });
-}
