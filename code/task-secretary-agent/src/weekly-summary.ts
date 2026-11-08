@@ -15,6 +15,19 @@ const picked = (record: DecisionRecord): number => record.routing?.picked ?? rec
 const percent = (part: number, total: number): string =>
   `${Math.round((100 * part) / total)}%`;
 
+function errorLines(
+  wrong: readonly DecisionRecord[],
+  name: (telegramUserId: number) => string,
+): string[] {
+  return wrong.slice(-ERROR_LIMIT).map(record => {
+    const outcome =
+      record.decision === "forward" && record.forwardedTo !== null
+        ? `переслано: ${name(record.forwardedTo)}`
+        : "«не моё»";
+    return `• «${escapeTelegramHtml(record.title)}» — бот выбрал: ${name(picked(record))}, ${outcome}`;
+  });
+}
+
 function unansweredLines(
   unanswered: readonly UnansweredCard[],
   name: (telegramUserId: number) => string,
@@ -55,16 +68,10 @@ export function weeklySummary(
     if (verdict === "right") score.right += 1;
     byPerson.set(picked(record), score);
   }
-  const errors = judged
-    .filter(({ verdict }) => verdict === "wrong")
-    .slice(-ERROR_LIMIT)
-    .map(({ record }) => {
-      const outcome =
-        record.decision === "forward" && record.forwardedTo !== null
-          ? `переслано: ${name(record.forwardedTo)}`
-          : "«не моё»";
-      return `• «${escapeTelegramHtml(record.title)}» — бот выбрал: ${name(picked(record))}, ${outcome}`;
-    });
+  const errors = errorLines(
+    judged.filter(({ verdict }) => verdict === "wrong").map(({ record }) => record),
+    name,
+  );
   const waitingLines = unansweredLines(unanswered, name);
   return [
     `<b>Разбор задач за неделю</b> (${day.format(new Date(period.from))} – ${day.format(new Date(period.to))})`,
