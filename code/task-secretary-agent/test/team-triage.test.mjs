@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { routingExamples, weeklySummary } from "../dist/decision-journal.js";
+import { routingExamples } from "../dist/decision-journal.js";
+import { weeklySummary } from "../dist/weekly-summary.js";
 import { TaskRouter } from "../dist/task-routing.js";
 import {
   TaskSecretary,
@@ -379,6 +380,47 @@ test("the router never returns a person outside the list", async () => {
   const people = [ALINA];
   assert.deepEqual(await new TaskRouter("https://brain.example.test", answer(999)).route(day, draft("t"), people, []), { picked: null, reason: "причина" });
   assert.deepEqual(await new TaskRouter("https://brain.example.test", answer(ALINA.telegramUserId)).route(day, draft("t"), people, []), { picked: ALINA.telegramUserId, reason: "причина" });
+});
+
+test("a failed or broken routing answer sends the card to the reviewer instead of failing the scan", async () => {
+  const day = { chatId: "-100", chatTitle: "Work", chatType: "supergroup", messages: [] };
+  const failing = [
+    { fetch: async () => new Response("rate limited", { status: 429 }) },
+    { fetch: async () => new Response(JSON.stringify({ output: [{ type: "message", content: [{ type: "output_text", text: "not json" }] }] })) },
+    { fetch: async () => { throw new Error("network down"); } },
+  ];
+  for (const credentials of failing) {
+    assert.deepEqual(
+      await new TaskRouter("https://brain.example.test", credentials).route(day, draft("t"), [ALINA], []),
+      { picked: null, reason: "Не удалось определить исполнителя." },
+    );
+  }
+  const { agent, activities } = secretary();
+  await addMember(agent, ALINA);
+  activities.drafts = [draft("Подготовить разбор", null)];
+  await agent.scan();
+  assert.deepEqual(activities.calls.sent.map(card => card.to), [ANDREY]);
+});
+
+test("a card being approved at the 24th hour is not handed to the reviewer", async () => {
+  const { agent, activities, clock } = secretary();
+  await addMember(agent, ALINA);
+  activities.drafts = [draft("Подготовить разбор", ALINA.telegramUserId)];
+  await agent.scan();
+  const card = lastCard(activities, ALINA.telegramUserId);
+  let finishPlan;
+  activities.createPlanIssue = proposal => new Promise(resolve => {
+    finishPlan = () => resolve({ identifier: "TASK-9", url: "https://plan.example.test/7/issue/TASK-9" });
+    activities.calls.created.push(proposal.proposalKey);
+  });
+  const approving = agent.decide({ ...as(ALINA), telegramMessageId: card.id, decision: "approve" });
+  clock.now = START + 24 * HOUR;
+  await agent.scan();
+  finishPlan();
+  assert.equal((await approving).kind, "created");
+  assert.equal(lastCard(activities, ANDREY), undefined);
+  assert.deepEqual(activities.calls.closed, []);
+  assert.deepEqual(agent.state.journal.map(record => record.decision), ["approve"]);
 });
 
 function cursor() {

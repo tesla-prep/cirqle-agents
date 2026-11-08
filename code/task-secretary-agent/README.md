@@ -177,9 +177,14 @@ it.
    for `task_secretary_worker_started` in its journal, then start the ingress.
 
 **Upgrading a running workflow.** A release that changes the workflow code
-cannot replay the running execution. With the old worker still running, save
-the state, terminate the run, deploy, start the worker, and start the workflow
-again with the saved state before starting the ingress:
+cannot replay the running execution. In this order:
+
+1. Stop `cirqle-task-secretary-agent.service` (the ingress) first: no button
+   press can change the state after it is saved, and a restarted ingress
+   cannot start the workflow with an empty state.
+2. With the old worker still running, save the state and terminate the run.
+3. Deploy, start the worker and wait for `task_secretary_worker_started`.
+4. Start the workflow with the saved state, then start the ingress.
 
 ```js
 // node --input-type=module, in the release directory with the worker env loaded
@@ -198,6 +203,7 @@ const id = e.TASK_SECRETARY_WORKFLOW_ID ?? "task-secretary";
 
 Rollback: stop `cirqle-task-secretary-agent.service` (no more button presses
 and no workflow start), then `cirqle-task-secretary-worker.service`. The
-workflow and its state stay in Temporal; starting the services again continues
-from the saved cursor. Revoke the GBrain client or the It's a Plan agent key to
-cut access completely.
+workflow and its state stay in Temporal. Starting the same release again
+continues from the saved cursor; going back to a release with other workflow
+code needs the same save, terminate and start with the state as an upgrade.
+Revoke the GBrain client or the It's a Plan agent key to cut access completely.

@@ -2,8 +2,8 @@ import type { Api } from "grammy";
 
 import {
   routingExamples,
-  weeklySummary,
   type DecisionRecord,
+  type RoutingExample,
 } from "../decision-journal.js";
 import type { PlanBoard } from "../plan-board.js";
 import { parseChatDay } from "../qbrain-chat-day.js";
@@ -27,6 +27,7 @@ import {
   taskProposalKeyboard,
 } from "../telegram-cards.js";
 import { telegramPerson, type TelegramPerson } from "../team.js";
+import { weeklySummary } from "../weekly-summary.js";
 
 interface ChatScanInput {
   cursor: QBrainChatCursor;
@@ -122,6 +123,21 @@ async function reviewer({
   return telegramPerson(chat);
 }
 
+async function routeDrafts(
+  router: TaskRouter,
+  day: ChatDay,
+  drafts: readonly TaskProposalDraft[],
+  people: readonly TelegramPerson[],
+  examples: readonly RoutingExample[],
+): Promise<TaskProposalDraft[]> {
+  if (people.length === 0) return [...drafts];
+  const routed: TaskProposalDraft[] = [];
+  for (const draft of drafts) {
+    routed.push({ ...draft, routing: await router.route(day, draft, people, examples) });
+  }
+  return routed;
+}
+
 async function scanChatsForTasks(
   dependencies: TaskSecretaryDependencies,
   { cursor, knownTasks: undecided, team, pastDecisions }: ChatScanInput,
@@ -157,13 +173,7 @@ async function scanChatsForTasks(
     }
     if (read.length === 0) continue;
     const extracted = await extractor.extract(day, read, knownTasks);
-    for (const draft of extracted) {
-      drafts.push(
-        people.length > 0
-          ? { ...draft, routing: await router.route(day, draft, people, examples) }
-          : draft,
-      );
-    }
+    drafts.push(...(await routeDrafts(router, day, extracted, people, examples)));
     knownTasks.push(...extracted.map(knownTask));
   }
   return {

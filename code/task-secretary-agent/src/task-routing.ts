@@ -56,11 +56,21 @@ export class TaskRouter {
       people,
       pastDecisions,
     });
-    const { telegramUserId, reason } = await requestStructuredOutput(
-      this.gbrainUrl,
-      this.credentials,
-      { name: "task_routing", instructions: INSTRUCTIONS, input, schema: routingSchema },
-    );
+    let answer: z.infer<typeof routingSchema>;
+    try {
+      answer = await requestStructuredOutput(this.gbrainUrl, this.credentials, {
+        name: "task_routing",
+        instructions: INSTRUCTIONS,
+        input,
+        schema: routingSchema,
+      });
+    } catch (error) {
+      console.warn("task_secretary_routing_failed", {
+        errorName: error instanceof Error ? error.name : "UnknownError",
+      });
+      return { picked: null, reason: "Не удалось определить исполнителя." };
+    }
+    const { telegramUserId, reason } = answer;
     const picked = people.some(person => person.telegramUserId === telegramUserId)
       ? telegramUserId
       : null;
