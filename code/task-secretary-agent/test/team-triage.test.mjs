@@ -452,11 +452,13 @@ test("the person hears the reviewer's answer, and a failed message does not undo
 
 test("a forwarded card approved by the member is created on that member, a returned one approved by the reviewer is not", async () => {
   const { agent, activities } = secretary();
+  await addMember(agent, { telegramUserId: ANDREY, name: "Андрей", username: null });
   await addMember(agent, ALINA);
   await addMember(agent, YURA);
   activities.drafts = [
     { ...draft("Позвонить юристу", null), assignee: "Андрей" },
     { ...draft("Заказать стикеры", ALINA.telegramUserId), assignee: "Алина" },
+    { ...draft("Купить бумагу", ALINA.telegramUserId), assignee: "Алина" },
   ];
   await agent.scan();
   const unsure = activities.calls.sent.find(card => card.title === "Позвонить юристу");
@@ -464,17 +466,21 @@ test("a forwarded card approved by the member is created on that member, a retur
   const yuraCard = lastCard(activities, YURA.telegramUserId);
   assert.equal((await agent.decide({ ...as(YURA), telegramMessageId: yuraCard.id, decision: "approve" })).kind, "created");
 
-  const alinaCard = lastCard(activities, ALINA.telegramUserId);
+  const paper = activities.calls.sent.find(card => card.title === "Купить бумагу");
+  assert.equal((await agent.decide({ ...as(ALINA), telegramMessageId: paper.id, decision: "approve" })).kind, "created");
+
+  const alinaCard = activities.calls.sent.find(card => card.title === "Заказать стикеры");
   await agent.decide({ ...as(ALINA), telegramMessageId: alinaCard.id, decision: "not_mine" });
   const returned = lastCard(activities, ANDREY);
   assert.equal((await agent.decide({ ...reviewer, telegramMessageId: returned.id, decision: "approve" })).kind, "created");
 
-  assert.deepEqual(activities.calls.assignees, ["Юрий", "Алина"]);
+  assert.deepEqual(activities.calls.assignees, ["Юрий", "Алина", "Алина"]);
   assert.deepEqual(
     agent.state.journal.map(record => [record.title, record.by, record.decision, record.forwardedTo]),
     [
       ["Позвонить юристу", ANDREY, "forward", YURA.telegramUserId],
       ["Позвонить юристу", YURA.telegramUserId, "approve", null],
+      ["Купить бумагу", ALINA.telegramUserId, "approve", null],
       ["Заказать стикеры", ALINA.telegramUserId, "not_mine", null],
       ["Заказать стикеры", ANDREY, "approve", null],
     ],
