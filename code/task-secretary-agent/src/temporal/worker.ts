@@ -9,6 +9,7 @@ import { GBrainClientCredentials } from "../gbrain-client-credentials.js";
 import { PlanBoard } from "../plan-board.js";
 import { QBrainChats } from "../qbrain-chats.js";
 import { TaskExtractor } from "../task-extraction.js";
+import { TaskRouter } from "../task-routing.js";
 import { createTaskSecretaryActivities } from "./activities.js";
 
 export async function runTaskSecretaryWorker(
@@ -36,6 +37,7 @@ export async function runTaskSecretaryWorker(
             credentials,
             configuration.timeZone,
           ),
+          router: new TaskRouter(configuration.gbrain.url, credentials),
           plan,
           telegram,
           reviewerTelegramUserId: configuration.reviewerTelegramUserId,

@@ -27,6 +27,14 @@ export interface TaskProposalDraft {
   summary: string;
   assignee: string | null;
   dueDate: string | null;
+  routing?: TaskRouting;
+  recipientTelegramUserId?: number | undefined;
+  note?: string;
+}
+
+export interface TaskRouting {
+  picked: number | null;
+  reason: string;
 }
 
 export interface KnownTask {
@@ -47,6 +55,7 @@ export function knownTask(proposal: TaskProposalDraft): KnownTask {
 
 export interface PendingTaskProposal extends TaskProposalDraft {
   telegramMessageId: number;
+  deliveredAt?: string;
 }
 
 export interface WaitingMedia {
@@ -67,13 +76,16 @@ export interface CreatedPlanIssue {
   url: string;
 }
 
-export type TaskProposalDecision = "approve" | "reject";
+export type TaskProposalDecision = "approve" | "reject" | "not_mine" | "forward";
 
 export type TaskProposalDecisionResult =
   | { kind: "created"; issue: CreatedPlanIssue }
   | { kind: "rejected" }
+  | { kind: "returned" }
+  | { kind: "forwarded"; to: string }
   | { kind: "missing" }
-  | { kind: "failed" };
+  | { kind: "failed" }
+  | { kind: "denied" };
 
 export function taskTitleKey(title: string): string {
   return title

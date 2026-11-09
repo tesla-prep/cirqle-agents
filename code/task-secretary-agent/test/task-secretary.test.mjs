@@ -5,6 +5,7 @@ import { TaskSecretary, initialTaskSecretaryState } from "../dist/task-secretary
 import { createTaskSecretaryActivities } from "../dist/temporal/activities.js";
 
 const START = Date.parse("2026-11-01T00:00:00.000Z");
+const REVIEWER = { telegramUserId: 1, isReviewer: true };
 
 function draft(title, assignee = null, proposalKey = `-100/${title}/${assignee}`) {
   return {
@@ -41,6 +42,7 @@ function fakeActivities() {
     },
     async sendTaskProposalCard(proposal) {
       if (this.sendError) throw this.sendError;
+      assert.equal(proposal.recipientTelegramUserId, undefined);
       calls.sent.push(proposal.title);
       nextTelegramMessageId += 1;
       return nextTelegramMessageId;
@@ -55,7 +57,7 @@ function fakeActivities() {
 
 function secretary(activities, state = initialTaskSecretaryState(START)) {
   const warnings = [];
-  const agent = new TaskSecretary(state, activities, event => warnings.push(event));
+  const agent = new TaskSecretary(state, activities, event => warnings.push(event), () => START);
   return { agent, warnings };
 }
 
@@ -69,10 +71,10 @@ test("cards are sent without touching It's a Plan until Approve", async () => {
   assert.equal(agent.state.pending.length, 2);
 
   const [first] = agent.state.pending;
-  const result = await agent.decide({ telegramMessageId: first.telegramMessageId, decision: "approve" });
+  const result = await agent.decide({ ...REVIEWER, telegramMessageId: first.telegramMessageId, decision: "approve" });
   assert.equal(result.kind, "created");
   assert.deepEqual(activities.calls.created, [first.proposalKey]);
-  const again = await agent.decide({ telegramMessageId: first.telegramMessageId, decision: "approve" });
+  const again = await agent.decide({ ...REVIEWER, telegramMessageId: first.telegramMessageId, decision: "approve" });
   assert.equal(again.kind, "missing");
   assert.equal(activities.calls.created.length, 1);
   assert.equal(agent.state.pending.length, 1);
@@ -85,27 +87,27 @@ test("a failed Approve keeps the proposal so the reviewer can press again", asyn
   await agent.scan();
   const [pending] = agent.state.pending;
   activities.createError = new Error("Plan is down");
-  const failed = await agent.decide({ telegramMessageId: pending.telegramMessageId, decision: "approve" });
+  const failed = await agent.decide({ ...REVIEWER, telegramMessageId: pending.telegramMessageId, decision: "approve" });
   assert.equal(failed.kind, "failed");
   assert.deepEqual(warnings, ["task_secretary_plan_issue_failed"]);
   assert.equal(agent.state.pending.length, 1);
   activities.createError = null;
-  const created = await agent.decide({ telegramMessageId: pending.telegramMessageId, decision: "approve" });
+  const created = await agent.decide({ ...REVIEWER, telegramMessageId: pending.telegramMessageId, decision: "approve" });
   assert.equal(created.kind, "created");
 });
 
-test("Reject writes nothing and keeps no memory of the rejected title", async () => {
+test("Reject writes nothing to It's a Plan and the rejected title does not stop a later task", async () => {
   const activities = fakeActivities();
   const { agent } = secretary(activities);
   activities.drafts = [draft("Подготовить разбор")];
   await agent.scan();
   const [pending] = agent.state.pending;
-  const result = await agent.decide({ telegramMessageId: pending.telegramMessageId, decision: "reject" });
+  const result = await agent.decide({ ...REVIEWER, telegramMessageId: pending.telegramMessageId, decision: "reject" });
   assert.equal(result.kind, "rejected");
   assert.deepEqual(activities.calls.created, []);
   assert.equal(agent.state.pending.length, 0);
 
-  assert.deepEqual(Object.keys(agent.state).sort(), ["cursor", "pending", "unsent"]);
+  assert.deepEqual(Object.keys(agent.state).sort(), ["cursor", "journal", "pending", "summarySentAt", "team", "unsent"]);
 
   activities.drafts = [draft("Подготовить разбор")];
   await agent.scan();
@@ -173,7 +175,7 @@ test("the state carried into the next run keeps the cursor, pending and unsent t
   activities.drafts = [draft("Подготовить разбор"), draft("Обновить сайт")];
   await agent.scan();
   const [rejected, approved] = agent.state.pending;
-  await agent.decide({ telegramMessageId: rejected.telegramMessageId, decision: "reject" });
+  await agent.decide({ ...REVIEWER, telegramMessageId: rejected.telegramMessageId, decision: "reject" });
   activities.sendError = new Error("Telegram is down");
   activities.drafts = [draft("Позвонить юристу")];
   await agent.scan();
@@ -188,7 +190,7 @@ test("the state carried into the next run keeps the cursor, pending and unsent t
     ["Обновить сайт", "Позвонить юристу"],
   );
   assert.deepEqual(activities.calls.sent, ["Подготовить разбор", "Обновить сайт", "Позвонить юристу"]);
-  const result = await next.decide({ telegramMessageId: approved.telegramMessageId, decision: "approve" });
+  const result = await next.decide({ ...REVIEWER, telegramMessageId: approved.telegramMessageId, decision: "approve" });
   assert.equal(result.kind, "created");
 });
 
@@ -240,15 +242,15 @@ test("a scan proposes only messages it has not seen, even when the chat-day page
   });
   const first = await activities.scanChatsForTasks({
     cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
-    knownTasks: [],
+    knownTasks: [], team: [], pastDecisions: [],
   });
   assert.deepEqual(first.cursor.lastMessageIdByChat, { "-1001": 10 });
-  await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
+  await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [], team: [], pastDecisions: [] });
   page = chatDay([
     [10, "10:00:00", "Лиза, подготовь разбор"],
     [11, "11:00:00", "Юра, обнови сайт"],
   ]);
-  const third = await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
+  const third = await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [], team: [], pastDecisions: [] });
   assert.deepEqual(extracted, [[10], [11]]);
   assert.deepEqual(third.cursor.lastMessageIdByChat, { "-1001": 11 });
 });
@@ -282,7 +284,7 @@ test("the model sees board cards, undecided cards and earlier drafts of the scan
   });
   const result = await activities.scanChatsForTasks({
     cursor: { startedAt: "2026-11-01T09:00:00.000Z", updatedAfter: "2026-11-01T09:00:00.000Z", updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
-    knownTasks: [undecided],
+    knownTasks: [undecided], team: [], pastDecisions: [],
   });
   assert.deepEqual(seen[0], [board, undecided]);
   assert.deepEqual(seen[1], [
@@ -323,9 +325,9 @@ test("a new workflow starts from now, and a chat seen later still gets every mes
     reviewerTelegramUserId: 1,
     timeZone: "UTC",
   });
-  const first = await activities.scanChatsForTasks({ cursor: state.cursor, knownTasks: [] });
+  const first = await activities.scanChatsForTasks({ cursor: state.cursor, knownTasks: [], team: [], pastDecisions: [] });
   pages = [{ sourceId: "tg-b", slug: "chats/b/2026-11-01", updatedAt: "2026-11-01T12:05:00Z" }];
-  await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
+  await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [], team: [], pastDecisions: [] });
   assert.deepEqual(listed, ["2026-11-01T10:30:00.000Z", "2026-11-01T12:00:00Z"]);
   assert.deepEqual(extracted, [[11], [20]]);
 });
@@ -401,7 +403,7 @@ test("a voice transcript or picture analysis that arrives after the first scan s
   const startedAt = "2026-11-03T09:00:00.000Z";
   const first = await activities.scanChatsForTasks({
     cursor: { startedAt, updatedAfter: startedAt, updatedAfterSlug: "", lastMessageIdByChat: {}, waitingMediaByChat: {} },
-    knownTasks: [],
+    knownTasks: [], team: [], pastDecisions: [],
   });
   assert.deepEqual(seen, [["11:Посмотри макет|", "12:Спасибо|"]]);
   assert.deepEqual(first.cursor.lastMessageIdByChat, { "-1001": 12 });
@@ -416,7 +418,7 @@ test("a voice transcript or picture analysis that arrives after the first scan s
     text(12, "11:00:00", "Спасибо"),
     text(13, "11:30:00", "Юра, обнови сайт"),
   ]);
-  const second = await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [] });
+  const second = await activities.scanChatsForTasks({ cursor: first.cursor, knownTasks: [], team: [], pastDecisions: [] });
   assert.deepEqual(seen[1], [
     "10:|Voice transcript (voice, 12s):\nЛиза, подготовь разбор к пятнице",
     "11:Посмотри макет|Image analysis (photo):\nМакет лендинга с ошибкой в цене",
@@ -454,7 +456,7 @@ test("media that never gets a transcript or analysis stops waiting after a day",
       ],
     },
   };
-  const result = await activities.scanChatsForTasks({ cursor, knownTasks: [] });
+  const result = await activities.scanChatsForTasks({ cursor, knownTasks: [], team: [], pastDecisions: [] });
   assert.deepEqual(result.cursor.waitingMediaByChat["-1001"].map(media => media.messageId), [11]);
 });
 
@@ -494,7 +496,7 @@ test("a transcript that is ready more than a day later is still read before the 
       lastMessageIdByChat: { "-1001": 11 },
       waitingMediaByChat: { "-1001": [{ messageId: 10, sentAt: sent.toISOString() }] },
     },
-    knownTasks: [],
+    knownTasks: [], team: [], pastDecisions: [],
   });
   assert.deepEqual(seen, [[10]]);
   assert.deepEqual(result.cursor.waitingMediaByChat, {});

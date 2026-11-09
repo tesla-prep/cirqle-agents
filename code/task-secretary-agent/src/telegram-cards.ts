@@ -4,13 +4,28 @@ import type {
   TaskProposalDecision,
   TaskProposalDraft,
 } from "./task-proposals.js";
+import { personLabel, type TelegramPerson } from "./team.js";
 
 export const TASK_PROPOSAL_CALLBACK_DATA: Readonly<
-  Record<TaskProposalDecision, string>
+  Record<Exclude<TaskProposalDecision, "forward">, string>
 > = {
   approve: "task:approve",
   reject: "task:reject",
+  not_mine: "task:not-mine",
 };
+
+export const TASK_FORWARD_CALLBACK_DATA = {
+  open: "task:forward",
+  back: "task:back",
+  toPrefix: "task:to:",
+} as const;
+
+export const JOIN_CALLBACK_DATA_PREFIX = { add: "team:add:", deny: "team:deny:" } as const;
+
+export const JOIN_OUTCOME_TEXT = {
+  added: "Готово, сюда будут приходить ваши задачи.",
+  declined: "Запрос отклонён.",
+} as const;
 
 export function escapeTelegramHtml(value: string): string {
   return value
@@ -18,6 +33,27 @@ export function escapeTelegramHtml(value: string): string {
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;");
+}
+
+export function taskProposalKeyboard(
+  recipient: "reviewer" | "member",
+  canForward: boolean,
+): InlineKeyboard {
+  const keyboard = new InlineKeyboard()
+    .text("✓ Согласен", TASK_PROPOSAL_CALLBACK_DATA.approve)
+    .success()
+    .text("✕ Не задача", TASK_PROPOSAL_CALLBACK_DATA.reject)
+    .danger();
+  if (recipient === "member") return keyboard.text("↩ Не моё", TASK_PROPOSAL_CALLBACK_DATA.not_mine);
+  return canForward ? keyboard.text("↪ Переслать", TASK_FORWARD_CALLBACK_DATA.open) : keyboard;
+}
+
+export function forwardKeyboard(members: readonly TelegramPerson[]): InlineKeyboard {
+  const keyboard = new InlineKeyboard();
+  for (const member of members) {
+    keyboard.text(member.name, `${TASK_FORWARD_CALLBACK_DATA.toPrefix}${member.telegramUserId}`).row();
+  }
+  return keyboard.text("← Назад", TASK_FORWARD_CALLBACK_DATA.back);
 }
 
 export function renderTaskProposalCard(
@@ -40,12 +76,16 @@ export function renderTaskProposalCard(
       }).format(new Date(`${proposal.dueDate}T00:00:00Z`))
     : undefined;
   return [
+    ...(proposal.note ? [`<i>${escapeTelegramHtml(proposal.note)}</i>`, ""] : []),
     `<b>${escapeTelegramHtml(proposal.title)}</b>`,
     "",
     escapeTelegramHtml(proposal.summary),
     "",
     ...(proposal.assignee
       ? [`<b>Кто:</b> ${escapeTelegramHtml(proposal.assignee)}`]
+      : []),
+    ...(proposal.routing
+      ? [`<b>Почему:</b> ${escapeTelegramHtml(proposal.routing.reason)}`]
       : []),
     ...(dueDate ? [`<b>Срок:</b> ${dueDate}`] : []),
     `<b>${escapeTelegramHtml(proposal.author)}</b> в «${escapeTelegramHtml(proposal.chatTitle)}», ${sentAt}:`,
@@ -58,22 +98,38 @@ export function renderTaskProposalCard(
 
 export async function sendTaskProposalCard(
   api: Api,
-  reviewerTelegramUserId: number,
+  telegramUserId: number,
   proposal: TaskProposalDraft,
   timeZone: string,
+  keyboard: InlineKeyboard,
 ): Promise<number> {
   const message = await api.sendMessage(
-    reviewerTelegramUserId,
+    telegramUserId,
     renderTaskProposalCard(proposal, timeZone),
     {
       parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
-      reply_markup: new InlineKeyboard()
-        .text("✓ Approve", TASK_PROPOSAL_CALLBACK_DATA.approve)
-        .success()
-        .text("✕ Reject", TASK_PROPOSAL_CALLBACK_DATA.reject)
-        .danger(),
+      reply_markup: keyboard,
     },
   );
   return message.message_id;
+}
+
+export async function sendJoinRequest(
+  api: Api,
+  reviewerTelegramUserId: number,
+  person: TelegramPerson,
+): Promise<void> {
+  await api.sendMessage(
+    reviewerTelegramUserId,
+    `Добавить в разбор задач: <b>${escapeTelegramHtml(personLabel(person))}</b>?`,
+    {
+      parse_mode: "HTML",
+      reply_markup: new InlineKeyboard()
+        .text("Да", `${JOIN_CALLBACK_DATA_PREFIX.add}${person.telegramUserId}`)
+        .success()
+        .text("Нет", `${JOIN_CALLBACK_DATA_PREFIX.deny}${person.telegramUserId}`)
+        .danger(),
+    },
+  );
 }
