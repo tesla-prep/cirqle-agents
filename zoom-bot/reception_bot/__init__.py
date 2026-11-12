@@ -1,0 +1,2 @@
+"""Zoom reception Telegram bot."""
+
