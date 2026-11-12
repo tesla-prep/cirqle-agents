@@ -137,6 +137,10 @@ Each agent directory owns its own:
 - `deploy/invoice-email-agent/` deploys Jeff's ingress, worker and scheduler
   into their own release root with systemd and rollback.
 - Other `deploy/<agent>/` directories contain systemd units for their processes.
+- `zoom-bot/` is @cirqle_zoom_bot (Python, Zoom links for staff), not an npm
+  workspace. It runs with Docker Compose in `/opt/cirqle-zoom-bot` on
+  cirqle-vps-misc and is deployed by hand (see its README); tests: `pytest`
+  in `zoom-bot/`.
 
 The production workflows are not passive CI:
 
