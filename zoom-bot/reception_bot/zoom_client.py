@@ -81,8 +81,8 @@ class ZoomClient:
             return response.json()
         raise ZoomAPIError("Zoom API authentication failed")
 
-    async def create_permanent_meeting(self, *, topic: str) -> ZoomMeeting:
-        user = quote(self._settings.zoom_reception_user, safe="")
+    async def create_permanent_meeting(self, *, topic: str, zoom_user: str) -> ZoomMeeting:
+        user = quote(zoom_user, safe="")
         payload = await self._request(
             "POST",
             f"/users/{user}/meetings",

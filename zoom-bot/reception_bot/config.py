@@ -14,6 +14,16 @@ def _required(name: str) -> str:
     return value
 
 
+def _zoom_accounts(raw: str) -> dict[str, str]:
+    accounts: dict[str, str] = {}
+    for item in raw.split(","):
+        label, _, user = (part.strip() for part in item.partition("="))
+        if not label or not user:
+            raise ValueError("ZOOM_ACCOUNTS must look like Label=user@example.com,...")
+        accounts[label] = user
+    return accounts
+
+
 @dataclass(frozen=True, slots=True)
 class Settings:
     telegram_bot_token: str
@@ -22,7 +32,7 @@ class Settings:
     zoom_account_id: str
     zoom_client_id: str
     zoom_client_secret: str
-    zoom_reception_user: str
+    zoom_accounts: dict[str, str]
     meeting_topic: str
     database_path: Path
 
@@ -44,7 +54,7 @@ class Settings:
             zoom_account_id=_required("ZOOM_ACCOUNT_ID"),
             zoom_client_id=_required("ZOOM_CLIENT_ID"),
             zoom_client_secret=_required("ZOOM_CLIENT_SECRET"),
-            zoom_reception_user=_required("ZOOM_RECEPTION_USER"),
+            zoom_accounts=_zoom_accounts(_required("ZOOM_ACCOUNTS")),
             meeting_topic=os.getenv(
                 "MEETING_TOPIC", "CIRQLE — Zoom Meeting"
             ).strip(),

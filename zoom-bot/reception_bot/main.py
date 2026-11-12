@@ -57,9 +57,14 @@ async def _authorized(update: Update, settings: Settings) -> bool:
     return False
 
 
-def _main_keyboard() -> InlineKeyboardMarkup:
+def _main_keyboard(settings: Settings) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Create a new Zoom link", callback_data="create")]]
+        [
+            [
+                InlineKeyboardButton(label, callback_data=f"create:{label}")
+                for label in settings.zoom_accounts
+            ]
+        ]
     )
 
 
@@ -68,7 +73,7 @@ async def _show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
     if not await _authorized(update, settings):
         return
 
-    text = "Create a unique Zoom link."
+    text = "Create a unique Zoom link.\nChoose the Zoom account:"
     previous_message_id = context.user_data.get("menu_message_id")
     chat = update.effective_chat
     if previous_message_id and chat:
@@ -77,7 +82,7 @@ async def _show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 chat_id=chat.id,
                 message_id=previous_message_id,
                 text=text,
-                reply_markup=_main_keyboard(),
+                reply_markup=_main_keyboard(settings),
             )
             return
         except BadRequest as exc:
@@ -85,30 +90,10 @@ async def _show_main_menu(update: Update, context: ContextTypes.DEFAULT_TYPE) ->
                 return
             context.user_data.pop("menu_message_id", None)
 
-    message = await update.effective_message.reply_text(text, reply_markup=_main_keyboard())
-    context.user_data["menu_message_id"] = message.message_id
-
-
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _show_main_menu(update, context)
-
-
-async def menu(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _show_main_menu(update, context)
-
-
-async def create_command(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    settings, zoom, store, creation_lock = _services(context)
-    if not await _authorized(update, settings):
-        return
-    await _create_link(
-        update.effective_message,
-        update.effective_user,
-        settings,
-        zoom,
-        store,
-        creation_lock,
+    message = await update.effective_message.reply_text(
+        text, reply_markup=_main_keyboard(settings)
     )
+    context.user_data["menu_message_id"] = message.message_id
 
 
 async def show_id(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -150,20 +135,27 @@ async def callbacks(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         return
 
     await query.answer()
-    if data in {"create", "create_another"}:
-        await _create_link(
-            query.message,
-            user,
-            settings,
-            zoom,
-            store,
-            creation_lock,
-        )
+    if not data.startswith("create"):
+        return
+    account = data.partition(":")[2]
+    if account not in settings.zoom_accounts:
+        await _show_main_menu(update, context)
+        return
+    await _create_link(
+        query.message,
+        user,
+        account,
+        settings,
+        zoom,
+        store,
+        creation_lock,
+    )
 
 
 async def _create_link(
     message,
     user,
+    account: str,
     settings: Settings,
     zoom: ZoomClient,
     store: BookingStore,
@@ -172,11 +164,12 @@ async def _create_link(
     if not user:
         return
 
-    status = await message.reply_text("Creating your Zoom link…")
+    status = await message.reply_text(f"Creating your {account} Zoom link…")
     try:
         async with creation_lock:
             meeting = await zoom.create_permanent_meeting(
-                topic=settings.meeting_topic
+                topic=settings.meeting_topic,
+                zoom_user=settings.zoom_accounts[account],
             )
             store.set_owner(meeting.meeting_id, user.id, user.full_name)
     except (ZoomAPIError, OSError, sqlite3.Error) as exc:
@@ -190,6 +183,7 @@ async def _create_link(
     text = (
         "────────────\n\n"
         f"<b>{safe_topic}</b>\n"
+        f"Account: <b>{html.escape(account)}</b>\n"
         f"Meeting ID: <code>{html.escape(meeting.meeting_id)}</code>\n\n"
         f"<b>Zoom link:</b>\n{safe_url}\n\n"
         "────────────"
@@ -278,9 +272,7 @@ def build_application(settings: Settings) -> Application:
             "creation_lock": asyncio.Lock(),
         }
     )
-    application.add_handler(CommandHandler("start", start))
-    application.add_handler(CommandHandler("create", create_command))
-    application.add_handler(CommandHandler("menu", menu))
+    application.add_handler(CommandHandler(["start", "create", "menu"], _show_main_menu))
     application.add_handler(CommandHandler("id", show_id))
     application.add_handler(CallbackQueryHandler(callbacks))
     application.add_error_handler(on_error)
