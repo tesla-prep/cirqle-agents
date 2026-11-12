@@ -88,6 +88,32 @@ docker compose logs -f reception-bot
 на хосте: compose монтирует её в `/app/data`, поэтому пересоздание контейнера
 её не стирает.
 
+### Первый переход на `./data`
+
+В версиях без тома база жила внутри контейнера, и `up` с новым `compose.yaml`
+создаёт контейнер с пустой `./data`. Перенести базу нужно один раз, до этого
+`up`, из каталога бота:
+
+```bash
+docker compose exec reception-bot python -c "import sqlite3; print(sqlite3.connect('/app/data/reception-bot.sqlite3').execute('select count(*) from meeting_owners').fetchone()[0])"
+docker compose stop reception-bot
+mkdir -p data
+docker cp "$(docker compose ps -aq reception-bot)":/app/data/. data/
+sqlite3 data/reception-bot.sqlite3 'pragma integrity_check; select count(*) from meeting_owners;'
+docker tag cirqle-zoom-bot-reception-bot cirqle-zoom-bot-reception-bot:before-accounts
+```
+
+- Остановка до копирования нужна, чтобы между копией и новым контейнером не
+  появились новые встречи.
+- Копируется вся папка: последние записи могут лежать в
+  `reception-bot.sqlite3-wal`, и один основной файл без него их теряет.
+- Проверка должна показать `ok` и то же число, что первая команда до остановки.
+  Затем в `.env` заменить `ZOOM_RECEPTION_USER` на `ZOOM_ACCOUNTS` и выполнить
+  `docker compose up -d --build --no-deps reception-bot`.
+- Откат: вернуть прежний `.env`, `docker tag cirqle-zoom-bot-reception-bot:before-accounts cirqle-zoom-bot-reception-bot`
+  и `docker compose up -d --no-build --no-deps --force-recreate reception-bot`:
+  старый код читает ту же `./data`.
+
 После изменения `.env` пересоздайте контейнер:
 
 ```bash

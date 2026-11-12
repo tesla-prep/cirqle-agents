@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 from pathlib import Path
 
 import httpx
@@ -11,8 +12,10 @@ from telegram.request import BaseRequest
 
 from reception_bot.config import Settings
 from reception_bot.main import build_application
+from reception_bot.storage import BookingStore
 
 USER = {"id": 42, "is_bot": False, "first_name": "Vyacheslav"}
+ALLOWED_ONLY_USER = {"id": 43, "is_bot": False, "first_name": "Liza"}
 CHAT = {"id": 42, "type": "private"}
 
 
@@ -56,7 +59,7 @@ class FakeTelegram(BaseRequest):
 def _settings(tmp_path: Path) -> Settings:
     return Settings(
         telegram_bot_token="1:test",
-        allowed_user_ids=frozenset({42}),
+        allowed_user_ids=frozenset({42, 43}),
         host_user_ids=frozenset({42}),
         zoom_account_id="account",
         zoom_client_id="client",
@@ -116,12 +119,12 @@ def _command(text: str) -> dict:
     }
 
 
-def _button(data: str) -> dict:
+def _button(data: str, user: dict = USER) -> dict:
     return {
         "update_id": 2,
         "callback_query": {
             "id": "query",
-            "from": USER,
+            "from": user,
             "chat_instance": "chat",
             "data": data,
             "message": {
@@ -156,16 +159,37 @@ def test_menu_offers_every_configured_account(tmp_path, command):
     assert zoom_requests == []
 
 
-def test_chosen_account_owns_the_meeting(tmp_path):
-    telegram, zoom_requests = _run(tmp_path, _button("create:Academics"))
+@pytest.mark.parametrize("account", ["Reception", "Academics"])
+@pytest.mark.parametrize("user, can_host", [(USER, True), (ALLOWED_ONLY_USER, False)])
+def test_chosen_account_owns_the_meeting(tmp_path, account, user, can_host):
+    telegram, zoom_requests = _run(tmp_path, _button(f"create:{account}", user))
 
     created = zoom_requests[-1]
     assert created.method == "POST"
-    assert created.url.path == "/v2/users/academics@example.com/meetings"
+    assert created.url.path == f"/v2/users/{account.lower()}@example.com/meetings"
     status, card = telegram.sent()
-    assert status["text"] == "Creating your Academics Zoom link…"
-    assert "Account: <b>Academics</b>" in card["text"]
-    assert ("Start as host", "host:555") in _buttons(card)
+    assert status["text"] == f"Creating your {account} Zoom link…"
+    assert f"Account: <b>{account}</b>" in card["text"]
+    assert (("Start as host", "host:555") in _buttons(card)) is can_host
+    reopened = BookingStore(tmp_path / "bot.sqlite3")
+    assert reopened.is_owner("555", user["id"])
+    reopened.close()
+
+
+def test_owner_survives_copying_the_data_directory_with_its_wal(tmp_path):
+    store = BookingStore(tmp_path / "container" / "reception-bot.sqlite3")
+    store.set_owner("555", 42, "Vyacheslav")
+
+    shutil.copytree(tmp_path / "container", tmp_path / "host")
+    (tmp_path / "main-only").mkdir()
+    shutil.copy(tmp_path / "container" / "reception-bot.sqlite3", tmp_path / "main-only")
+
+    copied = BookingStore(tmp_path / "host" / "reception-bot.sqlite3")
+    main_only = BookingStore(tmp_path / "main-only" / "reception-bot.sqlite3")
+    assert copied.is_owner("555", 42)
+    assert not main_only.is_owner("555", 42)
+    for opened in (copied, main_only, store):
+        opened.close()
 
 
 def test_old_create_button_shows_the_choice_instead_of_creating(tmp_path):

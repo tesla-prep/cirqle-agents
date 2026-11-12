@@ -24,6 +24,7 @@ from telegram.ext import (
 )
 
 from .config import Settings
+from .models import ZoomMeeting
 from .storage import BookingStore
 from .zoom_client import ZoomAPIError, ZoomClient
 
@@ -177,9 +178,20 @@ async def _create_link(
         await status.edit_text("Could not create the Zoom link. Please try again later.")
         return
 
+    text, keyboard = _link_card(meeting, account, can_host=user.id in settings.host_user_ids)
+    await status.edit_text(
+        text,
+        parse_mode=ParseMode.HTML,
+        link_preview_options=LinkPreviewOptions(is_disabled=True),
+        reply_markup=keyboard,
+    )
+
+
+def _link_card(
+    meeting: ZoomMeeting, account: str, *, can_host: bool
+) -> tuple[str, InlineKeyboardMarkup]:
     safe_topic = html.escape(meeting.topic)
     safe_url = html.escape(meeting.join_url, quote=True)
-    can_host = user.id in settings.host_user_ids
     text = (
         "────────────\n\n"
         f"<b>{safe_topic}</b>\n"
@@ -200,13 +212,7 @@ async def _create_link(
         buttons.append(
             [InlineKeyboardButton("Start as host", callback_data=f"host:{meeting.meeting_id}")]
         )
-    keyboard = InlineKeyboardMarkup(buttons)
-    await status.edit_text(
-        text,
-        parse_mode=ParseMode.HTML,
-        link_preview_options=LinkPreviewOptions(is_disabled=True),
-        reply_markup=keyboard,
-    )
+    return text, InlineKeyboardMarkup(buttons)
 
 
 async def _send_host_link(query, zoom: ZoomClient, meeting_id: str) -> None:
