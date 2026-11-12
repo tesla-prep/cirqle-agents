@@ -81,14 +81,14 @@ def _run(tmp_path: Path, *updates: dict) -> tuple[FakeTelegram, list[httpx.Reque
         zoom_requests.append(request)
         if request.url.host == "zoom.us":
             return httpx.Response(200, json={"access_token": "token", "expires_in": 3600})
-        return httpx.Response(
-            201,
-            json={
-                "id": 555,
-                "topic": "CIRQLE — Zoom Meeting",
-                "join_url": "https://zoom.example/j/555",
-            },
-        )
+        meeting = {
+            "id": 555,
+            "topic": "CIRQLE — Zoom Meeting",
+            "join_url": "https://zoom.example/j/555",
+        }
+        if request.method == "GET":
+            return httpx.Response(200, json={**meeting, "start_url": "https://zoom.example/s/555"})
+        return httpx.Response(201, json=meeting)
 
     async def scenario() -> None:
         application = build_application(_settings(tmp_path))
@@ -174,6 +174,20 @@ def test_chosen_account_owns_the_meeting(tmp_path, account, user, can_host):
     reopened = BookingStore(tmp_path / "bot.sqlite3")
     assert reopened.is_owner("555", user["id"])
     reopened.close()
+
+
+def test_host_button_of_an_old_card_works_after_a_restart(tmp_path):
+    _run(tmp_path, _button("create:Academics"))
+
+    telegram, zoom_requests = _run(tmp_path, _button("host:555"))
+
+    assert [(r.method, r.url.path) for r in zoom_requests if r.url.host != "zoom.us"] == [
+        ("GET", "/v2/meetings/555")
+    ]
+    [host_link] = telegram.sent()
+    assert host_link["text"] == "Your private host link is ready. Do not forward it to anyone."
+    [[button]] = host_link["reply_markup"]["inline_keyboard"]
+    assert button == {"text": "Start meeting as host", "url": "https://zoom.example/s/555"}
 
 
 def test_owner_survives_copying_the_data_directory_with_its_wal(tmp_path):
