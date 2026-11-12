@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import sqlite3
 from pathlib import Path
 
 import httpx
@@ -73,9 +74,12 @@ def _settings(tmp_path: Path) -> Settings:
     )
 
 
-def _run(tmp_path: Path, *updates: dict) -> tuple[FakeTelegram, list[httpx.Request]]:
+def _run(
+    tmp_path: Path, *updates: dict
+) -> tuple[FakeTelegram, list[httpx.Request], BookingStore]:
     telegram = FakeTelegram()
     zoom_requests: list[httpx.Request] = []
+    stores: list[BookingStore] = []
 
     def zoom_api(request: httpx.Request) -> httpx.Response:
         zoom_requests.append(request)
@@ -100,9 +104,11 @@ def _run(tmp_path: Path, *updates: dict) -> tuple[FakeTelegram, list[httpx.Reque
         for update in updates:
             await application.process_update(Update.de_json(update, application.bot))
         await application.shutdown()
+        await application.post_shutdown(application)
+        stores.append(application.bot_data["store"])
 
     asyncio.run(scenario())
-    return telegram, zoom_requests
+    return telegram, zoom_requests, stores[0]
 
 
 def _command(text: str) -> dict:
@@ -148,7 +154,7 @@ def _buttons(message: dict) -> list[tuple[str, str]]:
 
 @pytest.mark.parametrize("command", ["/start", "/create"])
 def test_menu_offers_every_configured_account(tmp_path, command):
-    telegram, zoom_requests = _run(tmp_path, _command(command))
+    telegram, zoom_requests, _ = _run(tmp_path, _command(command))
 
     [menu] = telegram.sent()
     assert menu["text"] == "Create a unique Zoom link.\nChoose the Zoom account:"
@@ -162,7 +168,7 @@ def test_menu_offers_every_configured_account(tmp_path, command):
 @pytest.mark.parametrize("account", ["Reception", "Academics"])
 @pytest.mark.parametrize("user, can_host", [(USER, True), (ALLOWED_ONLY_USER, False)])
 def test_chosen_account_owns_the_meeting(tmp_path, account, user, can_host):
-    telegram, zoom_requests = _run(tmp_path, _button(f"create:{account}", user))
+    telegram, zoom_requests, _ = _run(tmp_path, _button(f"create:{account}", user))
 
     created = zoom_requests[-1]
     assert created.method == "POST"
@@ -177,9 +183,13 @@ def test_chosen_account_owns_the_meeting(tmp_path, account, user, can_host):
 
 
 def test_host_button_of_an_old_card_works_after_a_restart(tmp_path):
-    _run(tmp_path, _button("create:Academics"))
+    _, _, first_store = _run(tmp_path, _button("create:Academics"))
+    with pytest.raises(sqlite3.ProgrammingError, match="closed database"):
+        first_store.is_owner("555", 42)
+    assert not (tmp_path / "bot.sqlite3-wal").exists()
+    assert not (tmp_path / "bot.sqlite3-shm").exists()
 
-    telegram, zoom_requests = _run(tmp_path, _button("host:555"))
+    telegram, zoom_requests, _ = _run(tmp_path, _button("host:555"))
 
     assert [(r.method, r.url.path) for r in zoom_requests if r.url.host != "zoom.us"] == [
         ("GET", "/v2/meetings/555")
@@ -207,7 +217,7 @@ def test_owner_survives_copying_the_data_directory_with_its_wal(tmp_path):
 
 
 def test_old_create_button_shows_the_choice_instead_of_creating(tmp_path):
-    telegram, zoom_requests = _run(tmp_path, _button("create"))
+    telegram, zoom_requests, _ = _run(tmp_path, _button("create"))
 
     [menu] = telegram.sent()
     assert _buttons(menu)[0] == ("Reception", "create:Reception")
