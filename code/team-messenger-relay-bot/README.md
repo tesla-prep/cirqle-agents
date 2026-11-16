@@ -575,11 +575,12 @@ restrictions, which the bridge reports in the login's state:
 
 Either way the monitoring chat hears once, from Cirqle Team Bot
 (`TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN`, `TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID`):
-check the ban on the phone and press Request review. After the ban is lifted,
-connect the number again with a connection link from Directory. The bot keeps
-the hold in memory, so a bridge restart (after which the error reads
-`wa-not-logged-in`) does not lift it, but restarting both the bridge and the
-bot does.
+check the ban on the phone and press Request review; an alert that did not go
+through is sent again on the next check. After the ban is lifted, connect the
+number again with a connection link from Directory. Holds and sent alerts are
+kept by login in the bot's account data `com.cirqle.team_messenger.whatsapp_holds`
+(`{"logins": {"<number>": {"reason", "until", "alerted"}}}`, `until` null for a ban), because after a
+restart the bridge only says `wa-not-logged-in`.
 
 The phone must be the one that holds the number, with no screen lock: the macro
 can wake the screen but cannot type a PIN. Setup steps are in

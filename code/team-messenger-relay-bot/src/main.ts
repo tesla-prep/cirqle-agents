@@ -51,7 +51,7 @@ const provisioning = {
     configuration.bridgeProvisioning.whatsapp.secret,
   ),
 };
-const relink = new WhatsAppRelink(registry, provisioning.whatsapp, monitoringAlert(configuration.alertTelegram));
+const relink = new WhatsAppRelink(registry, provisioning.whatsapp, client, monitoringAlert(configuration.alertTelegram));
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
 // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
 const staffClient = new MatrixAppserviceClient(
