@@ -118,19 +118,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       await handleAdminApi(request, response, path);
       return;
     }
-    const relinkRoute = path.match(/^\/relink\/([A-Za-z0-9_.-]+)(\/unbanned)?$/);
-    if (relinkRoute?.[1] && request.method === (relinkRoute[2] ? "POST" : "GET")) {
-      const accountName = readRelinkToken(relinkRoute[1], options.connectionSecret);
-      if (!accountName) {
-        send(response, 404, "text/plain; charset=utf-8", "");
-        return;
-      }
-      const owner = ownerOf("whatsapp", accountName);
-      // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
-      const answer = relinkRoute[2] ? ((await options.relink.releaseBan(owner)) ? "ok" : "") : (options.relink.pendingCode(owner) ?? "");
-      send(response, 200, "text/plain; charset=utf-8", answer);
-      return;
-    }
+    if (await handleRelinkPhone(request, response, path, options)) return;
     const teacherRoute = path.match(/^\/teacher\/([A-Za-z0-9_.-]+)(\/status|\/start)?$/);
     if (teacherRoute?.[1]) {
       await handleTeacherSignIn(request, response, teacherRoute[1], teacherRoute[2], telegramNumberRoutes);
@@ -321,6 +309,26 @@ async function handleStaffApi(request: IncomingMessage, response: ServerResponse
   console.log(`${userId} ${granted ? "granted" : "revoked"} by Directory`);
   options.onStaffChanged(userId, granted);
   sendJson(response, 200, { granted });
+  return true;
+}
+
+/**
+ * The WhatsApp phone's macro on its signed relink address: GET gives the pairing
+ * code or nothing, POST …/unbanned says WhatsApp lifted the ban. Returns false
+ * for any other path or method.
+ */
+async function handleRelinkPhone(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<boolean> {
+  const relinkRoute = path.match(/^\/relink\/([A-Za-z0-9_.-]+)(\/unbanned)?$/);
+  if (!relinkRoute?.[1] || request.method !== (relinkRoute[2] ? "POST" : "GET")) return false;
+  const accountName = readRelinkToken(relinkRoute[1], options.connectionSecret);
+  if (!accountName) {
+    send(response, 404, "text/plain; charset=utf-8", "");
+    return true;
+  }
+  const owner = accountOwnerId("whatsapp", accountName, options.serverName);
+  // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
+  const answer = relinkRoute[2] ? ((await options.relink.releaseBan(owner)) ? "ok" : "") : (options.relink.pendingCode(owner) ?? "");
+  send(response, 200, "text/plain; charset=utf-8", answer);
   return true;
 }
 
