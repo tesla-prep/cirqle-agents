@@ -6,6 +6,7 @@ import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import type { BridgeLogin, BridgeLoginStep, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import { accountNamePattern, type ConnectedAccount, type MatrixUserId } from "./matrix-ids.js";
+import type { WhatsAppReviewWebhooks } from "./whatsapp-review-webhooks.js";
 
 /**
  * Brings a WhatsApp account back after WhatsApp ends its linked-device session,
@@ -21,10 +22,16 @@ import { accountNamePattern, type ConnectedAccount, type MatrixUserId } from "./
  *
  * A number WhatsApp banned is not relinked at all, and one it restricts not
  * before the restriction ends: the monitoring chat is told once, so that someone
- * presses Request review on the phone. After the ban is lifted the number is
- * connected again by hand, with a connection link from Directory. Holds are
- * kept in the relay bot's account data, because after a restart the bridge
- * no longer says why a login logged out.
+ * presses Request review on the phone. Where the phone registered a MacroDroid
+ * webhook, a ban also calls it once, and the macro presses Request review itself:
+ *
+ *   ban ──> hold, alert, webhook ──> macro: Request review ──> … WhatsApp reviews, an hour or a day
+ *       ──> macro sees «This account can now use WhatsApp» ──> POST /relink/<token>/unbanned
+ *       ──> one pairing code, typed in as above ──> CONNECTED ──> hold gone
+ *
+ * Without the macro the number is connected again by hand, with a connection
+ * link from Directory. Holds are kept in the relay bot's account data, because
+ * after a restart the bridge no longer says why a login logged out.
  */
 export class WhatsAppRelink {
   private readonly attempts = new Map<MatrixUserId, RelinkAttempt>();
@@ -36,6 +43,7 @@ export class WhatsAppRelink {
     private readonly client: Pick<MatrixAppserviceClient, "ownAccountData" | "setOwnAccountData">,
     /** Resolves true once the monitoring chat has the message. */
     private readonly alert: (text: string) => Promise<boolean>,
+    private readonly reviewWebhooks: Pick<WhatsAppReviewWebhooks, "press" | "forget">,
   ) {}
 
   /** Starts a relink for every logged-out WhatsApp account that is due one and not held. */
@@ -44,15 +52,23 @@ export class WhatsAppRelink {
     for (const account of await this.registry.list()) {
       if (account.bridge.name !== "whatsapp") continue;
       const logins = await this.provisioning.logins(account.ownerId);
-      for (const login of logins) await this.updateHold(holds, account, login, now);
+      for (const login of logins) {
+        await this.updateHold(holds, account, login, now);
+        await this.requestReview(holds, account.ownerId, login);
+      }
       // Another number connected through the same account does not stop the old one coming back.
-      const login = logins.find(entry => entry.loggedOut && !holds.has(entry.id));
+      const login = logins.find(entry => entry.loggedOut && (holds.get(entry.id)?.relinkOnce ?? true));
       const attempt = this.attempts.get(account.ownerId);
       if (!login?.loggedOut) {
         this.attempts.delete(account.ownerId);
         continue;
       }
       if (!relinkDue(attempt, now)) continue;
+      const hold = holds.get(login.id);
+      if (hold) {
+        hold.relinkOnce = false;
+        await this.saveHolds(holds);
+      }
       void this.relink(account.ownerId, `+${login.id}`, attempt?.failures ?? 0);
     }
   }
@@ -77,7 +93,34 @@ export class WhatsAppRelink {
   async forget(owner: MatrixUserId): Promise<void> {
     const step = this.attempts.get(owner)?.step;
     this.attempts.delete(owner);
+    await this.reviewWebhooks.forget(owner);
     if (step) await this.provisioning.cancelLogin(owner, step).catch(() => undefined);
+  }
+
+  /**
+   * The phone saw WhatsApp lift the ban: each banned number of the account gets
+   * one pairing code at the next check, and no more unless the phone says so again.
+   * False when none of its numbers is held for a ban.
+   */
+  async releaseBan(owner: MatrixUserId): Promise<boolean> {
+    const holds = await this.loadHolds();
+    const banned = (await this.provisioning.logins(owner)).flatMap(login => {
+      const hold = holds.get(login.id);
+      return hold?.until === null ? [hold] : [];
+    });
+    if (banned.length === 0) return false;
+    for (const hold of banned) hold.relinkOnce = true;
+    if (!this.isRelinking(owner)) this.attempts.delete(owner);
+    await this.saveHolds(holds);
+    return true;
+  }
+
+  /** A ban presses Request review through the phone's webhook; once it went through, not again for this ban. */
+  private async requestReview(holds: Map<string, Hold>, owner: MatrixUserId, login: BridgeLogin): Promise<void> {
+    const hold = holds.get(login.id);
+    if (!hold || hold.until !== null || hold.reviewRequested || !(await this.reviewWebhooks.press(owner))) return;
+    hold.reviewRequested = true;
+    await this.saveHolds(holds);
   }
 
   /**
@@ -93,7 +136,7 @@ export class WhatsAppRelink {
     if (block) {
       const until = block.until?.toISOString() ?? null;
       if (!hold || (hold.until !== null && hold.until !== until)) {
-        hold = { reason: block.reason, until, alerted: false };
+        hold = { reason: block.reason, until, alerted: false, reviewRequested: false, relinkOnce: false };
         holds.set(login.id, hold);
         await this.saveHolds(holds);
       }
@@ -174,6 +217,10 @@ const holdSchema = z.object({
   /** When a restriction ends (ISO time); null for a ban. */
   until: z.string().nullable(),
   alerted: z.boolean(),
+  /** The phone's webhook took the ban, so its macro is pressing Request review. */
+  reviewRequested: z.boolean().default(false),
+  /** The phone reported the ban lifted: one pairing code may be asked for. */
+  relinkOnce: z.boolean().default(false),
 });
 const holdsSchema = z.object({ logins: z.record(z.string(), holdSchema) });
 type Hold = z.infer<typeof holdSchema>;

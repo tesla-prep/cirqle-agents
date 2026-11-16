@@ -17,6 +17,7 @@ import { RespondIoInboxRegistry, respondIoReaderId } from "./respond-io-inboxes.
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
+import { WhatsAppReviewWebhooks } from "./whatsapp-review-webhooks.js";
 import { readWhatsAppLidPhones } from "./whatsapp-lid-phones.js";
 import { readWhatsAppPortalLogins, readWhatsAppPortalRelay } from "./whatsapp-portal-logins.js";
 import { TelegramLoginCodes } from "./telegram-numbers/telegram-login-codes.js";
@@ -51,7 +52,8 @@ const provisioning = {
     configuration.bridgeProvisioning.whatsapp.secret,
   ),
 };
-const relink = new WhatsAppRelink(registry, provisioning.whatsapp, client, monitoringAlert(configuration.alertTelegram));
+const reviewWebhooks = new WhatsAppReviewWebhooks(client);
+const relink = new WhatsAppRelink(registry, provisioning.whatsapp, client, monitoringAlert(configuration.alertTelegram), reviewWebhooks);
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
 // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
 const staffClient = new MatrixAppserviceClient(
@@ -176,6 +178,7 @@ startConnectionServer({
   respondIo,
   onReadersChanged: () => void reconcile(),
   relink,
+  reviewWebhooks,
   telegramNumbers,
   deletion,
   whatsappBridgeDatabase: configuration.connection.whatsappBridgeDatabase,

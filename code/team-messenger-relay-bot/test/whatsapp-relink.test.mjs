@@ -47,8 +47,8 @@ const owner = "@account_whatsapp_wa-e7d32330:messenger.localhost";
 const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", displayName: "SMS USA (NY)", ownerId: owner };
 const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
 
-function relinkWith(logins, accountData = new Map(), delivered = () => true) {
-  const calls = { codes: 0, alerts: [], numbers: [] };
+function relinkWith(logins, accountData = new Map(), delivered = () => true, pressed = () => true) {
+  const calls = { codes: 0, alerts: [], numbers: [], presses: [] };
   const client = {
     ownAccountData: async type => structuredClone(accountData.get(type)),
     setOwnAccountData: async (type, content) => void accountData.set(type, structuredClone(content)),
@@ -64,10 +64,17 @@ function relinkWith(logins, accountData = new Map(), delivered = () => true) {
       throw new Error("no phone in tests");
     },
   };
+  const reviewWebhooks = {
+    press: async owner => {
+      calls.presses.push(owner);
+      return pressed();
+    },
+    forget: async () => {},
+  };
   const relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
     calls.alerts.push(text);
     return delivered();
-  });
+  }, reviewWebhooks);
   return { relink, calls, accountData };
 }
 
@@ -201,4 +208,61 @@ test("a banned number does not stop another number of the same inbox from relink
     await relink.check(now);
     assert.deepEqual(calls.numbers, ["+15550001111"]);
   }
+});
+
+test("a ban presses Request review through the phone's webhook until it goes through, then not again", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  let ok = false;
+  const { relink, calls } = relinkWith(logins, new Map(), () => true, () => ok);
+  await relink.check(now);
+  ok = true;
+  await relink.check(now);
+  await relink.check(now);
+  assert.deepEqual(calls.presses, [owner, owner]);
+  assert.equal(calls.codes, 0);
+});
+
+test("a restriction does not press Request review", async () => {
+  const restrictedUntil = new Date(now.getTime() + 3_600_000);
+  const { relink, calls } = relinkWith({ current: [loggedOut("wa-logged-out", { restrictedUntil })] });
+  await relink.check(now);
+  assert.deepEqual(calls.presses, []);
+});
+
+test("the phone saying the ban is lifted gets one pairing code, and a failed one is not retried by itself", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls, accountData } = relinkWith(logins);
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+  assert.equal(await relink.releaseBan(owner), true);
+  await relink.check(now);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls.numbers, ["+15550008834"]);
+  for (const hours of [1, 2, 24]) await relink.check(new Date(now.getTime() + hours * 3_600_000));
+  assert.equal(calls.codes, 1);
+  assert.equal(accountData.get("com.cirqle.team_messenger.whatsapp_holds").logins["15550008834"].relinkOnce, false);
+
+  assert.equal(await relink.releaseBan(owner), true);
+  await relink.check(new Date(now.getTime() + 25 * 3_600_000));
+  assert.equal(calls.codes, 2);
+});
+
+test("the phone saying the ban is lifted changes nothing when no number is banned", async () => {
+  const restrictedUntil = new Date(now.getTime() + 3_600_000);
+  const { relink, calls } = relinkWith({ current: [loggedOut("wa-logged-out", { restrictedUntil })] });
+  await relink.check(now);
+  assert.equal(await relink.releaseBan(owner), false);
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+});
+
+test("a hold stored before the webhook existed reads as not pressed and not released", async () => {
+  const accountData = new Map([
+    ["com.cirqle.team_messenger.whatsapp_holds", { logins: { "15550008834": { reason: "wa-main-device-gone", until: null, alerted: true } } }],
+  ]);
+  const { relink, calls } = relinkWith({ current: [loggedOut("wa-not-logged-in")] }, accountData);
+  await relink.check(now);
+  assert.deepEqual(calls.presses, [owner]);
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 0);
 });

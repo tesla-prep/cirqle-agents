@@ -577,7 +577,20 @@ Either way the monitoring chat hears once, from Cirqle Team Bot
 (`TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN`, `TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID`):
 check the ban on the phone and press Request review; an alert that did not go
 through is sent again on the next check. After the ban is lifted, connect the
-number again with a connection link from Directory. Holds and sent alerts are
+number again with a connection link from Directory, or let the phone do it:
+
+- `POST /relink/<token>/review-webhook`, the body a MacroDroid Webhook trigger
+  address (`https://trigger.macrodroid.com/<device id>/<identifier>`, nothing
+  else is taken): the phone registers it, kept in account data
+  `com.cirqle.team_messenger.whatsapp_review_webhooks` by account owner and
+  never shown. A ban then calls it once (again on the next check if it failed),
+  and the macro presses Request review.
+- `POST /relink/<token>/unbanned`: the phone saw «This account can now use
+  WhatsApp». Each banned number of the account gets one pairing code at the next
+  check; if it is not typed in, none comes until the phone calls again.
+  Answers `ok`, or nothing when no number is banned.
+
+The macros are in `deploy/team-messenger/whatsapp-relink-phone.md`. Holds and sent alerts are
 kept by login in the bot's account data `com.cirqle.team_messenger.whatsapp_holds`
 (`{"logins": {"<number>": {"reason", "until", "alerted"}}}`, `until` null for a ban), because after a
 restart the bridge only says `wa-not-logged-in`.

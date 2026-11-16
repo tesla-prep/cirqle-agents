@@ -85,3 +85,79 @@ Pointer location, затем нажмите на элемент и посмот�
 
 Если код не успели ввести, сервер повторит попытку через 5 минут, потом через
 15, потом раз в час.
+
+## Бан: Request review без человека
+
+Если WhatsApp забанит номер, сервер перестаёт присылать коды и пишет в чат
+мониторинга «Tesla - [Technical] AI Automation». С тремя макросами ниже телефон
+сам нажмёт Request review, подождёт проверку сколько нужно (час, сутки) и сам
+скажет серверу, что бан снят. После этого сервер один раз выдаёт код привязки, и
+его, как обычно, вводит макрос «WA relink».
+
+### Адреса
+
+`<ссылка>` — та же «Ссылка для телефона», что в макросе «WA relink».
+
+| Кто кого вызывает | Запрос | Тело | Ответ |
+| --- | --- | --- | --- |
+| телефон → сервер, один раз при настройке | POST `<ссылка>/review-webhook` | адрес Webhook-триггера из макроса «WA review», Content type `text/plain` | `ok`; 400 — это не адрес MacroDroid |
+| сервер → телефон, при бане, один раз | GET адреса Webhook-триггера, без параметров | — | — |
+| телефон → сервер, когда бан снят | POST `<ссылка>/unbanned` | пусто | `ok` — в течение минуты будет код; пусто — номер не забанен |
+
+Адрес Webhook-триггера содержит ID устройства MacroDroid. Никуда, кроме
+`<ссылка>/review-webhook`, его не отправляйте. Сервер принимает только адреса
+`https://trigger.macrodroid.com/<ID устройства>/<имя>`. Переустановили MacroDroid —
+ID сменился, зарегистрируйте адрес заново.
+
+### Макрос «WA review»
+
+**Trigger:** Webhook, имя `request-review`. Скопируйте адрес триггера (Copy URL).
+
+**Actions:**
+
+1. Screen On.
+2. Wait → 2 секунды.
+3. Launch Application → WhatsApp, режим Force new.
+4. Wait → 4 секунды.
+5. UI Interaction → Click по тексту «Request review».
+6. Wait → 3 секунды.
+7. Если появилась кнопка «Submit» (бывает с полем «Tell us more (optional)»):
+   UI Interaction → Click по тексту «Submit».
+8. Macro Enable/Disable → включить «WA review wait».
+
+Экран бана бывает только при бане, поэтому кнопки здесь задаются текстом, а не
+через Identify in app.
+
+### Макрос «WA review wait»
+
+Выключен, его включает «WA review».
+
+**Trigger:** Regular Interval, 30 минут.
+
+**Actions:** Screen On → Wait 2 секунды → Launch Application → WhatsApp, режим
+Force new.
+
+### Макрос «WA unbanned»
+
+**Trigger:** Screen Content → текст «This account can now use WhatsApp», приложение
+WhatsApp.
+
+**Actions:**
+
+1. HTTP Request: POST, адрес `<ссылка>/unbanned`, без тела, включить «Block next
+   actions until complete».
+2. Macro Enable/Disable → выключить «WA review wait».
+
+### Регистрация вебхука
+
+Один раз, после того как создан «WA review»: макрос без триггера с одним
+действием HTTP Request — POST, адрес `<ссылка>/review-webhook`, Content type
+`text/plain`, тело — адрес Webhook-триггера. Запустите его кнопкой Test и проверьте,
+что ответ `ok`.
+
+### После разбана
+
+WhatsApp сначала просит заново подтвердить номер кодом из SMS. Пока номер не
+подтверждён, код привязки не введётся. Сервер выдаёт один код на каждый вызов
+`/unbanned` и сам больше не пытается. Если номер подтвердили позже, а в Directory
+он так и не «подключён», запустите HTTP Request из «WA unbanned» ещё раз кнопкой Test.
