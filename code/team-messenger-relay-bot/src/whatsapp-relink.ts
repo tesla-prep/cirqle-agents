@@ -86,7 +86,8 @@ export class WhatsAppRelink {
 
   /**
    * The phone saw WhatsApp lift the ban: the account's banned numbers are
-   * relinked from the next check on. False when none of them is held for a ban.
+   * relinked from the next check on, then with the usual pauses, however often
+   * the phone repeats it. False when none of them is held for a ban.
    */
   async releaseBan(owner: MatrixUserId): Promise<boolean> {
     const holds = await this.loadHolds();
@@ -95,7 +96,10 @@ export class WhatsAppRelink {
       return hold?.until === null ? [hold] : [];
     });
     if (banned.length === 0) return false;
-    for (const hold of banned) hold.released = true;
+    const fresh = banned.filter(hold => !hold.released);
+    if (fresh.length === 0) return true;
+    for (const hold of fresh) hold.released = true;
+    // Only the first signal starts at once; a repeat keeps the running attempt and its pause.
     if (!this.isRelinking(owner)) this.attempts.delete(owner);
     await this.saveHolds(holds);
     return true;

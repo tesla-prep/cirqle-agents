@@ -271,3 +271,31 @@ test("the phone reports an unban with POST on its own signed relink address", as
   assert.equal((await fetch(`${base}${token}/unbanned`)).status, 404);
   assert.equal(released.length, 2);
 });
+
+test("the phone repeating POST /unbanned keeps the pause of a failed attempt", async t => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls } = relinkWith(logins);
+  const server = startConnectionServer({
+    host: "127.0.0.1",
+    port: 0,
+    serverName: "messenger.localhost",
+    connectionSecret: secret,
+    relink,
+    telegramNumbers: {},
+  });
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const unbanned = `http://127.0.0.1:${server.address().port}/relink/${createRelinkToken("wa-e7d32330", secret)}/unbanned`;
+
+  await relink.check(now);
+  assert.equal(await (await fetch(unbanned, { method: "POST" })).text(), "ok");
+  await relink.check(now);
+  await settle();
+  assert.equal(calls.codes, 1);
+
+  assert.equal(await (await fetch(unbanned, { method: "POST" })).text(), "ok");
+  await relink.check(new Date(Date.now() + 60_000));
+  assert.equal(calls.codes, 1);
+  await relink.check(new Date(Date.now() + 6 * 60_000));
+  assert.equal(calls.codes, 2);
+});
