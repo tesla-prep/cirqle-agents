@@ -569,7 +569,7 @@ restrictions, which the bridge reports in the login's state:
 
 | Bridge reports | WhatsApp | The bot |
 | --- | --- | --- |
-| `wa-temporary-ban` (402), `wa-main-device-gone` (403), `wa-unknown-logout` (406) | banned the number, or WhatsApp was logged out on the phone (403 is also a phone switch) | asks for no more codes; once the login connects again, relinks as before |
+| `wa-temporary-ban` (402), `wa-main-device-gone` (403), `wa-unknown-logout` (406) | banned the number, or WhatsApp was logged out on the phone (403 is also a phone switch) | asks for no more codes; once the bridge reports the login `CONNECTED` again, relinks as before |
 | `info.reachout_timelock_until` in the future | restricts the number: no new chats, linked devices may stop | asks for no codes until then |
 | `wa-logged-out` (401) and anything else | unlinked the device | relinks |
 

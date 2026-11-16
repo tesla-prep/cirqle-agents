@@ -48,7 +48,7 @@ const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", disp
 const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
 
 function relinkWith(logins, accountData = new Map(), delivered = () => true) {
-  const calls = { codes: 0, alerts: [] };
+  const calls = { codes: 0, alerts: [], numbers: [] };
   const client = {
     ownAccountData: async type => structuredClone(accountData.get(type)),
     setOwnAccountData: async (type, content) => void accountData.set(type, structuredClone(content)),
@@ -57,6 +57,10 @@ function relinkWith(logins, accountData = new Map(), delivered = () => true) {
     logins: async () => logins.current,
     startLogin: async () => {
       calls.codes += 1;
+      return { login_id: "relink", step_id: "phone", type: "user_input" };
+    },
+    continueLogin: async (_owner, _step, input) => {
+      calls.numbers.push(input.phone_number);
       throw new Error("no phone in tests");
     },
   };
@@ -157,4 +161,44 @@ test("a later restriction does not cut a ban short", async () => {
   await relink.check(until);
   assert.equal(calls.codes, 0);
   assert.equal(calls.alerts.length, 1);
+});
+
+test("an alert that did not go through goes once the stack restarted and the bridge forgot the ban", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const first = relinkWith(logins, new Map(), () => false);
+  await first.relink.check(now);
+  logins.current = [loggedOut("wa-not-logged-in")];
+  const restarted = relinkWith(logins, first.accountData);
+  await restarted.relink.check(now);
+  await restarted.relink.check(now);
+  assert.equal(restarted.calls.alerts.length, 1);
+  assert.match(restarted.calls.alerts[0], /WhatsApp вышел на телефоне/);
+  assert.equal(restarted.calls.codes, 0);
+});
+
+test("a temporary ban is not lifted by connecting or an error, only by CONNECTED", async () => {
+  const logins = { current: [loggedOut("wa-temporary-ban")] };
+  const { relink, calls, accountData } = relinkWith(logins);
+  await relink.check(now);
+  for (const state of ["CONNECTING", "UNKNOWN_ERROR"]) {
+    logins.current = [{ ...loggedOut("wa-connection-failed"), loggedOut: false, state }];
+    await relink.check(now);
+  }
+  logins.current = [loggedOut("wa-temporary-ban")];
+  await relink.check(now);
+  assert.equal(calls.alerts.length, 1);
+  assert.equal(calls.codes, 0);
+  logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
+  await relink.check(now);
+  assert.deepEqual(accountData.get("com.cirqle.team_messenger.whatsapp_holds"), { logins: {} });
+});
+
+test("a banned number does not stop another number of the same inbox from relinking, in either order", async () => {
+  const banned = loggedOut("wa-main-device-gone");
+  const unlinked = { ...loggedOut("wa-logged-out"), id: "15550001111", name: "+15550001111" };
+  for (const order of [[banned, unlinked], [unlinked, banned]]) {
+    const { relink, calls } = relinkWith({ current: order });
+    await relink.check(now);
+    assert.deepEqual(calls.numbers, ["+15550001111"]);
+  }
 });

@@ -46,13 +46,13 @@ export class WhatsAppRelink {
       const logins = await this.provisioning.logins(account.ownerId);
       for (const login of logins) await this.updateHold(holds, account, login, now);
       // Another number connected through the same account does not stop the old one coming back.
-      const login = logins.find(entry => entry.loggedOut);
+      const login = logins.find(entry => entry.loggedOut && !holds.has(entry.id));
       const attempt = this.attempts.get(account.ownerId);
       if (!login?.loggedOut) {
         this.attempts.delete(account.ownerId);
         continue;
       }
-      if (holds.has(login.id) || !relinkDue(attempt, now)) continue;
+      if (!relinkDue(attempt, now)) continue;
       void this.relink(account.ownerId, `+${login.id}`, attempt?.failures ?? 0);
     }
   }
@@ -81,27 +81,28 @@ export class WhatsAppRelink {
   }
 
   /**
-   * A ban holds the login until it connects again, a restriction until it ends;
-   * a ban is never shortened by a later restriction. The alert is marked sent only
-   * once delivered, so a failed one goes again on the next check.
+   * A ban holds the login until the bridge reports it CONNECTED again (connecting
+   * or an error proves nothing), a restriction until it ends; a ban is never
+   * shortened by a later restriction. The alert is marked sent only once
+   * delivered, so a failed one goes again on the next check, even after the
+   * bridge has forgotten the ban.
    */
   private async updateHold(holds: Map<string, Hold>, account: ConnectedAccount, login: BridgeLogin, now: Date): Promise<void> {
     const block = whatsAppBlock(login, now);
     let hold = holds.get(login.id);
-    if (!block) {
-      if (hold && (!login.loggedOut || hold.until !== null)) {
-        holds.delete(login.id);
+    if (block) {
+      const until = block.until?.toISOString() ?? null;
+      if (!hold || (hold.until !== null && hold.until !== until)) {
+        hold = { reason: block.reason, until, alerted: false };
+        holds.set(login.id, hold);
         await this.saveHolds(holds);
       }
+    } else if (hold && (hold.until !== null || login.state === "CONNECTED")) {
+      holds.delete(login.id);
+      await this.saveHolds(holds);
       return;
     }
-    const until = block.until?.toISOString() ?? null;
-    if (!hold || (hold.until !== null && hold.until !== until)) {
-      hold = { reason: block.reason, until, alerted: false };
-      holds.set(login.id, hold);
-      await this.saveHolds(holds);
-    }
-    if (hold.alerted || !(await this.alert(blockAlert(account, login, hold)))) return;
+    if (!hold || hold.alerted || !(await this.alert(blockAlert(account, login, hold)))) return;
     hold.alerted = true;
     await this.saveHolds(holds);
   }
