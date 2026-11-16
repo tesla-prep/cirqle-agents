@@ -13,7 +13,6 @@ import type { TelegramNumberPool } from "../telegram-numbers/telegram-number-poo
 import { staffUserId, type TeamStaffRegistry } from "../team-staff-registry.js";
 import { readWhatsAppLidPhones } from "../whatsapp-lid-phones.js";
 import { createRelinkToken, readRelinkToken, type WhatsAppRelink } from "../whatsapp-relink.js";
-import { reviewWebhookUrl, type WhatsAppReviewWebhooks } from "../whatsapp-review-webhooks.js";
 import {
   accountNamePattern,
   accountOwnerId,
@@ -54,7 +53,6 @@ export interface ConnectionServerOptions {
   /** Called when the bridge logs an account in through the page. */
   onConnected: (owner: MatrixUserId) => void;
   relink: WhatsAppRelink;
-  reviewWebhooks: WhatsAppReviewWebhooks;
   telegramNumbers: TelegramNumberPool;
   /** Directory's Delete of an inbox that is not connected (inbox-deletion.ts). */
   deletion: InboxDeletion;
@@ -81,7 +79,7 @@ export interface ConnectionServerOptions {
  *   /api/staff...      Directory (bearer token): who may sign in to the messenger
  *   /api/inboxes...    Directory (bearer token): who reads which account, and which go to Respond.io (inbox-reader-routes.ts)
  *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing;
- *                      …/review-webhook registers its Request review webhook, …/unbanned says the ban is lifted
+ *                      POST …/unbanned: WhatsApp lifted the number's ban
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
  *   /api/contacts/fill-from-chats  the admin token, by hand at rollout: the shared contact book's first fill
@@ -120,9 +118,17 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       await handleAdminApi(request, response, path);
       return;
     }
-    const relinkRoute = path.match(/^\/relink\/([A-Za-z0-9_.-]+)(\/review-webhook|\/unbanned)?$/);
+    const relinkRoute = path.match(/^\/relink\/([A-Za-z0-9_.-]+)(\/unbanned)?$/);
     if (relinkRoute?.[1] && request.method === (relinkRoute[2] ? "POST" : "GET")) {
-      await handleRelinkPhone(request, response, relinkRoute[1], relinkRoute[2], options);
+      const accountName = readRelinkToken(relinkRoute[1], options.connectionSecret);
+      if (!accountName) {
+        send(response, 404, "text/plain; charset=utf-8", "");
+        return;
+      }
+      const owner = ownerOf("whatsapp", accountName);
+      // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
+      const answer = relinkRoute[2] ? ((await options.relink.releaseBan(owner)) ? "ok" : "") : (options.relink.pendingCode(owner) ?? "");
+      send(response, 200, "text/plain; charset=utf-8", answer);
       return;
     }
     const teacherRoute = path.match(/^\/teacher\/([A-Za-z0-9_.-]+)(\/status|\/start)?$/);
@@ -316,43 +322,6 @@ async function handleStaffApi(request: IncomingMessage, response: ServerResponse
   options.onStaffChanged(userId, granted);
   sendJson(response, 200, { granted });
   return true;
-}
-
-/**
- * The WhatsApp phone's macro, on its signed relink address. Answers are plain
- * text so MacroDroid can keep them in a variable: GET gives the pairing code or
- * nothing; POST …/review-webhook with the MacroDroid webhook address as the body
- * gives "ok"; POST …/unbanned gives "ok", or nothing when no number of the account is banned.
- */
-async function handleRelinkPhone(
-  request: IncomingMessage,
-  response: ServerResponse,
-  token: string,
-  action: string | undefined,
-  options: ConnectionServerOptions,
-): Promise<void> {
-  const text = "text/plain; charset=utf-8";
-  const accountName = readRelinkToken(token, options.connectionSecret);
-  if (!accountName) {
-    send(response, 404, text, "");
-    return;
-  }
-  const owner = accountOwnerId("whatsapp", accountName, options.serverName);
-  if (!action) {
-    send(response, 200, text, options.relink.pendingCode(owner) ?? "");
-    return;
-  }
-  if (action === "/unbanned") {
-    send(response, 200, text, (await options.relink.releaseBan(owner)) ? "ok" : "");
-    return;
-  }
-  const url = reviewWebhookUrl(await readBody(request));
-  if (!url) {
-    send(response, 400, text, "not a MacroDroid webhook address (https://trigger.macrodroid.com/<device id>/<identifier>)");
-    return;
-  }
-  await options.reviewWebhooks.set(owner, url);
-  send(response, 200, text, "ok");
 }
 
 /** Directory's list of accounts, a WhatsApp relink link, and Delete (admin token checked by the caller). Returns false for any other path. */
