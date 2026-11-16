@@ -111,7 +111,7 @@ function messenger() {
   const staff = new TeamStaffRegistry(client, new Set());
   const registry = new ConnectedAccountRegistry(client, server);
   const readers = new InboxReaderRegistry(client, staff);
-  const relink = new WhatsAppRelink(registry, bridge);
+  const relink = new WhatsAppRelink(registry, bridge, async () => {});
   const telegramNumbers = new TelegramNumberPool({
     records: new TelegramNumberRecords(client),
     accounts: registry,

@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readConnectionToken } from "../dist/account-connection/connection-link.js";
-import { codeDue, createRelinkToken, readRelinkToken, relinkBackoffMs, relinkDue } from "../dist/whatsapp-relink.js";
+import {
+  WhatsAppRelink,
+  codeDue,
+  createRelinkToken,
+  readRelinkToken,
+  relinkBackoffMs,
+  relinkDue,
+  whatsAppBlock,
+} from "../dist/whatsapp-relink.js";
 
 const secret = "s".repeat(40);
 const now = new Date("2026-10-07T12:00:00Z");
@@ -33,4 +41,71 @@ test("a pairing code handed to the phone is held back for three minutes", () => 
   assert.equal(codeDue(undefined, now), true);
   assert.equal(codeDue(new Date(now.getTime() - 60_000), now), false);
   assert.equal(codeDue(new Date(now.getTime() - 180_000), now), true);
+});
+
+const owner = "@account_whatsapp_wa-e7d32330:messenger.localhost";
+const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", displayName: "SMS USA (NY)", ownerId: owner };
+const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
+
+function relinkWith(logins) {
+  const calls = { codes: 0, alerts: [] };
+  const provisioning = {
+    logins: async () => logins.current,
+    startLogin: async () => {
+      calls.codes += 1;
+      throw new Error("no phone in tests");
+    },
+  };
+  const relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, async text => void calls.alerts.push(text));
+  return { relink, calls };
+}
+
+test("a ban, a locked phone or an unexplained logout is a ban; an unlinked device is not", () => {
+  for (const error of ["wa-temporary-ban", "wa-main-device-gone", "wa-unknown-logout"]) {
+    assert.equal(whatsAppBlock(loggedOut(error), now)?.reason, error);
+  }
+  assert.equal(whatsAppBlock(loggedOut("wa-logged-out"), now), undefined);
+  assert.equal(whatsAppBlock({ ...loggedOut("wa-main-device-gone"), loggedOut: false }, now), undefined);
+});
+
+test("a restriction holds relinking until it ends", () => {
+  const until = new Date(now.getTime() + 3_600_000);
+  assert.deepEqual(whatsAppBlock(loggedOut("wa-logged-out", { restrictedUntil: until }), now), { reason: "restricted", until });
+  assert.equal(whatsAppBlock(loggedOut("wa-logged-out", { restrictedUntil: new Date(now.getTime() - 1) }), now), undefined);
+});
+
+test("a banned number gets no pairing codes and one alert, until it connects again", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls } = relinkWith(logins);
+  await relink.check(now);
+  await relink.check(new Date(now.getTime() + 86_400_000));
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 1);
+  assert.match(calls.alerts[0], /SMS USA \(NY\).*…8834.*Request review/);
+  assert.doesNotMatch(calls.alerts[0], /15550008834/);
+
+  logins.current = [loggedOut("wa-not-logged-in")];
+  await relink.check(new Date(now.getTime() + 2 * 86_400_000));
+  assert.equal(calls.codes, 0, "a bridge restart does not lift the hold");
+
+  logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
+  await relink.check(now);
+  logins.current = [loggedOut("wa-logged-out")];
+  await relink.check(now);
+  assert.equal(calls.codes, 1);
+  assert.equal(calls.alerts.length, 1);
+});
+
+test("a restricted number is told once, connected or not, and relinked once the restriction ends", async () => {
+  const until = new Date(now.getTime() + 3_600_000);
+  const logins = { current: [{ ...loggedOut(undefined, { restrictedUntil: until }), loggedOut: false, state: "CONNECTED" }] };
+  const { relink, calls } = relinkWith(logins);
+  await relink.check(now);
+  logins.current = [loggedOut("wa-logged-out", { restrictedUntil: until })];
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 1);
+  assert.match(calls.alerts[0], /до 2026-10-07 13:00 UTC/);
+  await relink.check(until);
+  assert.equal(calls.codes, 1);
 });

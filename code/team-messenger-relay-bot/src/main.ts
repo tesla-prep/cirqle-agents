@@ -11,6 +11,7 @@ import { InboxDeletion } from "./inbox-deletion.js";
 import { InboxReaderRegistry } from "./inbox-readers.js";
 import { learningCenterReaderId, registerLearningCenterAppservice } from "./learning-center-appservice.js";
 import { MatrixAppserviceClient } from "./matrix-client.js";
+import { monitoringAlert } from "./monitoring-alert.js";
 import { openRespondIoChat } from "./respond-io-chats.js";
 import { RespondIoInboxRegistry, respondIoReaderId } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
@@ -50,7 +51,7 @@ const provisioning = {
     configuration.bridgeProvisioning.whatsapp.secret,
   ),
 };
-const relink = new WhatsAppRelink(registry, provisioning.whatsapp);
+const relink = new WhatsAppRelink(registry, provisioning.whatsapp, monitoringAlert(configuration.alertTelegram));
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
 // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
 const staffClient = new MatrixAppserviceClient(
