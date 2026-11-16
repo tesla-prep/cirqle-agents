@@ -223,8 +223,9 @@ function blockAlert(account: ConnectedAccount, login: BridgeLogin, hold: Hold): 
     );
   }
   return (
-    `${number}: ${banErrors[hold.reason]}. Проверь бан на телефоне, нажми Request review. ` +
-    "Коды для привязки больше не запрашиваю; после разбана подключи номер заново ссылкой из Directory."
+    `${number}: ${banErrors[hold.reason]}. Коды для привязки не запрашиваю. Телефон сам нажмёт Request review, ` +
+    "а после разбана сообщит об этом, и номер подключится сам. Если за 24 часа не подключился — проверь бан на телефоне, " +
+    "нажми Request review, после разбана подключи номер ссылкой из Directory."
   );
 }
 
