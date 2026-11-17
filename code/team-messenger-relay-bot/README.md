@@ -576,8 +576,12 @@ restrictions, which the bridge reports in the login's state:
 Either way the monitoring chat hears once, from Cirqle Team Bot
 (`TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN`, `TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID`):
 check the ban on the phone and press Request review; an alert that did not go
-through is sent again on the next check. After the ban is lifted, connect the
-number again with a connection link from Directory. Holds and sent alerts are
+through is sent again on the next check. Once the ban is lifted, the phone's
+macro says so with `POST /relink/<token>/unbanned` (no body; answers `ok`, or
+nothing when no number of the account is banned), and the number is relinked as
+usual, backoff included, until the bridge reports it `CONNECTED`: WhatsApp may
+first ask to verify the number by SMS. Without the phone, connect it again with
+a connection link from Directory. Holds and sent alerts are
 kept by login in the bot's account data `com.cirqle.team_messenger.whatsapp_holds`
 (`{"logins": {"<number>": {"reason", "until", "alerted"}}}`, `until` null for a ban), because after a
 restart the bridge only says `wa-not-logged-in`.

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readConnectionToken } from "../dist/account-connection/connection-link.js";
+import { startConnectionServer } from "../dist/account-connection/connection-server.js";
 import {
   WhatsAppRelink,
   codeDue,
@@ -201,4 +202,100 @@ test("a banned number does not stop another number of the same inbox from relink
     await relink.check(now);
     assert.deepEqual(calls.numbers, ["+15550001111"]);
   }
+});
+
+const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("no codes for a ban until the phone says it is lifted, then the usual relinking until CONNECTED", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls, accountData } = relinkWith(logins);
+  await relink.check(now);
+  await relink.check(new Date(now.getTime() + 86_400_000));
+  assert.equal(calls.codes, 0);
+
+  assert.equal(await relink.releaseBan(owner), true);
+  await relink.check(now);
+  await settle();
+  assert.deepEqual(calls.numbers, ["+15550008834"]);
+  await relink.check(new Date(Date.now() + 60_000));
+  assert.equal(calls.codes, 1, "a failed code waits out the usual pause");
+  await relink.check(new Date(Date.now() + 6 * 60_000));
+  assert.equal(calls.codes, 2, "and is asked for again, as WhatsApp may first want the number verified by SMS");
+
+  logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
+  await relink.check(now);
+  assert.deepEqual(accountData.get("com.cirqle.team_messenger.whatsapp_holds"), { logins: {} });
+});
+
+test("the phone saying the ban is lifted changes nothing when no number is banned", async () => {
+  const restrictedUntil = new Date(now.getTime() + 3_600_000);
+  const { relink, calls } = relinkWith({ current: [loggedOut("wa-logged-out", { restrictedUntil })] });
+  await relink.check(now);
+  assert.equal(await relink.releaseBan(owner), false);
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+});
+
+test("a hold stored before the phone could report an unban stays held", async () => {
+  const accountData = new Map([
+    ["com.cirqle.team_messenger.whatsapp_holds", { logins: { "15550008834": { reason: "wa-main-device-gone", until: null, alerted: true } } }],
+  ]);
+  const { relink, calls } = relinkWith({ current: [loggedOut("wa-not-logged-in")] }, accountData);
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 0);
+});
+
+test("the phone reports an unban with POST on its own signed relink address", async t => {
+  const released = [];
+  const server = startConnectionServer({
+    host: "127.0.0.1",
+    port: 0,
+    serverName: "messenger.localhost",
+    connectionSecret: secret,
+    relink: { pendingCode: () => undefined, releaseBan: async who => (released.push(who), released.length === 1) },
+    telegramNumbers: {},
+  });
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const base = `http://127.0.0.1:${server.address().port}/relink/`;
+  const token = createRelinkToken("wa-e7d32330", secret);
+
+  const first = await fetch(`${base}${token}/unbanned`, { method: "POST" });
+  assert.equal(first.status, 200);
+  assert.equal(await first.text(), "ok");
+  assert.equal(await (await fetch(`${base}${token}/unbanned`, { method: "POST" })).text(), "");
+  assert.deepEqual(released, [owner, owner]);
+
+  assert.equal((await fetch(`${base}${createRelinkToken("wa-e7d32330", "x".repeat(40))}/unbanned`, { method: "POST" })).status, 404);
+  assert.equal((await fetch(`${base}${token}/unbanned`)).status, 404);
+  assert.equal(released.length, 2);
+});
+
+test("the phone repeating POST /unbanned keeps the pause of a failed attempt", async t => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls } = relinkWith(logins);
+  const server = startConnectionServer({
+    host: "127.0.0.1",
+    port: 0,
+    serverName: "messenger.localhost",
+    connectionSecret: secret,
+    relink,
+    telegramNumbers: {},
+  });
+  t.after(() => server.close());
+  await new Promise(resolve => server.once("listening", resolve));
+  const unbanned = `http://127.0.0.1:${server.address().port}/relink/${createRelinkToken("wa-e7d32330", secret)}/unbanned`;
+
+  await relink.check(now);
+  assert.equal(await (await fetch(unbanned, { method: "POST" })).text(), "ok");
+  await relink.check(now);
+  await settle();
+  assert.equal(calls.codes, 1);
+
+  assert.equal(await (await fetch(unbanned, { method: "POST" })).text(), "ok");
+  await relink.check(new Date(Date.now() + 60_000));
+  assert.equal(calls.codes, 1);
+  await relink.check(new Date(Date.now() + 6 * 60_000));
+  assert.equal(calls.codes, 2);
 });

@@ -85,3 +85,25 @@ Pointer location, затем нажмите на элемент и посмот�
 
 Если код не успели ввести, сервер повторит попытку через 5 минут, потом через
 15, потом раз в час.
+
+## После бана
+
+Если WhatsApp забанил номер, сервер не присылает коды и пишет в чат мониторинга.
+Дальше телефон всё делает сам: в тот же макрос «WA relink» добавьте три триггера.
+
+- **Regular Interval, 30 минут** → Launch Application → WhatsApp, режим Force new
+  (чтобы экран бана или разбана вообще появился).
+- **Screen Content «This account can't use WhatsApp»** (приложение WhatsApp) →
+  UI Interaction → Click по тексту «Request review».
+- **Screen Content «This account can now use WhatsApp»** (приложение WhatsApp) →
+  HTTP Request: метод POST, адрес — ссылка для телефона и в конце `/unbanned`
+  (`<ссылка>/unbanned`), без тела и параметров, «Block next actions until complete».
+
+Ветки разводите через If → Trigger Fired. Шаги 1–20 из «Макрос MacroDroid» не
+меняйте: они уходят под If → Trigger Fired «Regular Interval, 1 минута», а
+действия трёх новых триггеров — каждое под своё If → Trigger Fired.
+
+Ответы на `/unbanned`: `ok` — с ближайшей минуты сервер снова присылает коды,
+как обычно, пока номер не подключится (WhatsApp может сначала попросить
+подтвердить номер по SMS); пустой ответ — сервер не считает номер забаненным;
+404 — ссылка неверная.

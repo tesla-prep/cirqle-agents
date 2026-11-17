@@ -21,10 +21,14 @@ import { accountNamePattern, type ConnectedAccount, type MatrixUserId } from "./
  *
  * A number WhatsApp banned is not relinked at all, and one it restricts not
  * before the restriction ends: the monitoring chat is told once, so that someone
- * presses Request review on the phone. After the ban is lifted the number is
- * connected again by hand, with a connection link from Directory. Holds are
- * kept in the relay bot's account data, because after a restart the bridge
- * no longer says why a login logged out.
+ * presses Request review on the phone. Once the ban is lifted, the phone says so
+ * on its relink address (POST /relink/<token>/unbanned, sent by its macro on
+ * «This account can now use WhatsApp»), and the number is relinked as usual,
+ * backoff included, until the bridge reports it CONNECTED; WhatsApp may first ask
+ * to verify the number by SMS. Without the phone it is connected again by hand,
+ * with a connection link from Directory. Holds are kept in the relay bot's
+ * account data, because after a restart the bridge no longer says why a login
+ * logged out.
  */
 export class WhatsAppRelink {
   private readonly attempts = new Map<MatrixUserId, RelinkAttempt>();
@@ -46,7 +50,7 @@ export class WhatsAppRelink {
       const logins = await this.provisioning.logins(account.ownerId);
       for (const login of logins) await this.updateHold(holds, account, login, now);
       // Another number connected through the same account does not stop the old one coming back.
-      const login = logins.find(entry => entry.loggedOut && !holds.has(entry.id));
+      const login = logins.find(entry => entry.loggedOut && (holds.get(entry.id)?.released ?? true));
       const attempt = this.attempts.get(account.ownerId);
       if (!login?.loggedOut) {
         this.attempts.delete(account.ownerId);
@@ -81,6 +85,27 @@ export class WhatsAppRelink {
   }
 
   /**
+   * The phone saw WhatsApp lift the ban: the account's banned numbers are
+   * relinked from the next check on, then with the usual pauses, however often
+   * the phone repeats it. False when none of them is held for a ban.
+   */
+  async releaseBan(owner: MatrixUserId): Promise<boolean> {
+    const holds = await this.loadHolds();
+    const banned = (await this.provisioning.logins(owner)).flatMap(login => {
+      const hold = holds.get(login.id);
+      return hold?.until === null ? [hold] : [];
+    });
+    if (banned.length === 0) return false;
+    const fresh = banned.filter(hold => !hold.released);
+    if (fresh.length === 0) return true;
+    for (const hold of fresh) hold.released = true;
+    // Only the first signal starts at once; a repeat keeps the running attempt and its pause.
+    if (!this.isRelinking(owner)) this.attempts.delete(owner);
+    await this.saveHolds(holds);
+    return true;
+  }
+
+  /**
    * A ban holds the login until the bridge reports it CONNECTED again (connecting
    * or an error proves nothing), a restriction until it ends; a ban is never
    * shortened by a later restriction. The alert is marked sent only once
@@ -93,7 +118,7 @@ export class WhatsAppRelink {
     if (block) {
       const until = block.until?.toISOString() ?? null;
       if (!hold || (hold.until !== null && hold.until !== until)) {
-        hold = { reason: block.reason, until, alerted: false };
+        hold = { reason: block.reason, until, alerted: false, released: false };
         holds.set(login.id, hold);
         await this.saveHolds(holds);
       }
@@ -174,6 +199,8 @@ const holdSchema = z.object({
   /** When a restriction ends (ISO time); null for a ban. */
   until: z.string().nullable(),
   alerted: z.boolean(),
+  /** The phone reported the ban lifted: relink as usual until CONNECTED. */
+  released: z.boolean().default(false),
 });
 const holdsSchema = z.object({ logins: z.record(z.string(), holdSchema) });
 type Hold = z.infer<typeof holdSchema>;
@@ -196,8 +223,9 @@ function blockAlert(account: ConnectedAccount, login: BridgeLogin, hold: Hold): 
     );
   }
   return (
-    `${number}: ${banErrors[hold.reason]}. Проверь бан на телефоне, нажми Request review. ` +
-    "Коды для привязки больше не запрашиваю; после разбана подключи номер заново ссылкой из Directory."
+    `${number}: ${banErrors[hold.reason]}. Коды для привязки не запрашиваю. Телефон сам нажмёт Request review, ` +
+    "а после разбана сообщит об этом, и номер подключится сам. Если за 24 часа не подключился — проверь бан на телефоне, " +
+    "нажми Request review, после разбана подключи номер ссылкой из Directory."
   );
 }
 

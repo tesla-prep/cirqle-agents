@@ -78,7 +78,8 @@ export interface ConnectionServerOptions {
  *   /api/accounts...   Directory (bearer token): issue links, read status, disconnect, delete
  *   /api/staff...      Directory (bearer token): who may sign in to the messenger
  *   /api/inboxes...    Directory (bearer token): who reads which account, and which go to Respond.io (inbox-reader-routes.ts)
- *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing
+ *   /relink/<token>    the WhatsApp phone's macro: the pairing code to type in, or nothing;
+ *                      POST …/unbanned: WhatsApp lifted the number's ban
  *   /teacher/<token>   public page: a teacher signs in to the Telegram number issued to them
  *   /api/telegram/...  Directory (bearer token): the teacher number pool (telegram-number-routes.ts)
  *   /api/contacts/fill-from-chats  the admin token, by hand at rollout: the shared contact book's first fill
@@ -117,17 +118,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
       await handleAdminApi(request, response, path);
       return;
     }
-    const relinkToken = path.match(/^\/relink\/([A-Za-z0-9_.-]+)$/)?.[1];
-    if (relinkToken && request.method === "GET") {
-      const accountName = readRelinkToken(relinkToken, options.connectionSecret);
-      if (!accountName) {
-        send(response, 404, "text/plain; charset=utf-8", "");
-        return;
-      }
-      // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
-      send(response, 200, "text/plain; charset=utf-8", options.relink.pendingCode(ownerOf("whatsapp", accountName)) ?? "");
-      return;
-    }
+    if (await handleRelinkPhone(request, response, path, options)) return;
     const teacherRoute = path.match(/^\/teacher\/([A-Za-z0-9_.-]+)(\/status|\/start)?$/);
     if (teacherRoute?.[1]) {
       await handleTeacherSignIn(request, response, teacherRoute[1], teacherRoute[2], telegramNumberRoutes);
@@ -318,6 +309,26 @@ async function handleStaffApi(request: IncomingMessage, response: ServerResponse
   console.log(`${userId} ${granted ? "granted" : "revoked"} by Directory`);
   options.onStaffChanged(userId, granted);
   sendJson(response, 200, { granted });
+  return true;
+}
+
+/**
+ * The WhatsApp phone's macro on its signed relink address: GET gives the pairing
+ * code or nothing, POST …/unbanned says WhatsApp lifted the ban. Returns false
+ * for any other path or method.
+ */
+async function handleRelinkPhone(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<boolean> {
+  const relinkRoute = path.match(/^\/relink\/([A-Za-z0-9_.-]+)(\/unbanned)?$/);
+  if (!relinkRoute?.[1] || request.method !== (relinkRoute[2] ? "POST" : "GET")) return false;
+  const accountName = readRelinkToken(relinkRoute[1], options.connectionSecret);
+  if (!accountName) {
+    send(response, 404, "text/plain; charset=utf-8", "");
+    return true;
+  }
+  const owner = accountOwnerId("whatsapp", accountName, options.serverName);
+  // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
+  const answer = relinkRoute[2] ? ((await options.relink.releaseBan(owner)) ? "ok" : "") : (options.relink.pendingCode(owner) ?? "");
+  send(response, 200, "text/plain; charset=utf-8", answer);
   return true;
 }
 
