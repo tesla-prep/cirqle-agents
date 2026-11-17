@@ -563,6 +563,25 @@ login logged out ──> phone-number login for +<login id> ──> 8-character 
 - `GET /api/accounts` reports `connectedAs: null` for a logged-out login and
   `relinking: true` while a code is waiting for the phone.
 
+A ban is not relinked: pairing codes for a banned number only fail, hour after
+hour. The bridge's error for the logout tells it apart, as do WhatsApp's
+restrictions, which the bridge reports in the login's state:
+
+| Bridge reports | WhatsApp | The bot |
+| --- | --- | --- |
+| `wa-temporary-ban` (402), `wa-main-device-gone` (403), `wa-unknown-logout` (406) | banned the number, or WhatsApp was logged out on the phone (403 is also a phone switch) | asks for no more codes; once the bridge reports the login `CONNECTED` again, relinks as before |
+| `info.reachout_timelock_until` in the future | restricts the number: no new chats, linked devices may stop | asks for no codes until then |
+| `wa-logged-out` (401) and anything else | unlinked the device | relinks |
+
+Either way the monitoring chat hears once, from Cirqle Team Bot
+(`TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN`, `TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID`):
+check the ban on the phone and press Request review; an alert that did not go
+through is sent again on the next check. After the ban is lifted, connect the
+number again with a connection link from Directory. Holds and sent alerts are
+kept by login in the bot's account data `com.cirqle.team_messenger.whatsapp_holds`
+(`{"logins": {"<number>": {"reason", "until", "alerted"}}}`, `until` null for a ban), because after a
+restart the bridge only says `wa-not-logged-in`.
+
 The phone must be the one that holds the number, with no screen lock: the macro
 can wake the screen but cannot type a PIN. Setup steps are in
 `deploy/team-messenger/whatsapp-relink-phone.md`.

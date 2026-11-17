@@ -17,6 +17,8 @@ export interface RelayBotConfiguration {
   adminRoomAlias: string;
   reconcileIntervalMs: number;
   relinkCheckIntervalMs: number;
+  /** Cirqle Team Bot and the monitoring chat it posts to; null when not configured. */
+  alertTelegram: { botToken: string; chatId: string } | null;
   bridgeProvisioning: Record<BridgeName, { url: string; secret: string }>;
   /** The teacher number pool: the bridge's Telegram app, the key sealing service sessions, the check interval. */
   telegramNumbers: { app: TelegramApp; secretsKey: Buffer; checkIntervalMs: number };
@@ -49,6 +51,8 @@ const environmentSchema = z.object({
   TEAM_MESSENGER_STAFF: z.string().default(""),
   TEAM_MESSENGER_RECONCILE_INTERVAL_MS: z.coerce.number().int().positive().default(600_000),
   TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS: z.coerce.number().int().positive().default(60_000),
+  TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN: z.string().min(1).optional(),
+  TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID: z.string().min(1).optional(),
   TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL: baseUrl,
   TEAM_MESSENGER_TELEGRAM_PROVISIONING_SECRET: z.string().min(16),
   TEAM_MESSENGER_WHATSAPP_PROVISIONING_URL: baseUrl,
@@ -91,6 +95,10 @@ export function loadRelayBotConfiguration(
     adminRoomAlias: `#admins:${serverName}`,
     reconcileIntervalMs: env.TEAM_MESSENGER_RECONCILE_INTERVAL_MS,
     relinkCheckIntervalMs: env.TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS,
+    alertTelegram:
+      env.TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN && env.TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID
+        ? { botToken: env.TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN, chatId: env.TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID }
+        : null,
     bridgeProvisioning: {
       telegram: {
         url: env.TEAM_MESSENGER_TELEGRAM_PROVISIONING_URL,

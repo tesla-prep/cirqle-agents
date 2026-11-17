@@ -17,6 +17,10 @@ export interface BridgeLogin {
   loggedOut: boolean;
   /** The bridge's state for the login, such as CONNECTED, TRANSIENT_DISCONNECT or BAD_CREDENTIALS. */
   state?: string | undefined;
+  /** Why, as the bridge's error code, such as wa-logged-out or wa-temporary-ban. */
+  error?: string | undefined;
+  /** Until when WhatsApp restricts the number (no new chats, linked devices may stop), while it does. */
+  restrictedUntil?: Date | undefined;
 }
 
 /**
@@ -41,6 +45,8 @@ export class BridgeProvisioningClient {
       spaceRoom: login.space_room as MatrixRoomId | undefined,
       loggedOut: login.state?.state_event === "BAD_CREDENTIALS",
       state: login.state?.state_event,
+      error: login.state?.error,
+      restrictedUntil: login.state?.info?.reachout_timelock_until,
     }));
   }
 
@@ -218,7 +224,13 @@ const whoamiSchema = z.object({
         id: z.string(),
         name: z.string().optional(),
         space_room: z.string().optional(),
-        state: z.object({ state_event: z.string() }).optional(),
+        state: z
+          .object({
+            state_event: z.string(),
+            error: z.string().optional(),
+            info: z.object({ reachout_timelock_until: z.coerce.date().optional() }).optional(),
+          })
+          .optional(),
       }),
     )
     .nullish(),

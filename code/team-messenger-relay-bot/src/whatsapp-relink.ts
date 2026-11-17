@@ -1,8 +1,11 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 
+import { z } from "zod";
+
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
-import type { BridgeLoginStep, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
-import { accountNamePattern, type MatrixUserId } from "./matrix-ids.js";
+import type { BridgeLogin, BridgeLoginStep, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
+import type { MatrixAppserviceClient } from "./matrix-client.js";
+import { accountNamePattern, type ConnectedAccount, type MatrixUserId } from "./matrix-ids.js";
 
 /**
  * Brings a WhatsApp account back after WhatsApp ends its linked-device session,
@@ -15,21 +18,35 @@ import { accountNamePattern, type MatrixUserId } from "./matrix-ids.js";
  * Only logged-out logins are relinked. An account an admin disconnected has no
  * login at all and stays disconnected. Failed attempts back off, so WhatsApp's
  * rate limit on pairing codes is not hit.
+ *
+ * A number WhatsApp banned is not relinked at all, and one it restricts not
+ * before the restriction ends: the monitoring chat is told once, so that someone
+ * presses Request review on the phone. After the ban is lifted the number is
+ * connected again by hand, with a connection link from Directory. Holds are
+ * kept in the relay bot's account data, because after a restart the bridge
+ * no longer says why a login logged out.
  */
 export class WhatsAppRelink {
   private readonly attempts = new Map<MatrixUserId, RelinkAttempt>();
+  private holds: Map<string, Hold> | undefined;
 
   constructor(
     private readonly registry: ConnectedAccountRegistry,
     private readonly provisioning: BridgeProvisioningClient,
+    private readonly client: Pick<MatrixAppserviceClient, "ownAccountData" | "setOwnAccountData">,
+    /** Resolves true once the monitoring chat has the message. */
+    private readonly alert: (text: string) => Promise<boolean>,
   ) {}
 
-  /** Starts a relink for every logged-out WhatsApp account that is due one. */
+  /** Starts a relink for every logged-out WhatsApp account that is due one and not held. */
   async check(now: Date = new Date()): Promise<void> {
+    const holds = await this.loadHolds();
     for (const account of await this.registry.list()) {
       if (account.bridge.name !== "whatsapp") continue;
+      const logins = await this.provisioning.logins(account.ownerId);
+      for (const login of logins) await this.updateHold(holds, account, login, now);
       // Another number connected through the same account does not stop the old one coming back.
-      const login = (await this.provisioning.logins(account.ownerId)).find(entry => entry.loggedOut);
+      const login = logins.find(entry => entry.loggedOut && !holds.has(entry.id));
       const attempt = this.attempts.get(account.ownerId);
       if (!login?.loggedOut) {
         this.attempts.delete(account.ownerId);
@@ -61,6 +78,45 @@ export class WhatsAppRelink {
     const step = this.attempts.get(owner)?.step;
     this.attempts.delete(owner);
     if (step) await this.provisioning.cancelLogin(owner, step).catch(() => undefined);
+  }
+
+  /**
+   * A ban holds the login until the bridge reports it CONNECTED again (connecting
+   * or an error proves nothing), a restriction until it ends; a ban is never
+   * shortened by a later restriction. The alert is marked sent only once
+   * delivered, so a failed one goes again on the next check, even after the
+   * bridge has forgotten the ban.
+   */
+  private async updateHold(holds: Map<string, Hold>, account: ConnectedAccount, login: BridgeLogin, now: Date): Promise<void> {
+    const block = whatsAppBlock(login, now);
+    let hold = holds.get(login.id);
+    if (block) {
+      const until = block.until?.toISOString() ?? null;
+      if (!hold || (hold.until !== null && hold.until !== until)) {
+        hold = { reason: block.reason, until, alerted: false };
+        holds.set(login.id, hold);
+        await this.saveHolds(holds);
+      }
+    } else if (hold && (hold.until !== null || login.state === "CONNECTED")) {
+      holds.delete(login.id);
+      await this.saveHolds(holds);
+      return;
+    }
+    if (!hold || hold.alerted || !(await this.alert(blockAlert(account, login, hold)))) return;
+    hold.alerted = true;
+    await this.saveHolds(holds);
+  }
+
+  private async loadHolds(): Promise<Map<string, Hold>> {
+    if (!this.holds) {
+      const stored = await this.client.ownAccountData(holdsEventType);
+      this.holds = new Map(Object.entries(stored === undefined ? {} : holdsSchema.parse(stored).logins));
+    }
+    return this.holds;
+  }
+
+  private async saveHolds(holds: Map<string, Hold>): Promise<void> {
+    await this.client.setOwnAccountData(holdsEventType, { logins: Object.fromEntries(holds) });
   }
 
   private async relink(owner: MatrixUserId, phoneNumber: string, failures: number): Promise<void> {
@@ -102,6 +158,47 @@ interface RelinkAttempt {
   codeServedAt?: Date;
   failures: number;
   nextTryAt: Date;
+}
+
+/** Logouts that WhatsApp's own code names a ban or a locked account (whatsmeow ConnectFailureReason 402, 403, 406). */
+const banErrors: Record<string, string> = {
+  "wa-temporary-ban": "временный бан",
+  "wa-main-device-gone": "WhatsApp вышел на телефоне: так бывает при бане или смене телефона",
+  "wa-unknown-logout": "WhatsApp отключил номер без объяснения причины",
+};
+
+const holdsEventType = "com.cirqle.team_messenger.whatsapp_holds";
+const holdSchema = z.object({
+  /** The bridge's error code for a ban, or `restricted`. */
+  reason: z.string(),
+  /** When a restriction ends (ISO time); null for a ban. */
+  until: z.string().nullable(),
+  alerted: z.boolean(),
+});
+const holdsSchema = z.object({ logins: z.record(z.string(), holdSchema) });
+type Hold = z.infer<typeof holdSchema>;
+
+/** WhatsApp banned the number (it logged out with a ban's error) or restricts it until a set time. */
+export function whatsAppBlock(login: BridgeLogin, now: Date): { reason: string; until?: Date } | undefined {
+  if (login.loggedOut && login.error && login.error in banErrors) return { reason: login.error };
+  if (login.restrictedUntil && login.restrictedUntil > now) return { reason: "restricted", until: login.restrictedUntil };
+  return undefined;
+}
+
+function blockAlert(account: ConnectedAccount, login: BridgeLogin, hold: Hold): string {
+  const number = `WhatsApp «${account.displayName}» (…${login.id.slice(-4)})`;
+  if (hold.until !== null) {
+    const until = hold.until.slice(0, 16).replace("T", " ");
+    return (
+      `${number}: WhatsApp ограничил номер до ${until} UTC: новым людям писать нельзя, связанные устройства могут отключиться. ` +
+      "Проверь бан на телефоне: если он там, нажми Request review; ограничение без бана снимется само. " +
+      "До его конца коды для привязки не запрашиваю."
+    );
+  }
+  return (
+    `${number}: ${banErrors[hold.reason]}. Проверь бан на телефоне, нажми Request review. ` +
+    "Коды для привязки больше не запрашиваю; после разбана подключи номер заново ссылкой из Directory."
+  );
 }
 
 const codeResendMs = 3 * 60_000;

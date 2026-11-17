@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { readConnectionToken } from "../dist/account-connection/connection-link.js";
-import { codeDue, createRelinkToken, readRelinkToken, relinkBackoffMs, relinkDue } from "../dist/whatsapp-relink.js";
+import {
+  WhatsAppRelink,
+  codeDue,
+  createRelinkToken,
+  readRelinkToken,
+  relinkBackoffMs,
+  relinkDue,
+  whatsAppBlock,
+} from "../dist/whatsapp-relink.js";
 
 const secret = "s".repeat(40);
 const now = new Date("2026-10-07T12:00:00Z");
@@ -33,4 +41,164 @@ test("a pairing code handed to the phone is held back for three minutes", () => 
   assert.equal(codeDue(undefined, now), true);
   assert.equal(codeDue(new Date(now.getTime() - 60_000), now), false);
   assert.equal(codeDue(new Date(now.getTime() - 180_000), now), true);
+});
+
+const owner = "@account_whatsapp_wa-e7d32330:messenger.localhost";
+const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", displayName: "SMS USA (NY)", ownerId: owner };
+const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
+
+function relinkWith(logins, accountData = new Map(), delivered = () => true) {
+  const calls = { codes: 0, alerts: [], numbers: [] };
+  const client = {
+    ownAccountData: async type => structuredClone(accountData.get(type)),
+    setOwnAccountData: async (type, content) => void accountData.set(type, structuredClone(content)),
+  };
+  const provisioning = {
+    logins: async () => logins.current,
+    startLogin: async () => {
+      calls.codes += 1;
+      return { login_id: "relink", step_id: "phone", type: "user_input" };
+    },
+    continueLogin: async (_owner, _step, input) => {
+      calls.numbers.push(input.phone_number);
+      throw new Error("no phone in tests");
+    },
+  };
+  const relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
+    calls.alerts.push(text);
+    return delivered();
+  });
+  return { relink, calls, accountData };
+}
+
+test("a ban, a locked phone or an unexplained logout is a ban; an unlinked device is not", () => {
+  for (const error of ["wa-temporary-ban", "wa-main-device-gone", "wa-unknown-logout"]) {
+    assert.equal(whatsAppBlock(loggedOut(error), now)?.reason, error);
+  }
+  assert.equal(whatsAppBlock(loggedOut("wa-logged-out"), now), undefined);
+  assert.equal(whatsAppBlock({ ...loggedOut("wa-main-device-gone"), loggedOut: false }, now), undefined);
+});
+
+test("a restriction holds relinking until it ends", () => {
+  const until = new Date(now.getTime() + 3_600_000);
+  assert.deepEqual(whatsAppBlock(loggedOut("wa-logged-out", { restrictedUntil: until }), now), { reason: "restricted", until });
+  assert.equal(whatsAppBlock(loggedOut("wa-logged-out", { restrictedUntil: new Date(now.getTime() - 1) }), now), undefined);
+});
+
+test("a banned number gets no pairing codes and one alert, until it connects again", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls } = relinkWith(logins);
+  await relink.check(now);
+  await relink.check(new Date(now.getTime() + 86_400_000));
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 1);
+  assert.match(calls.alerts[0], /SMS USA \(NY\).*…8834.*Request review/);
+  assert.doesNotMatch(calls.alerts[0], /15550008834/);
+
+  logins.current = [loggedOut("wa-not-logged-in")];
+  await relink.check(new Date(now.getTime() + 2 * 86_400_000));
+  assert.equal(calls.codes, 0, "a bridge restart does not lift the hold");
+
+  logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
+  await relink.check(now);
+  logins.current = [loggedOut("wa-logged-out")];
+  await relink.check(now);
+  assert.equal(calls.codes, 1);
+  assert.equal(calls.alerts.length, 1);
+});
+
+test("a restricted number is told once, connected or not, and relinked once the restriction ends", async () => {
+  const until = new Date(now.getTime() + 3_600_000);
+  const logins = { current: [{ ...loggedOut(undefined, { restrictedUntil: until }), loggedOut: false, state: "CONNECTED" }] };
+  const { relink, calls } = relinkWith(logins);
+  await relink.check(now);
+  logins.current = [loggedOut("wa-logged-out", { restrictedUntil: until })];
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 1);
+  assert.match(calls.alerts[0], /до 2026-10-07 13:00 UTC/);
+  await relink.check(until);
+  assert.equal(calls.codes, 1);
+});
+
+test("a ban stays held, and is not told again, by a new bot after the bridge forgot it", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const first = relinkWith(logins);
+  await first.relink.check(now);
+  assert.equal(first.calls.alerts.length, 1);
+
+  logins.current = [loggedOut("wa-not-logged-in")];
+  const restarted = relinkWith(logins, first.accountData);
+  await restarted.relink.check(now);
+  assert.equal(restarted.calls.codes, 0);
+  assert.equal(restarted.calls.alerts.length, 0);
+
+  logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
+  await restarted.relink.check(now);
+  assert.deepEqual(first.accountData.get("com.cirqle.team_messenger.whatsapp_holds"), { logins: {} });
+});
+
+test("an alert that did not go through is sent again on the next check, codes stay held", async () => {
+  const logins = { current: [loggedOut("wa-temporary-ban")] };
+  let sent = false;
+  const { relink, calls } = relinkWith(logins, new Map(), () => sent);
+  await relink.check(now);
+  sent = true;
+  await relink.check(now);
+  await relink.check(now);
+  assert.equal(calls.alerts.length, 2);
+  assert.equal(calls.codes, 0);
+});
+
+test("a later restriction does not cut a ban short", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const { relink, calls } = relinkWith(logins);
+  await relink.check(now);
+  const until = new Date(now.getTime() + 60_000);
+  logins.current = [loggedOut("wa-not-logged-in", { restrictedUntil: until })];
+  await relink.check(now);
+  logins.current = [loggedOut("wa-not-logged-in")];
+  await relink.check(until);
+  assert.equal(calls.codes, 0);
+  assert.equal(calls.alerts.length, 1);
+});
+
+test("an alert that did not go through goes once the stack restarted and the bridge forgot the ban", async () => {
+  const logins = { current: [loggedOut("wa-main-device-gone")] };
+  const first = relinkWith(logins, new Map(), () => false);
+  await first.relink.check(now);
+  logins.current = [loggedOut("wa-not-logged-in")];
+  const restarted = relinkWith(logins, first.accountData);
+  await restarted.relink.check(now);
+  await restarted.relink.check(now);
+  assert.equal(restarted.calls.alerts.length, 1);
+  assert.match(restarted.calls.alerts[0], /WhatsApp вышел на телефоне/);
+  assert.equal(restarted.calls.codes, 0);
+});
+
+test("a temporary ban is not lifted by connecting or an error, only by CONNECTED", async () => {
+  const logins = { current: [loggedOut("wa-temporary-ban")] };
+  const { relink, calls, accountData } = relinkWith(logins);
+  await relink.check(now);
+  for (const state of ["CONNECTING", "UNKNOWN_ERROR"]) {
+    logins.current = [{ ...loggedOut("wa-connection-failed"), loggedOut: false, state }];
+    await relink.check(now);
+  }
+  logins.current = [loggedOut("wa-temporary-ban")];
+  await relink.check(now);
+  assert.equal(calls.alerts.length, 1);
+  assert.equal(calls.codes, 0);
+  logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
+  await relink.check(now);
+  assert.deepEqual(accountData.get("com.cirqle.team_messenger.whatsapp_holds"), { logins: {} });
+});
+
+test("a banned number does not stop another number of the same inbox from relinking, in either order", async () => {
+  const banned = loggedOut("wa-main-device-gone");
+  const unlinked = { ...loggedOut("wa-logged-out"), id: "15550001111", name: "+15550001111" };
+  for (const order of [[banned, unlinked], [unlinked, banned]]) {
+    const { relink, calls } = relinkWith({ current: order });
+    await relink.check(now);
+    assert.deepEqual(calls.numbers, ["+15550001111"]);
+  }
 });
