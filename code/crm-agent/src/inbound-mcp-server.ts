@@ -61,7 +61,11 @@ function createServer(
       {
         description: [
           "Ask CRM Update Agent to read or change HubSpot in plain language, on",
-          "behalf of your user. One call is one turn and there is no session:",
+          "behalf of your user. Use it for a request that takes several HubSpot",
+          "steps (pipelines, then stages, then deals) or for a change; one run",
+          "can take up to ten minutes. For a single read by a known id or one",
+          "search, call the HubSpot tools (hubspot__*) directly if you have",
+          "them. One call is one turn and there is no session:",
           "when the answer asks for something, put your user's reply in",
           "`conversation` and call again with a new `requestId`. Repeating a",
           "`requestId` replays the first answer instead of acting twice. An",
