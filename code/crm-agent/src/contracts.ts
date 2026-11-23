@@ -25,8 +25,14 @@ const conversationOutcomeShape = {
     .optional(),
 } as const;
 
+// The MCP ingress parses bodies with express.json(), whose limit is 100 KB: a
+// question and 20 turns of this size stay under it in two-byte (Cyrillic) text.
 const conversationTurnSchema = z
-  .object({ role: z.enum(["user", "assistant"]), text: boundedText })
+  .object({
+    role: z.enum(["user", "assistant"]),
+    text: z.string().trim().min(1).max(1_500)
+      .describe("Up to 1 500 characters; shorten a longer turn to what matters."),
+  })
   .strict();
 
 // The caller keeps the conversation and replays what matters, so one question
