@@ -1,8 +1,9 @@
 import type { BridgeCommandRooms } from "../bridge-command-rooms.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
-import type { ConnectedAccount, MatrixRoomId } from "../matrix-ids.js";
-import type { AppserviceEventWaiter } from "./bridge-answers.js";
+import type { ConnectedAccount, MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
+import { bridgeAnswer, type AppserviceEventWaiter } from "./bridge-answers.js";
 import { ElementChatRefusal } from "./element-chats.js";
+import { isWhatsAppAdmin, isWhatsAppGroup, type WhatsAppNumbersInRoom } from "./whatsapp-group-numbers.js";
 
 /** Longer than whatsmeow waits for WhatsApp (75 s), so the bridge answers first, with the link or the timeout. */
 const answerMs = 90_000;
@@ -14,11 +15,13 @@ const linkPrefix = "https://chat.whatsapp.com/";
  * the command nor the link shows in the chat:
  *
  *   relay bot ── "!wa sudo <owner> doin <chat> invite-link [--reset]" ──> its invite-links command room
- *                     bridge bot answers with the link or why not <──┘
+ *        bridge bot ── m.notice with the link or why not
+ *                  └── com.beeper.message_send_status for the command's event
  *
- * The answer does not point at its command, so requests go one at a time, and
- * after a request with no answer the next one uses a new room: a late answer
- * must never become another group's link.
+ * The notice does not point at the command; the status after it does. So the
+ * answer is the bot's last notice before the status of our command: a greeting,
+ * or the answer to a command sent before a restart, ends before another status
+ * or is not a notice. One request at a time, so two answers never interleave.
  */
 export class WhatsAppInviteLinks {
   private queue: Promise<string | undefined> = Promise.resolve(undefined);
@@ -27,26 +30,56 @@ export class WhatsAppInviteLinks {
     private readonly client: MatrixAppserviceClient,
     private readonly commandRooms: BridgeCommandRooms,
     private readonly events: AppserviceEventWaiter,
+    private readonly relayBotId: MatrixUserId,
+    private readonly waitMs = answerMs,
   ) {}
 
-  link(account: ConnectedAccount, chat: MatrixRoomId, reset: boolean): Promise<string> {
-    const link = this.queue.then(() => this.ask(account, chat, reset));
+  /**
+   * The link of a group or community (its space room), from a connected number
+   * of ours in it that the person reads, an admin when there is one. WhatsApp
+   * gives admins the link, and members too in groups that let members add
+   * people. `reset` revokes the link and makes a new one, which only an admin may.
+   */
+  async link(userId: MatrixUserId, room: MatrixRoomId, numbers: WhatsAppNumbersInRoom, connected: ConnectedAccount[], reset: boolean): Promise<string> {
+    if (!numbers.inRoom.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
+    if (!isWhatsAppGroup(numbers.state)) throw new ElementChatRefusal("Only WhatsApp groups and communities have invite links");
+    if (!connected.length) throw new ElementChatRefusal("Your numbers in this group are not connected to WhatsApp", 403);
+    const admin = connected.find(account => isWhatsAppAdmin(numbers.state, account.ownerId));
+    if (reset && !admin) throw new ElementChatRefusal("Only a group admin can reset the link, and none of your numbers here is one", 403);
+    const acting = admin ?? connected[0]!;
+    const link = this.queue.then(() => this.ask(acting, room, reset));
     this.queue = link.catch(() => undefined);
+    await link;
+    console.log(`${userId} ${reset ? "reset" : "got"} the invite link of ${room} through ${acting.ownerId}`);
     return link;
   }
 
   private async ask(account: ConnectedAccount, chat: MatrixRoomId, reset: boolean): Promise<string> {
     const bridge = account.bridge;
     const room = await this.commandRooms.commandRoom(bridge);
-    const answered = this.events.next(event => event.room_id === room && event.sender === bridge.botId && event.type === "m.room.message", answerMs);
-    await this.client.sendText(room, `${bridge.commandPrefix} sudo ${account.ownerId} doin ${chat} invite-link${reset ? " --reset" : ""}`);
-    const answer = (await answered)?.content.body;
-    if (typeof answer !== "string") {
-      await this.commandRooms.replaceCommandRoom(bridge).catch((error: Error) => console.error(`new ${bridge.name} invite-links command room failed`, error.message));
+    const sent: { id?: string } = {};
+    const answers = new Map<string, string | undefined>();
+    let notice: string | undefined;
+    const settled = this.events.next(event => {
+      if (event.room_id !== room || event.sender !== bridge.botId) return false;
+      if (event.type === "m.room.message") {
+        notice = event.content.msgtype === "m.notice" ? event.content.body : undefined;
+        return false;
+      }
+      const status = bridgeAnswer(event);
+      if (!status) return false;
+      answers.set(status.eventId, notice);
+      notice = undefined;
+      return status.eventId === sent.id;
+    }, this.waitMs);
+    const command = `${bridge.commandPrefix} sudo ${account.ownerId} doin ${chat} invite-link${reset ? " --reset" : ""}`;
+    sent.id = await this.client.sendEvent(room, "m.room.message", { msgtype: "m.text", body: command }, this.relayBotId);
+    if (!answers.has(sent.id) && !(await settled)) {
       throw new ElementChatRefusal("WhatsApp has not answered within a minute. Try again in a while.", 504);
     }
-    if (answer.startsWith(linkPrefix)) return answer.trim();
-    throw new ElementChatRefusal(inviteLinkRefusal(answer, account.displayName), 502);
+    const answer = answers.get(sent.id);
+    if (answer?.startsWith(linkPrefix)) return answer.trim();
+    throw new ElementChatRefusal(inviteLinkRefusal(answer ?? "no answer", account.displayName), 502);
   }
 }
 

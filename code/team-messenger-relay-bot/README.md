@@ -419,11 +419,18 @@ and makes a new one; only an admin number may. Refusals come back as
 `{"errcode", "error"}` with a message for people: 403 when none of the person's
 numbers is in the room or connected, or a reset without an admin number; 400 for
 anything but a WhatsApp group or community; 502 when WhatsApp refused; 504 when
-the bridge has not answered within 90 s. The bridge's answer does not point at
-its command, so requests go one at a time, and after one with no answer the
-next uses a new command room (account data
-`com.cirqle.team_messenger.bridge_command_room.whatsapp.invite-links`). The link
-is not logged.
+the bridge has not answered within 90 s. The bridge answers with an `m.notice`
+that does not point at the command, then sends `com.beeper.message_send_status`
+for the command's event; the answer is the bot's last notice before that status,
+so a greeting or a late answer to an earlier command is never taken. Requests go
+one at a time, in a room of their own (account data
+`com.cirqle.team_messenger.bridge_command_room.whatsapp.invite-links`).
+
+The relay bot does not log the link. The bridge does: it logs at debug level
+(`logging.min_level: debug`), so its log keeps each answer and WhatsApp's invite
+code, as it keeps every message it bridges. That log is the mautrix-whatsapp
+container's output on cirqle-vps-misc, readable by root; the links also stay in
+the command room's history, which only the relay bot and the bridge bot are in.
 
 ## Read receipts and typing
 

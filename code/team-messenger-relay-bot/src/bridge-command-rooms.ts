@@ -36,25 +36,19 @@ export class BridgeCommandRooms {
   }
 
   commandRoom(bridge: Bridge): Promise<MatrixRoomId> {
-    return this.rooms.get(bridge.name) ?? this.open(bridge, false);
-  }
-
-  /** A new command room in place of the current one, whose late answers are then never read. */
-  replaceCommandRoom(bridge: Bridge): Promise<MatrixRoomId> {
-    return this.open(bridge, true);
-  }
-
-  private open(bridge: Bridge, fresh: boolean): Promise<MatrixRoomId> {
-    const room = this.openCommandRoom(bridge, fresh);
-    room.catch(() => this.rooms.delete(bridge.name));
-    this.rooms.set(bridge.name, room);
+    let room = this.rooms.get(bridge.name);
+    if (!room) {
+      room = this.openCommandRoom(bridge);
+      room.catch(() => this.rooms.delete(bridge.name));
+      this.rooms.set(bridge.name, room);
+    }
     return room;
   }
 
-  private async openCommandRoom(bridge: Bridge, fresh: boolean): Promise<MatrixRoomId> {
+  private async openCommandRoom(bridge: Bridge): Promise<MatrixRoomId> {
     const type = commandRoomType(bridge.name, this.purpose);
-    const known = fresh ? undefined : commandRoomSchema.safeParse(await this.client.ownAccountData(type)).data;
-    let room = known?.roomId as MatrixRoomId | undefined;
+    const known = commandRoomSchema.safeParse(await this.client.ownAccountData(type));
+    let room = known.success ? (known.data.roomId as MatrixRoomId) : undefined;
     if (!room) {
       room = await this.client.createPrivateRoom(`${bridge.name} bridge commands${this.purpose ? ` (${this.purpose})` : ""}`);
       await this.client.setOwnAccountData(type, { roomId: room });

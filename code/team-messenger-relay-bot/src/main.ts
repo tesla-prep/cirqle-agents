@@ -135,7 +135,7 @@ const elementChats = new ElementChats({
   book,
   prepareChat: (account, room) => setup.acceptBridgeInvite(account, room),
   events: appserviceEvents,
-  inviteLinks: new WhatsAppInviteLinks(client, new BridgeCommandRooms(client, configuration, "invite-links"), appserviceEvents),
+  inviteLinks: new WhatsAppInviteLinks(client, new BridgeCommandRooms(client, configuration, "invite-links"), appserviceEvents, configuration.relayBotId),
 });
 const reactions = new ReactionMirror(client, configuration.serverName, room => setup.portalOwner(room));
 const readsAndTyping = new ReadTypingMirror(

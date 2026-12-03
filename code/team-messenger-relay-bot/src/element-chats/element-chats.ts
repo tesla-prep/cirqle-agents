@@ -1,10 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { z } from "zod";
-
 import { primaryLogin } from "../account-logins.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
-import type { RoomStateEvent } from "../bridged-room-kind.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import type { ContactBook } from "../contact-book.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
@@ -32,6 +29,7 @@ import {
 } from "./new-chat-users.js";
 import { inboxBook, type PhoneBookEntry } from "./inbox-book.js";
 import type { WhatsAppInviteLinks } from "./invite-links.js";
+import { isWhatsAppAdmin, isWhatsAppGroup, membershipIn, powerLevelsSchema, userLevel, whatsAppAdminLevel, whatsAppNumbersIn } from "./whatsapp-group-numbers.js";
 
 /** One row of Element's people search. */
 export interface DirectoryUser {
@@ -99,8 +97,6 @@ const channelNameMaxLength = 100;
 const collectInvitesMs = 3_000;
 /** How long a room handed over to a WhatsApp or Telegram chat stays, so its banner can be read. */
 const keepMovedRoomMs = 60_000;
-/** The bridge gives WhatsApp group admins this power level (the group's creator 75). */
-const whatsAppAdminLevel = 50;
 /** How long «Make group admin» waits for the room to show the new role. */
 const groupAdminShownMs = 20_000;
 
@@ -363,24 +359,13 @@ export class ElementChats {
    * room shows the role, or after 20 s of not showing it.
    */
   async setGroupAdmin(userId: MatrixUserId, room: MatrixRoomId, participant: MatrixUserId, admin: boolean): Promise<void> {
-    const accounts = (await this.accountsReadBy(userId)).filter(account => account.bridge.name === "whatsapp");
-    let state: RoomStateEvent[] = [];
-    const inRoom: ConnectedAccount[] = [];
-    for (const account of accounts) {
-      const accountState = await this.deps.client.roomState(room, account.ownerId).catch(() => undefined);
-      if (!accountState || membershipIn(accountState, account.ownerId) !== "join") continue;
-      state = accountState;
-      inRoom.push(account);
-    }
+    const { state, inRoom } = await whatsAppNumbersIn(this.deps.client, await this.accountsReadBy(userId), room);
     if (!inRoom.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
-    if (!state.find(event => event.type === "m.bridge")?.content.channel?.id?.endsWith("@g.us")) {
-      throw new ElementChatRefusal("Only WhatsApp groups have admins");
-    }
+    if (!isWhatsAppGroup(state)) throw new ElementChatRefusal("Only WhatsApp groups have admins");
     if (inRoom.some(account => account.ownerId === participant)) throw new ElementChatRefusal("The number can't change its own admin role");
     const isWhatsAppMember = participant.startsWith("@whatsapp_") || parseAccountOwnerId(participant, this.deps.serverName)?.bridge === "whatsapp";
     if (!isWhatsAppMember || membershipIn(state, participant) !== "join") throw new ElementChatRefusal("They are not in this WhatsApp group");
-    const levels = state.find(event => event.type === "m.room.power_levels")?.content;
-    const admins = inRoom.filter(account => userLevel(levels, account.ownerId) >= whatsAppAdminLevel);
+    const admins = inRoom.filter(account => isWhatsAppAdmin(state, account.ownerId));
     if (!admins.length) throw new ElementChatRefusal("The number is not an admin of this group", 403);
     let acting: { account: ConnectedAccount; loginId: string } | undefined;
     for (const account of admins) {
@@ -405,35 +390,12 @@ export class ElementChats {
     console.error(`${room}: the new role of ${participant} is not shown after 20 s`);
   }
 
-  /**
-   * «Invite to group via link» (VLA-1722): the WhatsApp invite link of a group
-   * or community (its space room), from a connected number of ours in it that
-   * the person reads, an admin when there is one. WhatsApp gives admins the
-   * link, and members too in groups that let members add people. `reset`
-   * revokes the link and makes a new one, which only an admin may.
-   */
+  /** «Invite to group via link» (VLA-1722, invite-links.ts) through the numbers in the room the person reads. */
   async inviteLink(userId: MatrixUserId, room: MatrixRoomId, reset: boolean): Promise<string> {
-    const accounts = (await this.accountsReadBy(userId)).filter(account => account.bridge.name === "whatsapp");
-    let state: RoomStateEvent[] = [];
+    const numbers = await whatsAppNumbersIn(this.deps.client, await this.accountsReadBy(userId), room);
     const connected: ConnectedAccount[] = [];
-    for (const account of accounts) {
-      const accountState = await this.deps.client.roomState(room, account.ownerId).catch(() => undefined);
-      if (!accountState || membershipIn(accountState, account.ownerId) !== "join") continue;
-      state = accountState;
-      if (await this.connectedLoginId(account)) connected.push(account);
-    }
-    if (!state.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
-    if (!state.find(event => event.type === "m.bridge")?.content.channel?.id?.endsWith("@g.us")) {
-      throw new ElementChatRefusal("Only WhatsApp groups and communities have invite links");
-    }
-    if (!connected.length) throw new ElementChatRefusal("Your numbers in this group are not connected to WhatsApp", 403);
-    const levels = state.find(event => event.type === "m.room.power_levels")?.content;
-    const admin = connected.find(account => userLevel(levels, account.ownerId) >= whatsAppAdminLevel);
-    if (reset && !admin) throw new ElementChatRefusal("Only a group admin can reset the link, and none of your numbers here is one", 403);
-    const acting = admin ?? connected[0]!;
-    const link = await this.deps.inviteLinks.link(acting, room, reset);
-    console.log(`${userId} ${reset ? "reset" : "got"} the invite link of ${room} through ${acting.ownerId}`);
-    return link;
+    for (const account of numbers.inRoom) if (await this.connectedLoginId(account)) connected.push(account);
+    return this.deps.inviteLinks.link(userId, room, numbers, connected, reset);
   }
 
   /** The room points to `target` in its creator's name, and is emptied a minute later. */
@@ -698,12 +660,3 @@ export function addMemberOutcome(contact: string, member: string, answer: Bridge
   return { outcome: "failed", contact, member, error: "failed", message: answer.message ?? answer.internalError ?? "The number could not add them." };
 }
 
-function membershipIn(state: RoomStateEvent[], userId: MatrixUserId): string | undefined {
-  return state.find(event => event.type === "m.room.member" && event.state_key === userId)?.content.membership;
-}
-
-const powerLevelsSchema = z.object({ users: z.record(z.string(), z.number()).optional(), users_default: z.number().optional() });
-
-function userLevel(levels: z.infer<typeof powerLevelsSchema> | undefined, userId: MatrixUserId): number {
-  return levels?.users?.[userId] ?? levels?.users_default ?? 0;
-}
