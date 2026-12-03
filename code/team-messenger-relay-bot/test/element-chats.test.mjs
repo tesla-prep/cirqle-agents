@@ -465,7 +465,7 @@ test("Invite to group via link: ElementChats hands over the person's numbers in 
 });
 
 /** WhatsAppInviteLinks with a bridge that answers each command as `answer(command, eventId)` says. */
-function inviteLinksWith(answer, waitMs = 1000) {
+function inviteLinksWith(answer, waitMs = 1000, busyMs = 1000) {
   const events = new AppserviceEventWaiter();
   const bridge = { name: "whatsapp", botId: `@whatsappbot:${server}`, commandPrefix: "!wa" };
   const commands = [];
@@ -485,8 +485,8 @@ function inviteLinksWith(answer, waitMs = 1000) {
       return eventId;
     },
   };
-  const links = new WhatsAppInviteLinks(client, { commandRoom: async () => "!commands" }, events, `@relay-bot:${server}`, waitMs);
-  return { links, commands, bridge };
+  const links = new WhatsAppInviteLinks(client, { commandRoom: async () => "!commands" }, events, `@relay-bot:${server}`, waitMs, busyMs);
+  return { links, commands, bridge, events };
 }
 
 const numbersIn = (accounts, users, chatId) => ({ state: groupState(users, chatId), inRoom: accounts });
@@ -533,7 +533,7 @@ test("invite links: only the bot's last notice before the status of our own comm
       return { later: [say.notice("https://chat.whatsapp.com/Late")] };
     }
     return { later: [say.status(first), say.notice("https://chat.whatsapp.com/Second"), say.status(eventId)] };
-  }, 50);
+  }, 50, 100);
   await assert.rejects(group(silent.links, silent.bridge), error => error instanceof ElementChatRefusal && error.status === 504);
   assert.equal(await group(silent.links, silent.bridge), "https://chat.whatsapp.com/Second");
 
@@ -544,4 +544,25 @@ test("invite links: only the bot's last notice before the status of our own comm
   assert.equal(error.status, 502);
   assert.match(error.message, /only group admins share this group's link, and Main #1 is not one/);
   assert.match(inviteLinkRefusal("Failed to get invite link: client is nil", "Main #1"), /didn't give the link: client is nil/);
+});
+
+test("invite links: after a 504 the next command waits until the bridge has answered the last one", async () => {
+  let lateAnswer;
+  const { links, commands, bridge, events } = inviteLinksWith((_body, eventId, say) => {
+    if (commands.length === 1) {
+      lateAnswer = [say.notice("https://chat.whatsapp.com/GroupA"), say.status(eventId)];
+      return {};
+    }
+    return { now: [say.notice("https://chat.whatsapp.com/GroupB"), say.status(eventId)] };
+  }, 50);
+  const main = { bridge, accountName: "wa-main", displayName: "Main #1", ownerId: owner };
+  const group = chat => links.link(anna, chat, numbersIn([main], { [owner]: 50 }), [main], false);
+
+  await assert.rejects(group("!group-a"), error => error instanceof ElementChatRefusal && error.status === 504);
+  const second = group("!group-b");
+  await new Promise(resolve => setTimeout(resolve, 30));
+  assert.equal(commands.length, 1);
+  lateAnswer.forEach(event => events.handle(event));
+  assert.equal(await second, "https://chat.whatsapp.com/GroupB");
+  assert.deepEqual(commands.map(([, body]) => body), [`!wa sudo ${owner} doin !group-a invite-link`, `!wa sudo ${owner} doin !group-b invite-link`]);
 });

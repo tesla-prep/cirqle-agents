@@ -422,8 +422,10 @@ anything but a WhatsApp group or community; 502 when WhatsApp refused; 504 when
 the bridge has not answered within 90 s. The bridge answers with an `m.notice`
 that does not point at the command, then sends `com.beeper.message_send_status`
 for the command's event; the answer is the bot's last notice before that status,
-so a greeting or a late answer to an earlier command is never taken. Requests go
-one at a time, in a room of their own (account data
+so a greeting or a late answer to an earlier command is never taken. The bridge
+runs commands side by side, so the next command goes only after the last one's
+status, even after a 504 (it waits up to 10 minutes for it). Requests go one at
+a time, in a room of their own (account data
 `com.cirqle.team_messenger.bridge_command_room.whatsapp.invite-links`).
 
 The relay bot does not log the link. The bridge does: it logs at debug level
