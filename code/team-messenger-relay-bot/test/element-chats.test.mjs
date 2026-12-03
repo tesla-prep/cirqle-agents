@@ -6,6 +6,7 @@ import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning
 import { AppserviceEventWaiter, bridgeAnswer } from "../dist/element-chats/bridge-answers.js";
 import { privateRoomBody } from "../dist/element-chats/client-api-proxy.js";
 import { addMemberOutcome, channelRefusal, ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
+import { inviteLinkRefusal, WhatsAppInviteLinks } from "../dist/element-chats/invite-links.js";
 import { contactIdentifier, newChatUserId, newChatUserName, parseNewChatUserId, puppetContact } from "../dist/element-chats/new-chat-users.js";
 import { planMirror, reactionChange } from "../dist/element-chats/reaction-mirror.js";
 
@@ -445,3 +446,50 @@ function groupState(users, chatId = "120363000000000001@g.us") {
     member(`@whatsapp_lid-1:${server}`),
   ];
 }
+test("Invite to group via link: through an admin number when there is one, reset only by an admin", async () => {
+  const second = `@account_whatsapp_wa-second:${server}`;
+  const withSecond = users => [...groupState(users), { type: "m.room.member", state_key: second, content: { membership: "join" } }];
+  const { chats } = chatsWith({ inboxes: 2 });
+  const asked = [];
+  chats.deps.inviteLinks = { link: async (account, room, reset) => (asked.push([account.ownerId, room, reset]), "https://chat.whatsapp.com/Abc") };
+  chats.deps.client.roomState = async () => withSecond({ [owner]: 0, [second]: 50 });
+  assert.equal(await chats.inviteLink(anna, "!group", false), "https://chat.whatsapp.com/Abc");
+  assert.equal(await chats.inviteLink(anna, "!group", true), "https://chat.whatsapp.com/Abc");
+  chats.deps.client.roomState = async () => withSecond({});
+  assert.equal(await chats.inviteLink(anna, "!group", false), "https://chat.whatsapp.com/Abc");
+  assert.deepEqual(asked, [[second, "!group", false], [second, "!group", true], [owner, "!group", false]]);
+  await assert.rejects(chats.inviteLink(anna, "!group", true), error => error instanceof ElementChatRefusal && error.status === 403);
+  chats.deps.client.roomState = async () => groupState({ [owner]: 50 }, "14695551234@s.whatsapp.net");
+  await assert.rejects(chats.inviteLink(anna, "!dm", false), /Only WhatsApp groups and communities/);
+  const offline = chatsWith({ loggedOut: true });
+  offline.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
+  await assert.rejects(offline.chats.inviteLink(anna, "!group", false), /not connected/);
+  const reader = chatsWith({ readers: [] });
+  await assert.rejects(reader.chats.inviteLink(anna, "!group", false), error => error.status === 403);
+});
+
+test("invite links come from the bridge's answer in their own command room, one at a time", async () => {
+  const events = new AppserviceEventWaiter();
+  const bridge = { name: "whatsapp", botId: `@whatsappbot:${server}`, commandPrefix: "!wa" };
+  const account = { bridge, accountName: "wa-main", displayName: "Main #1", ownerId: owner };
+  const sent = [];
+  const answers = ["https://chat.whatsapp.com/First", "Failed to get invite link: you don't have the permission to get the group's invite link"];
+  const client = {
+    sendText: async (room, text) => {
+      sent.push([room, text]);
+      const body = answers.shift();
+      if (body) queueMicrotask(() => events.handle({ type: "m.room.message", room_id: room, sender: bridge.botId, content: { msgtype: "m.notice", body } }));
+    },
+  };
+  const commandRooms = { commandRoom: async () => "!commands" };
+  const links = new WhatsAppInviteLinks(client, commandRooms, events);
+  const [first, second] = await Promise.allSettled([links.link(account, "!a", false), links.link(account, "!b", true)]);
+  assert.equal(first.value, "https://chat.whatsapp.com/First");
+  assert.equal(second.reason.status, 502);
+  assert.match(second.reason.message, /only group admins/);
+  assert.deepEqual(sent, [
+    ["!commands", `!wa sudo ${owner} doin !a invite-link`],
+    ["!commands", `!wa sudo ${owner} doin !b invite-link --reset`],
+  ]);
+  assert.match(inviteLinkRefusal("Failed to get invite link: client is nil", "Main #1"), /didn't give the link: client is nil/);
+});

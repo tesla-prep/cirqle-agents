@@ -398,6 +398,33 @@ when it has not answered within 30 s. `user_id` is a member's ghost or the
 owner of another of our numbers in the group. Matrix power levels can't do
 this by themselves: the number, at 50, can't lower another admin at 50.
 
+## Invite links
+
+CIRQLE Messenger's «Invite to group via link» and «Invite to community via link»
+(VLA-1722), like the same screens in WhatsApp:
+
+```text
+POST /_matrix/client/unstable/com.cirqle/invite_link {"room_id": "!…", "reset": false}
+     (nginx ──> relay bot, the person's token)
+  ──> a connected number the person reads is in the room (a group, or a community's
+      space room), an admin (power level 50 or more) when there is one
+  ──> relay bot, in its own command room for invite links:
+      "!wa sudo <owner> doin <room> invite-link [--reset]" (the bridge's own command, as the number)
+  ──> 200 {"link": "https://chat.whatsapp.com/…"} from the bridge bot's answer
+```
+
+WhatsApp gives the link to admins, and to members in groups that let members
+add people (faq.whatsapp.com/3242937609289432). `reset` revokes the old link
+and makes a new one; only an admin number may. Refusals come back as
+`{"errcode", "error"}` with a message for people: 403 when none of the person's
+numbers is in the room or connected, or a reset without an admin number; 400 for
+anything but a WhatsApp group or community; 502 when WhatsApp refused; 504 when
+the bridge has not answered within 90 s. The bridge's answer does not point at
+its command, so requests go one at a time, and after one with no answer the
+next uses a new command room (account data
+`com.cirqle.team_messenger.bridge_command_room.whatsapp.invite-links`). The link
+is not logged.
+
 ## Read receipts and typing
 
 The bridges carry read receipts and typing only for logged-in users, so clients

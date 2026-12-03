@@ -31,6 +31,7 @@ import {
   type NewChatUser,
 } from "./new-chat-users.js";
 import { inboxBook, type PhoneBookEntry } from "./inbox-book.js";
+import type { WhatsAppInviteLinks } from "./invite-links.js";
 
 /** One row of Element's people search. */
 export interface DirectoryUser {
@@ -142,6 +143,7 @@ export class ElementChats {
       prepareChat: (account: ConnectedAccount, room: MatrixRoomId) => Promise<void>;
       /** What the homeserver pushes to the relay bot, such as the bridges' answers to the owners' events. */
       events: AppserviceEventWaiter;
+      inviteLinks: Pick<WhatsAppInviteLinks, "link">;
     },
   ) {}
 
@@ -401,6 +403,37 @@ export class ElementChats {
       await sleep(1000);
     }
     console.error(`${room}: the new role of ${participant} is not shown after 20 s`);
+  }
+
+  /**
+   * «Invite to group via link» (VLA-1722): the WhatsApp invite link of a group
+   * or community (its space room), from a connected number of ours in it that
+   * the person reads, an admin when there is one. WhatsApp gives admins the
+   * link, and members too in groups that let members add people. `reset`
+   * revokes the link and makes a new one, which only an admin may.
+   */
+  async inviteLink(userId: MatrixUserId, room: MatrixRoomId, reset: boolean): Promise<string> {
+    const accounts = (await this.accountsReadBy(userId)).filter(account => account.bridge.name === "whatsapp");
+    let state: RoomStateEvent[] = [];
+    const connected: ConnectedAccount[] = [];
+    for (const account of accounts) {
+      const accountState = await this.deps.client.roomState(room, account.ownerId).catch(() => undefined);
+      if (!accountState || membershipIn(accountState, account.ownerId) !== "join") continue;
+      state = accountState;
+      if (await this.connectedLoginId(account)) connected.push(account);
+    }
+    if (!state.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
+    if (!state.find(event => event.type === "m.bridge")?.content.channel?.id?.endsWith("@g.us")) {
+      throw new ElementChatRefusal("Only WhatsApp groups and communities have invite links");
+    }
+    if (!connected.length) throw new ElementChatRefusal("Your numbers in this group are not connected to WhatsApp", 403);
+    const levels = state.find(event => event.type === "m.room.power_levels")?.content;
+    const admin = connected.find(account => userLevel(levels, account.ownerId) >= whatsAppAdminLevel);
+    if (reset && !admin) throw new ElementChatRefusal("Only a group admin can reset the link, and none of your numbers here is one", 403);
+    const acting = admin ?? connected[0]!;
+    const link = await this.deps.inviteLinks.link(acting, room, reset);
+    console.log(`${userId} ${reset ? "reset" : "got"} the invite link of ${room} through ${acting.ownerId}`);
+    return link;
   }
 
   /** The room points to `target` in its creator's name, and is emptied a minute later. */
