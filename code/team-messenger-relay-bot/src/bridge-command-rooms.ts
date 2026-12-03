@@ -5,9 +5,8 @@ import { z } from "zod";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import type { Bridge, BridgeName, MatrixRoomId, MatrixUserId } from "./matrix-ids.js";
 
-/** Relay bot's account data, one type per bridge and purpose: the room it gives that bridge commands in. */
-const commandRoomType = (bridge: BridgeName, purpose: string | undefined) =>
-  `com.cirqle.team_messenger.bridge_command_room.${bridge}${purpose ? `.${purpose}` : ""}`;
+/** Relay bot's account data, one type per bridge: the room it gives that bridge commands in. */
+const commandRoomType = (bridge: BridgeName) => `com.cirqle.team_messenger.bridge_command_room.${bridge}`;
 const commandRoomSchema = z.object({ roomId: z.string() });
 
 /**
@@ -19,8 +18,6 @@ const commandRoomSchema = z.object({ roomId: z.string() });
  *                       bridge bot runs it for <chat> and replies here <──┘
  *
  * The relay bot is a bridge admin, so `doin` works without it being in <chat>.
- * A `purpose` gives the commands whose answers the relay bot reads a room of
- * their own (invite-links.ts).
  */
 export class BridgeCommandRooms {
   private readonly rooms = new Map<BridgeName, Promise<MatrixRoomId>>();
@@ -28,14 +25,13 @@ export class BridgeCommandRooms {
   constructor(
     private readonly client: MatrixAppserviceClient,
     private readonly team: { relayBotId: MatrixUserId },
-    private readonly purpose?: string,
   ) {}
 
   async runIn(bridge: Bridge, chat: MatrixRoomId, command: string): Promise<void> {
     await this.client.sendText(await this.commandRoom(bridge), `${bridge.commandPrefix} doin ${chat} ${command}`);
   }
 
-  commandRoom(bridge: Bridge): Promise<MatrixRoomId> {
+  private commandRoom(bridge: Bridge): Promise<MatrixRoomId> {
     let room = this.rooms.get(bridge.name);
     if (!room) {
       room = this.openCommandRoom(bridge);
@@ -46,12 +42,11 @@ export class BridgeCommandRooms {
   }
 
   private async openCommandRoom(bridge: Bridge): Promise<MatrixRoomId> {
-    const type = commandRoomType(bridge.name, this.purpose);
-    const known = commandRoomSchema.safeParse(await this.client.ownAccountData(type));
+    const known = commandRoomSchema.safeParse(await this.client.ownAccountData(commandRoomType(bridge.name)));
     let room = known.success ? (known.data.roomId as MatrixRoomId) : undefined;
     if (!room) {
-      room = await this.client.createPrivateRoom(`${bridge.name} bridge commands${this.purpose ? ` (${this.purpose})` : ""}`);
-      await this.client.setOwnAccountData(type, { roomId: room });
+      room = await this.client.createPrivateRoom(`${bridge.name} bridge commands`);
+      await this.client.setOwnAccountData(commandRoomType(bridge.name), { roomId: room });
     }
     // The bridge bot joins on its own when invited; a command sent before that never reaches the bridge.
     for (let attempt = 0; attempt < 30; attempt++) {

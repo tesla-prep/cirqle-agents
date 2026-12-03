@@ -30,7 +30,6 @@ import { ElementChats } from "./element-chats/element-chats.js";
 import { ReactionMirror } from "./element-chats/reaction-mirror.js";
 import { ReadTypingMirror } from "./element-chats/read-typing-mirror.js";
 import { AppserviceEventWaiter } from "./element-chats/bridge-answers.js";
-import { WhatsAppInviteLinks } from "./element-chats/invite-links.js";
 import { startConnectionServer } from "./account-connection/connection-server.js";
 
 const configuration = loadRelayBotConfiguration();
@@ -135,7 +134,6 @@ const elementChats = new ElementChats({
   book,
   prepareChat: (account, room) => setup.acceptBridgeInvite(account, room),
   events: appserviceEvents,
-  inviteLinks: new WhatsAppInviteLinks(client, new BridgeCommandRooms(client, configuration, "invite-links"), appserviceEvents, configuration.relayBotId),
 });
 const reactions = new ReactionMirror(client, configuration.serverName, room => setup.portalOwner(room));
 const readsAndTyping = new ReadTypingMirror(

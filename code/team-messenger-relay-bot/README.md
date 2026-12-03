@@ -408,31 +408,28 @@ POST /_matrix/client/unstable/com.cirqle/invite_link {"room_id": "!…", "reset"
      (nginx ──> relay bot, the person's token)
   ──> a connected number the person reads is in the room (a group, or a community's
       space room), an admin (power level 50 or more) when there is one
-  ──> relay bot, in its own command room for invite links:
-      "!wa sudo <owner> doin <room> invite-link [--reset]" (the bridge's own command, as the number)
-  ──> 200 {"link": "https://chat.whatsapp.com/…"} from the bridge bot's answer
+  ──> our bridge build: POST /_matrix/provision/v3/cirqle/invite_link?user_id=<owner>&login_id=<login>
+      {"room_id", "reset"} ──> whatsmeow GetGroupInviteLink as that number
+  ──> 200 {"link": "https://chat.whatsapp.com/…"}
 ```
 
 WhatsApp gives the link to admins, and to members in groups that let members
 add people (faq.whatsapp.com/3242937609289432). `reset` revokes the old link
 and makes a new one; only an admin number may. Refusals come back as
 `{"errcode", "error"}` with a message for people: 403 when none of the person's
-numbers is in the room or connected, or a reset without an admin number; 400 for
-anything but a WhatsApp group or community; 502 when WhatsApp refused; 504 when
-the bridge has not answered within 90 s. The bridge answers with an `m.notice`
-that does not point at the command, then sends `com.beeper.message_send_status`
-for the command's event; the answer is the bot's last notice before that status,
-so a greeting or a late answer to an earlier command is never taken. The bridge
-runs commands side by side, so the next command goes only after the last one's
-status, even after a 504 (it waits up to 10 minutes for it). Requests go one at
-a time, in a room of their own (account data
-`com.cirqle.team_messenger.bridge_command_room.whatsapp.invite-links`).
+numbers is in the room or connected, a reset without an admin number, or
+WhatsApp's own "only admins" and "not in this group"; 400 for anything but a
+WhatsApp group or community; 502 when WhatsApp refused otherwise; 504 when it
+has not answered within 75 s. The link is the bridge's HTTP answer to this
+request, as with `cirqle/group_admin`: the bridge's `invite-link` command
+answers with a message that does not say which command it answers, so
+matching answers to requests that way was unreliable.
 
-The relay bot does not log the link. The bridge does: it logs at debug level
-(`logging.min_level: debug`), so its log keeps each answer and WhatsApp's invite
-code, as it keeps every message it bridges. That log is the mautrix-whatsapp
-container's output on cirqle-vps-misc, readable by root; the links also stay in
-the command room's history, which only the relay bot and the bridge bot are in.
+Neither the relay bot nor the bridge logs the link or sends it to a room. The
+bridge logs WhatsApp's traffic at debug level (`logging.min_level: debug`), so
+its log keeps WhatsApp's answer with the invite code, as it keeps every message
+it bridges. That log is the mautrix-whatsapp container's output on
+cirqle-vps-misc, readable by root.
 
 ## Read receipts and typing
 

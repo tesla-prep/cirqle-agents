@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { anotherNumberMessage, heldByAnotherNumber } from "../dist/account-logins.js";
-import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning-client.js";
+import { BridgeLoginError, BridgeProvisioningClient } from "../dist/account-connection/bridge-provisioning-client.js";
 import { AppserviceEventWaiter, bridgeAnswer } from "../dist/element-chats/bridge-answers.js";
 import { privateRoomBody } from "../dist/element-chats/client-api-proxy.js";
 import { addMemberOutcome, channelRefusal, ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
-import { inviteLinkRefusal, WhatsAppInviteLinks } from "../dist/element-chats/invite-links.js";
 import { contactIdentifier, newChatUserId, newChatUserName, parseNewChatUserId, puppetContact } from "../dist/element-chats/new-chat-users.js";
 import { planMirror, reactionChange } from "../dist/element-chats/reaction-mirror.js";
 
@@ -446,123 +446,88 @@ function groupState(users, chatId = "120363000000000001@g.us") {
     member(`@whatsapp_lid-1:${server}`),
   ];
 }
-test("Invite to group via link: ElementChats hands over the person's numbers in the room and which are connected", async () => {
-  const { chats } = chatsWith({ inboxes: 2 });
+
+test("Invite to group via link: each request gets the bridge's answer to it, through an admin number when there is one", async () => {
+  const { chats, calls } = chatsWith({ inboxes: 2 });
   const second = `@account_whatsapp_wa-second:${server}`;
-  const handed = [];
-  chats.deps.inviteLinks = { link: async (...args) => (handed.push(args), "https://chat.whatsapp.com/Abc") };
-  chats.deps.client.roomState = async (_room, asUser) => (asUser === second ? [] : groupState({ [owner]: 50 }));
-  assert.equal(await chats.inviteLink(anna, "!group", true), "https://chat.whatsapp.com/Abc");
-  const [[userId, room, numbers, connected, reset]] = handed;
-  assert.deepEqual([userId, room, reset], [anna, "!group", true]);
-  assert.deepEqual(numbers.inRoom.map(account => account.ownerId), [owner]);
-  assert.deepEqual(connected.map(account => account.ownerId), [owner]);
-  const offline = chatsWith({ loggedOut: true });
-  offline.chats.deps.inviteLinks = chats.deps.inviteLinks;
-  offline.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
-  await offline.chats.inviteLink(anna, "!group", false);
-  assert.deepEqual(handed[1][3], []);
-});
-
-/** WhatsAppInviteLinks with a bridge that answers each command as `answer(command, eventId)` says. */
-function inviteLinksWith(answer, waitMs = 1000, busyMs = 1000) {
-  const events = new AppserviceEventWaiter();
-  const bridge = { name: "whatsapp", botId: `@whatsappbot:${server}`, commandPrefix: "!wa" };
-  const commands = [];
-  const bot = (type, content) => ({ type, room_id: "!commands", sender: bridge.botId, content });
-  const say = {
-    notice: body => bot("m.room.message", { msgtype: "m.notice", body }),
-    greeting: body => bot("m.room.message", { msgtype: "m.text", body }),
-    status: eventId => bot("com.beeper.message_send_status", { status: "SUCCESS", "m.relates_to": { rel_type: "m.reference", event_id: eventId } }),
+  const withSecond = users => [...groupState(users), { type: "m.room.member", state_key: second, content: { membership: "join" } }];
+  let state = withSecond({ [second]: 50 });
+  chats.deps.client.roomState = async () => state;
+  chats.deps.provisioning.whatsapp.inviteLink = async (asOwner, loginId, request) => {
+    calls.push(["link", asOwner, loginId, request]);
+    await sleep(request.room === "!group-a" ? 30 : 0);
+    return `https://chat.whatsapp.com/${request.room.slice(1)}`;
   };
-  const client = {
-    sendEvent: async (room, type, content, asUser) => {
-      const eventId = `$command-${commands.length + 1}`;
-      commands.push([room, content.body, asUser]);
-      const { now = [], later = [] } = answer(content.body, eventId, say);
-      for (const event of now) events.handle(event);
-      if (later.length) setTimeout(() => later.forEach(event => events.handle(event)), 5);
-      return eventId;
-    },
-  };
-  const links = new WhatsAppInviteLinks(client, { commandRoom: async () => "!commands" }, events, `@relay-bot:${server}`, waitMs, busyMs);
-  return { links, commands, bridge, events };
-}
-
-const numbersIn = (accounts, users, chatId) => ({ state: groupState(users, chatId), inRoom: accounts });
-
-test("Invite to group via link: through an admin number when there is one, reset only by an admin", async () => {
-  const { links, commands, bridge } = inviteLinksWith((_body, eventId, say) => ({ later: [say.notice("https://chat.whatsapp.com/Abc"), say.status(eventId)] }));
-  const main = { bridge, accountName: "wa-main", displayName: "Main #1", ownerId: owner };
-  const second = { bridge, accountName: "wa-second", displayName: "Second", ownerId: `@account_whatsapp_wa-second:${server}` };
-  const both = [main, second];
-  assert.equal(await links.link(anna, "!group", numbersIn(both, { [second.ownerId]: 50 }), both, false), "https://chat.whatsapp.com/Abc");
-  await links.link(anna, "!group", numbersIn(both, { [second.ownerId]: 50 }), both, true);
-  await links.link(anna, "!group", numbersIn(both, {}), both, false);
-  assert.deepEqual(commands, [
-    ["!commands", `!wa sudo ${second.ownerId} doin !group invite-link`, `@relay-bot:${server}`],
-    ["!commands", `!wa sudo ${second.ownerId} doin !group invite-link --reset`, `@relay-bot:${server}`],
-    ["!commands", `!wa sudo ${owner} doin !group invite-link`, `@relay-bot:${server}`],
+  assert.deepEqual(await Promise.all([chats.inviteLink(anna, "!group-a", false), chats.inviteLink(anna, "!group-b", true)]), [
+    "https://chat.whatsapp.com/group-a",
+    "https://chat.whatsapp.com/group-b",
   ]);
-  await assert.rejects(links.link(anna, "!group", numbersIn(both, {}), both, true), error => error instanceof ElementChatRefusal && error.status === 403);
-  await assert.rejects(links.link(anna, "!dm", numbersIn(both, {}, "14695551234@s.whatsapp.net"), both, false), /Only WhatsApp groups and communities/);
-  await assert.rejects(links.link(anna, "!group", numbersIn(both, {}), [], false), /not connected/);
-  await assert.rejects(links.link(anna, "!group", numbersIn([], {}), [], false), error => error.status === 403);
-  assert.equal(commands.length, 3);
+  state = withSecond({});
+  await chats.inviteLink(anna, "!group-c", false);
+  assert.deepEqual(calls, [
+    ["link", second, "14695550000", { room: "!group-a", reset: false }],
+    ["link", second, "14695550000", { room: "!group-b", reset: true }],
+    ["link", owner, "14695550000", { room: "!group-c", reset: false }],
+  ]);
 });
 
-test("invite links: only the bot's last notice before the status of our own command is the answer", async () => {
-  const main = account => ({ bridge: account, accountName: "wa-main", displayName: "Main #1", ownerId: owner });
-  const group = (links, bridge) => links.link(anna, "!group", numbersIn([main(bridge)], { [owner]: 50 }), [main(bridge)], false);
+test("Invite to group via link refuses what WhatsApp would not do and passes on the bridge's refusal", async () => {
+  const refusal = async (chats, reset = false) => {
+    const error = await chats.inviteLink(anna, "!group", reset).then(() => undefined, error => error);
+    assert.ok(error instanceof ElementChatRefusal, String(error));
+    return error;
+  };
+  const { chats, calls } = chatsWith();
+  chats.deps.provisioning.whatsapp.inviteLink = async (...args) => (calls.push(args), "https://chat.whatsapp.com/Abc");
+  chats.deps.client.roomState = async () => groupState({});
+  const reset = await refusal(chats, true);
+  assert.equal(reset.status, 403);
+  assert.match(reset.message, /Only a group admin can reset/);
+  chats.deps.client.roomState = async () => groupState({}, "14695551234@s.whatsapp.net");
+  assert.match((await refusal(chats)).message, /Only WhatsApp groups and communities/);
+  chats.deps.client.roomState = async () => [];
+  assert.equal((await refusal(chats)).status, 403);
+  assert.equal(calls.length, 0);
 
-  // a greeting, and a command sent before a restart answered late: neither is ours
-  const noise = inviteLinksWith((_body, eventId, say) => ({
-    later: [say.greeting("Hello, I'm a WhatsApp bridge bot"), say.notice("https://chat.whatsapp.com/Other"), say.status("$before-restart"), say.notice("https://chat.whatsapp.com/Ours"), say.status(eventId)],
-  }));
-  assert.equal(await group(noise.links, noise.bridge), "https://chat.whatsapp.com/Ours");
+  const offline = chatsWith({ loggedOut: true });
+  offline.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
+  const notConnected = await refusal(offline.chats);
+  assert.equal(notConnected.status, 403);
+  assert.match(notConnected.message, /not connected to WhatsApp/);
 
-  // the bridge answers before our send returns
-  const early = inviteLinksWith((_body, eventId, say) => ({ now: [say.notice("https://chat.whatsapp.com/Early"), say.status(eventId)] }));
-  assert.equal(await group(early.links, early.bridge), "https://chat.whatsapp.com/Early");
-
-  // a notice with no status is no answer, and comes late to nobody
-  let first;
-  const silent = inviteLinksWith((_body, eventId, say) => {
-    if (!first) {
-      first = eventId;
-      return { later: [say.notice("https://chat.whatsapp.com/Late")] };
-    }
-    return { later: [say.status(first), say.notice("https://chat.whatsapp.com/Second"), say.status(eventId)] };
-  }, 50, 100);
-  await assert.rejects(group(silent.links, silent.bridge), error => error instanceof ElementChatRefusal && error.status === 504);
-  assert.equal(await group(silent.links, silent.bridge), "https://chat.whatsapp.com/Second");
-
-  const refused = inviteLinksWith((_body, eventId, say) => ({
-    later: [say.notice("Failed to get invite link: you don't have the permission to get the group's invite link"), say.status(eventId)],
-  }));
-  const error = await group(refused.links, refused.bridge).then(() => undefined, error => error);
-  assert.equal(error.status, 502);
-  assert.match(error.message, /only group admins share this group's link, and Main #1 is not one/);
-  assert.match(inviteLinkRefusal("Failed to get invite link: client is nil", "Main #1"), /didn't give the link: client is nil/);
+  const refused = chatsWith();
+  refused.chats.deps.client.roomState = async () => groupState({});
+  refused.chats.deps.provisioning.whatsapp.inviteLink = async () => {
+    throw new BridgeLoginError("WhatsApp lets only group admins share this group's link, and the number is not one", false, 403);
+  };
+  const notAdmin = await refusal(refused.chats);
+  assert.equal(notAdmin.status, 403);
+  assert.match(notAdmin.message, /only group admins share this group's link/);
+  refused.chats.deps.provisioning.whatsapp.inviteLink = async () => {
+    throw new BridgeLoginError("Something went wrong. Try again later.", false, 500);
+  };
+  assert.equal((await refusal(refused.chats)).status, 502);
 });
 
-test("invite links: after a 504 the next command waits until the bridge has answered the last one", async () => {
-  let lateAnswer;
-  const { links, commands, bridge, events } = inviteLinksWith((_body, eventId, say) => {
-    if (commands.length === 1) {
-      lateAnswer = [say.notice("https://chat.whatsapp.com/GroupA"), say.status(eventId)];
-      return {};
-    }
-    return { now: [say.notice("https://chat.whatsapp.com/GroupB"), say.status(eventId)] };
-  }, 50);
-  const main = { bridge, accountName: "wa-main", displayName: "Main #1", ownerId: owner };
-  const group = chat => links.link(anna, chat, numbersIn([main], { [owner]: 50 }), [main], false);
-
-  await assert.rejects(group("!group-a"), error => error instanceof ElementChatRefusal && error.status === 504);
-  const second = group("!group-b");
-  await new Promise(resolve => setTimeout(resolve, 30));
-  assert.equal(commands.length, 1);
-  lateAnswer.forEach(event => events.handle(event));
-  assert.equal(await second, "https://chat.whatsapp.com/GroupB");
-  assert.deepEqual(commands.map(([, body]) => body), [`!wa sudo ${owner} doin !group-a invite-link`, `!wa sudo ${owner} doin !group-b invite-link`]);
+test("the bridge's invite_link: the request names the room and the login, a refusal keeps its status", async () => {
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  let answer = { status: 200, body: { link: "https://chat.whatsapp.com/Abc" } };
+  globalThis.fetch = async (url, init) => {
+    requests.push([String(url), init.method, JSON.parse(init.body)]);
+    return new Response(JSON.stringify(answer.body), { status: answer.status });
+  };
+  try {
+    const bridge = new BridgeProvisioningClient("http://bridge:29318", "secret");
+    assert.equal(await bridge.inviteLink(owner, "14695550000", { room: "!group", reset: true }), "https://chat.whatsapp.com/Abc");
+    const [url, method, body] = requests[0];
+    assert.equal(method, "POST");
+    assert.equal(new URL(url).pathname, "/_matrix/provision/v3/cirqle/invite_link");
+    assert.equal(new URL(url).searchParams.get("login_id"), "14695550000");
+    assert.deepEqual(body, { room_id: "!group", reset: true });
+    answer = { status: 504, body: { errcode: "M_UNKNOWN", error: "WhatsApp has not answered. Try again in a while." } };
+    await assert.rejects(bridge.inviteLink(owner, "14695550000", { room: "!group", reset: false }), error => error instanceof BridgeLoginError && error.status === 504 && /has not answered/.test(error.message));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

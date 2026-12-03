@@ -28,7 +28,6 @@ import {
   type NewChatUser,
 } from "./new-chat-users.js";
 import { inboxBook, type PhoneBookEntry } from "./inbox-book.js";
-import type { WhatsAppInviteLinks } from "./invite-links.js";
 import { isWhatsAppAdmin, isWhatsAppGroup, membershipIn, powerLevelsSchema, userLevel, whatsAppAdminLevel, whatsAppNumbersIn } from "./whatsapp-group-numbers.js";
 
 /** One row of Element's people search. */
@@ -139,7 +138,6 @@ export class ElementChats {
       prepareChat: (account: ConnectedAccount, room: MatrixRoomId) => Promise<void>;
       /** What the homeserver pushes to the relay bot, such as the bridges' answers to the owners' events. */
       events: AppserviceEventWaiter;
-      inviteLinks: Pick<WhatsAppInviteLinks, "link">;
     },
   ) {}
 
@@ -377,10 +375,7 @@ export class ElementChats {
     }
     if (!acting) throw new ElementChatRefusal(`${admins[0]!.displayName} is not connected to WhatsApp`, 403);
     const owner = acting.account.ownerId;
-    await this.deps.provisioning.whatsapp.setGroupAdmin(owner, acting.loginId, { room, participant, admin }).catch((error: Error) => {
-      if (!(error instanceof BridgeLoginError)) throw error;
-      throw new ElementChatRefusal(error.message, [400, 403, 502, 504].includes(error.status) ? error.status : 502);
-    });
+    await this.deps.provisioning.whatsapp.setGroupAdmin(owner, acting.loginId, { room, participant, admin }).catch(bridgeRefusal);
     console.log(`${userId} ${admin ? "made" : "dismissed"} ${participant} ${admin ? "an admin of" : "as admin of"} ${room} through ${owner}`);
     for (let waited = 0; waited < groupAdminShownMs; waited += 1000) {
       const levels = powerLevelsSchema.safeParse(await this.deps.client.stateEvent(room, "m.room.power_levels", "", owner).catch(() => undefined));
@@ -390,12 +385,26 @@ export class ElementChats {
     console.error(`${room}: the new role of ${participant} is not shown after 20 s`);
   }
 
-  /** «Invite to group via link» (VLA-1722, invite-links.ts) through the numbers in the room the person reads. */
+  /**
+   * «Invite to group via link» (VLA-1722) of a WhatsApp group or community from our bridge build, as a connected number
+   * the person reads, an admin when there is one (WhatsApp gives members the link only in some groups); reset needs an admin.
+   */
   async inviteLink(userId: MatrixUserId, room: MatrixRoomId, reset: boolean): Promise<string> {
-    const numbers = await whatsAppNumbersIn(this.deps.client, await this.accountsReadBy(userId), room);
-    const connected: ConnectedAccount[] = [];
-    for (const account of numbers.inRoom) if (await this.connectedLoginId(account)) connected.push(account);
-    return this.deps.inviteLinks.link(userId, room, numbers, connected, reset);
+    const { state, inRoom } = await whatsAppNumbersIn(this.deps.client, await this.accountsReadBy(userId), room);
+    if (!inRoom.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
+    if (!isWhatsAppGroup(state)) throw new ElementChatRefusal("Only WhatsApp groups and communities have invite links");
+    const connected: { account: ConnectedAccount; loginId: string }[] = [];
+    for (const account of inRoom) {
+      const loginId = await this.connectedLoginId(account);
+      if (loginId) connected.push({ account, loginId });
+    }
+    if (!connected.length) throw new ElementChatRefusal("Your numbers in this group are not connected to WhatsApp", 403);
+    const admin = connected.find(({ account }) => isWhatsAppAdmin(state, account.ownerId));
+    if (reset && !admin) throw new ElementChatRefusal("Only a group admin can reset the link, and none of your numbers here is one", 403);
+    const { account, loginId } = admin ?? connected[0]!;
+    const link = await this.deps.provisioning.whatsapp.inviteLink(account.ownerId, loginId, { room, reset }).catch(bridgeRefusal);
+    console.log(`${userId} ${reset ? "reset" : "got"} the invite link of ${room} through ${account.ownerId}`);
+    return link;
   }
 
   /** The room points to `target` in its creator's name, and is emptied a minute later. */
@@ -631,6 +640,12 @@ export class ElementChats {
     }
     console.error(`${room}: ${userId} has not joined after 20 s`);
   }
+}
+
+/** A refusal of our bridge build (400, 403, 502 or 504, with a message for people) as the relay bot's. */
+function bridgeRefusal(error: Error): never {
+  if (!(error instanceof BridgeLoginError)) throw error;
+  throw new ElementChatRefusal(error.message, [400, 403, 502, 504].includes(error.status) ? error.status : 502);
 }
 
 /**
