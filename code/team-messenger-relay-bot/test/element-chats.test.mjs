@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import { anotherNumberMessage, heldByAnotherNumber } from "../dist/account-logins.js";
-import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning-client.js";
+import { BridgeLoginError, BridgeProvisioningClient } from "../dist/account-connection/bridge-provisioning-client.js";
 import { AppserviceEventWaiter, bridgeAnswer } from "../dist/element-chats/bridge-answers.js";
 import { privateRoomBody } from "../dist/element-chats/client-api-proxy.js";
 import { addMemberOutcome, channelRefusal, ElementChatRefusal, ElementChats } from "../dist/element-chats/element-chats.js";
@@ -445,3 +446,88 @@ function groupState(users, chatId = "120363000000000001@g.us") {
     member(`@whatsapp_lid-1:${server}`),
   ];
 }
+
+test("Invite to group via link: each request gets the bridge's answer to it, through an admin number when there is one", async () => {
+  const { chats, calls } = chatsWith({ inboxes: 2 });
+  const second = `@account_whatsapp_wa-second:${server}`;
+  const withSecond = users => [...groupState(users), { type: "m.room.member", state_key: second, content: { membership: "join" } }];
+  let state = withSecond({ [second]: 50 });
+  chats.deps.client.roomState = async () => state;
+  chats.deps.provisioning.whatsapp.inviteLink = async (asOwner, loginId, request) => {
+    calls.push(["link", asOwner, loginId, request]);
+    await sleep(request.room === "!group-a" ? 30 : 0);
+    return `https://chat.whatsapp.com/${request.room.slice(1)}`;
+  };
+  assert.deepEqual(await Promise.all([chats.inviteLink(anna, "!group-a", false), chats.inviteLink(anna, "!group-b", true)]), [
+    "https://chat.whatsapp.com/group-a",
+    "https://chat.whatsapp.com/group-b",
+  ]);
+  state = withSecond({});
+  await chats.inviteLink(anna, "!group-c", false);
+  assert.deepEqual(calls, [
+    ["link", second, "14695550000", { room: "!group-a", reset: false }],
+    ["link", second, "14695550000", { room: "!group-b", reset: true }],
+    ["link", owner, "14695550000", { room: "!group-c", reset: false }],
+  ]);
+});
+
+test("Invite to group via link refuses what WhatsApp would not do and passes on the bridge's refusal", async () => {
+  const refusal = async (chats, reset = false) => {
+    const error = await chats.inviteLink(anna, "!group", reset).then(() => undefined, error => error);
+    assert.ok(error instanceof ElementChatRefusal, String(error));
+    return error;
+  };
+  const { chats, calls } = chatsWith();
+  chats.deps.provisioning.whatsapp.inviteLink = async (...args) => (calls.push(args), "https://chat.whatsapp.com/Abc");
+  chats.deps.client.roomState = async () => groupState({});
+  const reset = await refusal(chats, true);
+  assert.equal(reset.status, 403);
+  assert.match(reset.message, /Only a group admin can reset/);
+  chats.deps.client.roomState = async () => groupState({}, "14695551234@s.whatsapp.net");
+  assert.match((await refusal(chats)).message, /Only WhatsApp groups and communities/);
+  chats.deps.client.roomState = async () => [];
+  assert.equal((await refusal(chats)).status, 403);
+  assert.equal(calls.length, 0);
+
+  const offline = chatsWith({ loggedOut: true });
+  offline.chats.deps.client.roomState = async () => groupState({ [owner]: 50 });
+  const notConnected = await refusal(offline.chats);
+  assert.equal(notConnected.status, 403);
+  assert.match(notConnected.message, /not connected to WhatsApp/);
+
+  const refused = chatsWith();
+  refused.chats.deps.client.roomState = async () => groupState({});
+  refused.chats.deps.provisioning.whatsapp.inviteLink = async () => {
+    throw new BridgeLoginError("WhatsApp lets only group admins share this group's link, and the number is not one", false, 403);
+  };
+  const notAdmin = await refusal(refused.chats);
+  assert.equal(notAdmin.status, 403);
+  assert.match(notAdmin.message, /only group admins share this group's link/);
+  refused.chats.deps.provisioning.whatsapp.inviteLink = async () => {
+    throw new BridgeLoginError("Something went wrong. Try again later.", false, 500);
+  };
+  assert.equal((await refusal(refused.chats)).status, 502);
+});
+
+test("the bridge's invite_link: the request names the room and the login, a refusal keeps its status", async () => {
+  const realFetch = globalThis.fetch;
+  const requests = [];
+  let answer = { status: 200, body: { link: "https://chat.whatsapp.com/Abc" } };
+  globalThis.fetch = async (url, init) => {
+    requests.push([String(url), init.method, JSON.parse(init.body)]);
+    return new Response(JSON.stringify(answer.body), { status: answer.status });
+  };
+  try {
+    const bridge = new BridgeProvisioningClient("http://bridge:29318", "secret");
+    assert.equal(await bridge.inviteLink(owner, "14695550000", { room: "!group", reset: true }), "https://chat.whatsapp.com/Abc");
+    const [url, method, body] = requests[0];
+    assert.equal(method, "POST");
+    assert.equal(new URL(url).pathname, "/_matrix/provision/v3/cirqle/invite_link");
+    assert.equal(new URL(url).searchParams.get("login_id"), "14695550000");
+    assert.deepEqual(body, { room_id: "!group", reset: true });
+    answer = { status: 504, body: { errcode: "M_UNKNOWN", error: "WhatsApp has not answered. Try again in a while." } };
+    await assert.rejects(bridge.inviteLink(owner, "14695550000", { room: "!group", reset: false }), error => error instanceof BridgeLoginError && error.status === 504 && /has not answered/.test(error.message));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});

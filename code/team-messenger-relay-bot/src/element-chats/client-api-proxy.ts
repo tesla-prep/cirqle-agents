@@ -26,6 +26,9 @@ import { ElementChatRefusal, type DirectoryUser, type ElementChats } from "./ele
  *   POST /_matrix/client/unstable/com.cirqle/group_admin  {"room_id", "user_id", "admin"}: one of our numbers
  *                                                  that is an admin of the WhatsApp group makes the member
  *                                                  an admin or dismisses them (ElementChats.setGroupAdmin)
+ *   POST /_matrix/client/unstable/com.cirqle/invite_link  {"room_id", "reset"?}: the WhatsApp invite link of a
+ *                                                  group or community, {"link"}; `reset` makes a new one
+ *                                                  (ElementChats.inviteLink)
  *   POST /_matrix/client/unstable/com.cirqle/contacts[/save|/delete|/editors]  the shared contact book
  *                                                  (handleContactBook below, contact-book.ts)
  *
@@ -55,6 +58,10 @@ export async function handleClientApi(
   }
   if (path === phoneBookPath) {
     await handlePhoneBook(call);
+    return;
+  }
+  if (path === inviteLinkPath) {
+    await handleInviteLink(call);
     return;
   }
   if (/\/user_directory\/search$/.test(path)) {
@@ -145,6 +152,8 @@ const groupAdminPath = "/_matrix/client/unstable/com.cirqle/group_admin";
 const phoneBookPath = "/_matrix/client/unstable/com.cirqle/phone_book";
 const phoneBookSchema = z.object({ network: z.enum(["whatsapp", "telegram"]), account: z.string() });
 const groupAdminSchema = z.object({ room_id: z.string().startsWith("!"), user_id: z.string().startsWith("@"), admin: z.boolean() });
+const inviteLinkPath = "/_matrix/client/unstable/com.cirqle/invite_link";
+const inviteLinkSchema = z.object({ room_id: z.string().startsWith("!"), reset: z.boolean().default(false) });
 
 /** A POST from a person the homeserver knows, to one of the routes below. */
 interface ClientCall {
@@ -181,6 +190,20 @@ async function handleGroupApi({ response, body, userId, options }: ClientCall, p
     reply(response, 200, "{}");
   } catch (error) {
     refuse(response, error as Error, `group admin ${change.admin} for ${change.user_id} in ${change.room_id} by ${userId}`);
+  }
+}
+
+async function handleInviteLink({ response, body, userId, options }: ClientCall): Promise<void> {
+  const request = inviteLinkSchema.safeParse(JSON.parse(body)).data;
+  if (!request) {
+    reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id is missing" }));
+    return;
+  }
+  try {
+    const link = await options.chats.inviteLink(userId, request.room_id as MatrixRoomId, request.reset);
+    reply(response, 200, JSON.stringify({ link }));
+  } catch (error) {
+    refuse(response, error as Error, `invite link of ${request.room_id} for ${userId}`);
   }
 }
 

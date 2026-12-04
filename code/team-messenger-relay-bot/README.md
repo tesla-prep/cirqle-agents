@@ -398,6 +398,39 @@ when it has not answered within 30 s. `user_id` is a member's ghost or the
 owner of another of our numbers in the group. Matrix power levels can't do
 this by themselves: the number, at 50, can't lower another admin at 50.
 
+## Invite links
+
+CIRQLE Messenger's «Invite to group via link» and «Invite to community via link»
+(VLA-1722), like the same screens in WhatsApp:
+
+```text
+POST /_matrix/client/unstable/com.cirqle/invite_link {"room_id": "!…", "reset": false}
+     (nginx ──> relay bot, the person's token)
+  ──> a connected number the person reads is in the room (a group, or a community's
+      space room), an admin (power level 50 or more) when there is one
+  ──> our bridge build: POST /_matrix/provision/v3/cirqle/invite_link?user_id=<owner>&login_id=<login>
+      {"room_id", "reset"} ──> whatsmeow GetGroupInviteLink as that number
+  ──> 200 {"link": "https://chat.whatsapp.com/…"}
+```
+
+WhatsApp gives the link to admins, and to members in groups that let members
+add people (faq.whatsapp.com/3242937609289432). `reset` revokes the old link
+and makes a new one; only an admin number may. Refusals come back as
+`{"errcode", "error"}` with a message for people: 403 when none of the person's
+numbers is in the room or connected, a reset without an admin number, or
+WhatsApp's own "only admins" and "not in this group"; 400 for anything but a
+WhatsApp group or community; 502 when WhatsApp refused otherwise; 504 when it
+has not answered within 75 s. The link is the bridge's HTTP answer to this
+request, as with `cirqle/group_admin`: the bridge's `invite-link` command
+answers with a message that does not say which command it answers, so
+matching answers to requests that way was unreliable.
+
+Neither the relay bot nor the bridge logs the link or sends it to a room. The
+bridge logs WhatsApp's traffic at debug level (`logging.min_level: debug`), so
+its log keeps WhatsApp's answer with the invite code, as it keeps every message
+it bridges. That log is the mautrix-whatsapp container's output on
+cirqle-vps-misc, readable by root.
+
 ## Read receipts and typing
 
 The bridges carry read receipts and typing only for logged-in users, so clients

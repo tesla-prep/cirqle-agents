@@ -134,6 +134,16 @@ export class BridgeProvisioningClient {
     await this.call("POST", "/cirqle/group_admin", owner, body, loginId);
   }
 
+  /**
+   * The invite link of a WhatsApp group or community, as one of the owner's
+   * logins (our bridge build's `cirqle/invite_link`); `reset` revokes the old
+   * link first. The bridge refuses with 400, 403, 502 or 504 and a message for people.
+   */
+  async inviteLink(owner: MatrixUserId, loginId: string, request: { room: MatrixRoomId; reset: boolean }): Promise<string> {
+    const body = { room_id: request.room, reset: request.reset };
+    return inviteLinkSchema.parse(await this.call("POST", "/cirqle/invite_link", owner, body, loginId)).link;
+  }
+
   private async call(
     method: "GET" | "POST",
     path: string,
@@ -237,3 +247,4 @@ const whoamiSchema = z.object({
 });
 
 const bridgeErrorSchema = z.object({ error: z.string() });
+const inviteLinkSchema = z.object({ link: z.string().startsWith("https://chat.whatsapp.com/") });
