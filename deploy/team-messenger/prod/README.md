@@ -37,6 +37,14 @@ webroot, one per host.
       tuwunel/ whatsapp/ telegram/ appservices/
 ```
 
+The host's nightly autorestic backup (cirqle-sso `ops/`) is the only copy that
+leaves the box, encrypted. Before it runs, it sends tuwunel SIGUSR2; with
+`TUWUNEL_ADMIN_SIGNAL_EXECUTE` tuwunel then writes a consistent RocksDB
+checkpoint to `data/tuwunel/checkpoint-<epoch>`, and the backup deletes it
+afterwards. The bridges' `bridge.db` go as SQLite `.backup` copies. To restore
+tuwunel, stop it and point `TUWUNEL_DATABASE_PATH` at a copy of the restored
+checkpoint ([tuwunel backups](https://matrix-construct.github.io/tuwunel/backups.html)).
+
 ## Update
 
 From the repository root:
