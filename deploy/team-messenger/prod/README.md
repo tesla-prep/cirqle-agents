@@ -41,9 +41,13 @@ The host's nightly autorestic backup (cirqle-sso `ops/`) is the only copy that
 leaves the box, encrypted. Before it runs, it sends tuwunel SIGUSR2; with
 `TUWUNEL_ADMIN_SIGNAL_EXECUTE` tuwunel then writes a consistent RocksDB
 checkpoint to `data/tuwunel/checkpoint-<epoch>`, and the backup deletes it
-afterwards. The bridges' `bridge.db` go as SQLite `.backup` copies. To restore
-tuwunel, stop it and point `TUWUNEL_DATABASE_PATH` at a copy of the restored
-checkpoint ([tuwunel backups](https://matrix-construct.github.io/tuwunel/backups.html)).
+afterwards. Attachments are not in the checkpoint: they are files in
+`data/tuwunel/media/`, backed up as they are. The bridges' `bridge.db` go as
+SQLite `.backup` copies. To restore tuwunel: stop it, put the files of the
+restored `checkpoint-<epoch>/` and the restored `media/` into an empty
+`data/tuwunel/`, start it, then clear the restored one-time keys
+([tuwunel backups](https://matrix-construct.github.io/tuwunel/backups.html)).
+`TUWUNEL_DATABASE_PATH` stays as it is: it is the path inside the container.
 
 ## Update
 
