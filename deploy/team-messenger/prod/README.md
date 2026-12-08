@@ -45,8 +45,10 @@ afterwards. Attachments are not in the checkpoint: they are files in
 `data/tuwunel/media/`, backed up as they are. The bridges' `bridge.db` go as
 SQLite `.backup` copies. To restore tuwunel: stop it, put the files of the
 restored `checkpoint-<epoch>/` and the restored `media/` into an empty
-`data/tuwunel/`, start it, then clear the restored one-time keys
+`data/tuwunel/`, start it
 ([tuwunel backups](https://matrix-construct.github.io/tuwunel/backups.html)).
+From tuwunel 2.1.0, clear the restored one-time keys before clients connect
+(`users clear-one-time-keys`); v1.9.3 here has no such command.
 `TUWUNEL_DATABASE_PATH` stays as it is: it is the path inside the container.
 
 ## Update
