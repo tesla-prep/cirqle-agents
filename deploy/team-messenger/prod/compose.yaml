@@ -37,6 +37,9 @@ services:
       # asks timeout=0: after a quiet night the app sat 5 s with its list on screen,
       # but sending and unread counts not ready (element-web CIRQLE.md, «One domain»).
       TUWUNEL_CLIENT_SYNC_TIMEOUT_MIN: "0"
+      # SIGUSR2 writes a consistent RocksDB checkpoint to /var/lib/tuwunel/checkpoint-<epoch>;
+      # the host's nightly backup sends it off-site and deletes it (cirqle-sso ops/, VLA-1915).
+      TUWUNEL_ADMIN_SIGNAL_EXECUTE: '["server checkpoint-database"]'
     volumes:
       - ./data/tuwunel:/var/lib/tuwunel
       - ./data/appservices:/appservices:ro
