@@ -30,8 +30,24 @@ export async function whatsAppNumbersIn(client: MatrixAppserviceClient, accounts
 }
 
 /** A WhatsApp group or community (its parent group), not a private chat or a channel. */
-export function isWhatsAppGroup(state: RoomStateEvent[]): boolean {
-  return !!state.find(event => event.type === "m.bridge")?.content.channel?.id?.endsWith("@g.us");
+export function isWhatsAppGroup(state: RoomStateEvent[], publishedBy?: MatrixUserId): boolean {
+  const id = state.find(event => event.type === "m.bridge" && (!publishedBy || event.sender === publishedBy))?.content.channel?.id;
+  return typeof id === "string" && id.endsWith("@g.us");
+}
+
+export function canWriteInRoom(state: RoomStateEvent[], userId: MatrixUserId): boolean {
+  const levels = state.find(event => event.type === "m.room.power_levels")?.content;
+  return membershipIn(state, userId) === "join" &&
+    userLevel(levels, userId) >= (levels?.events?.["m.room.message"] ?? levels?.events_default ?? 0);
+}
+
+export async function connectedWhatsAppNumbers(inRoom: ConnectedAccount[], loginFor: (account: ConnectedAccount) => Promise<string | undefined>): Promise<{ account: ConnectedAccount; loginId: string }[]> {
+  const connected: { account: ConnectedAccount; loginId: string }[] = [];
+  for (const account of inRoom) {
+    const loginId = await loginFor(account);
+    if (loginId) connected.push({ account, loginId });
+  }
+  return connected;
 }
 
 export function isWhatsAppAdmin(state: RoomStateEvent[], userId: MatrixUserId): boolean {

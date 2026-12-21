@@ -431,6 +431,22 @@ its log keeps WhatsApp's answer with the invite code, as it keeps every message
 it bridges. That log is the mautrix-whatsapp container's output on
 cirqle-vps-misc, readable by root.
 
+## Sharing WhatsApp group history
+
+Element sends `POST /_matrix/client/unstable/com.cirqle/share_group_history`
+with the staff member's Matrix bearer token and `{"room_id", "user_id", "joined_at"}`.
+`user_id` is the recipient's WhatsApp ghost in that group, and `joined_at` is
+the integer Unix timestamp in milliseconds from the bridge's invite-link join event.
+
+The requester must be joined to the bridged group, have permission to send
+messages, and read a connected WhatsApp number joined to the group. The relay
+chooses the number, preferring a group admin when available, and sends
+`{"room_id", "participant", "joined_at"}` to the bridge's
+`POST /_matrix/provision/v3/cirqle/share_group_history?user_id=<owner>&login_id=<login>`.
+The bridge checks eligibility and WhatsApp permissions and sends the history
+natively. The relay returns `200 {"sent": true}` or the bridge's error status
+and never reads or logs the history.
+
 ## Read receipts and typing
 
 The bridges carry read receipts and typing only for logged-in users, so clients

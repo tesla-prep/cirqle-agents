@@ -342,6 +342,7 @@ const eventIdSchema = z.object({ event_id: z.string() });
 const stateSchema = z.array(
   z.object({
     type: z.string(),
+    sender: z.string().optional(),
     state_key: z.string().optional(),
     origin_server_ts: z.number().optional(),
     content: z.object({

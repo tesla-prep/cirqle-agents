@@ -41,6 +41,10 @@ export async function handleClientApi(
   options: ClientApiOptions,
 ): Promise<void> {
   const path = new URL(request.url ?? "/", "http://client").pathname;
+  if (path === shareGroupHistoryPath && request.method === "POST") {
+    await handleShareGroupHistory(request, response, options);
+    return;
+  }
   const body = request.method === "POST" ? await readBody(request, 1024 * 1024) : undefined;
   if (contactBookPaths.has(path) && body !== undefined) {
     await handleContactBook(request, response, path, body, options);
@@ -154,6 +158,12 @@ const phoneBookSchema = z.object({ network: z.enum(["whatsapp", "telegram"]), ac
 const groupAdminSchema = z.object({ room_id: z.string().startsWith("!"), user_id: z.string().startsWith("@"), admin: z.boolean() });
 const inviteLinkPath = "/_matrix/client/unstable/com.cirqle/invite_link";
 const inviteLinkSchema = z.object({ room_id: z.string().startsWith("!"), reset: z.boolean().default(false) });
+const shareGroupHistoryPath = "/_matrix/client/unstable/com.cirqle/share_group_history";
+const historyShareSchema = z.strictObject({
+  room_id: z.string().regex(/^![^\s]+$/),
+  user_id: z.string().regex(/^@[^:\s]+:[^\s]+$/),
+  joined_at: z.int(),
+});
 
 /** A POST from a person the homeserver knows, to one of the routes below. */
 interface ClientCall {
@@ -204,6 +214,30 @@ async function handleInviteLink({ response, body, userId, options }: ClientCall)
     reply(response, 200, JSON.stringify({ link }));
   } catch (error) {
     refuse(response, error as Error, `invite link of ${request.room_id} for ${userId}`);
+  }
+}
+
+async function handleShareGroupHistory(request: IncomingMessage, response: ServerResponse, options: ClientApiOptions): Promise<void> {
+  const auth = request.headers.authorization;
+  const userId = auth && /^Bearer \S+$/i.test(auth)
+    ? await whoAmI(request, options.homeserverUrl, false).catch(() => undefined)
+    : undefined;
+  if (!userId) {
+    reply(response, 401, JSON.stringify({ errcode: auth ? "M_UNKNOWN_TOKEN" : "M_MISSING_TOKEN", error: "A valid Matrix access token is required" }));
+    return;
+  }
+  const share = await readBody(request, 1024 * 1024)
+    .then(body => historyShareSchema.safeParse(JSON.parse(body)).data)
+    .catch(() => undefined);
+  if (!share) {
+    reply(response, 400, JSON.stringify({ errcode: "M_BAD_JSON", error: "room_id, user_id and an integer joined_at are required" }));
+    return;
+  }
+  try {
+    await options.chats.shareGroupHistory(userId, share.room_id as MatrixRoomId, share.user_id as MatrixUserId, share.joined_at);
+    reply(response, 200, JSON.stringify({ sent: true }));
+  } catch (error) {
+    refuse(response, error instanceof BridgeLoginError ? new ElementChatRefusal(error.message, error.status) : error as Error);
   }
 }
 
@@ -270,10 +304,10 @@ async function handleCreateRoom({ request, response, body, userId, options }: Cl
   }
 }
 
-/** A refusal is shown to the person as is; anything else is logged and answered in general terms. */
-function refuse(response: ServerResponse, error: Error, what: string): void {
+/** A refusal is shown to the person as is; anything else is answered in general terms. */
+function refuse(response: ServerResponse, error: Error, what?: string): void {
   const refused = error instanceof ElementChatRefusal || error instanceof BridgeLoginError;
-  if (!refused) console.error(`${what} failed`, error);
+  if (!refused && what) console.error(`${what} failed`, error);
   const status = error instanceof ElementChatRefusal ? error.status : refused ? 400 : 500;
   const errcode = status === 403 ? "M_FORBIDDEN" : status === 404 ? "M_NOT_FOUND" : "M_UNKNOWN";
   reply(response, status, JSON.stringify({ errcode, error: refused ? error.message : "Something went wrong. Try again later." }));
@@ -309,11 +343,11 @@ const createRoomSchema = z.object({
   initial_state: z.array(z.object({ type: z.string(), state_key: z.string().optional() }).loose()).optional(),
 });
 
-async function whoAmI(request: IncomingMessage, homeserverUrl: string): Promise<MatrixUserId | undefined> {
+async function whoAmI(request: IncomingMessage, homeserverUrl: string, allowActingAs = true): Promise<MatrixUserId | undefined> {
   const authorization = request.headers.authorization;
   if (!authorization) return undefined;
   // An appservice acting as one of its users names them in `user_id`; the homeserver checks it.
-  const actingAs = new URL(request.url ?? "/", "http://client").searchParams.get("user_id");
+  const actingAs = allowActingAs ? new URL(request.url ?? "/", "http://client").searchParams.get("user_id") : null;
   const query = actingAs ? `?user_id=${encodeURIComponent(actingAs)}` : "";
   const response = await fetch(`${homeserverUrl}/_matrix/client/v3/account/whoami${query}`, {
     headers: { Authorization: authorization },

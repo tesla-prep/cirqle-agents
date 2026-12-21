@@ -144,6 +144,15 @@ export class BridgeProvisioningClient {
     return inviteLinkSchema.parse(await this.call("POST", "/cirqle/invite_link", owner, body, loginId)).link;
   }
 
+  async shareGroupHistory(
+    owner: MatrixUserId,
+    loginId: string,
+    request: { room: MatrixRoomId; participant: MatrixUserId; joinedAt: number },
+  ): Promise<void> {
+    const body = { room_id: request.room, participant: request.participant, joined_at: request.joinedAt };
+    historyShareSchema.parse(await this.call("POST", "/cirqle/share_group_history", owner, body, loginId));
+  }
+
   private async call(
     method: "GET" | "POST",
     path: string,
@@ -163,12 +172,11 @@ export class BridgeProvisioningClient {
       ...(body ? { body: JSON.stringify(body) } : {}),
       signal: AbortSignal.timeout(5 * 60_000),
     });
-    const json = (await response.json()) as JsonValue;
     if (!response.ok) {
-      const error = bridgeErrorSchema.safeParse(json);
+      const error = bridgeErrorSchema.safeParse(await response.json().catch(() => undefined));
       throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`, response.status === 404, response.status);
     }
-    return json;
+    return (await response.json()) as JsonValue;
   }
 }
 
@@ -248,3 +256,4 @@ const whoamiSchema = z.object({
 
 const bridgeErrorSchema = z.object({ error: z.string() });
 const inviteLinkSchema = z.object({ link: z.string().startsWith("https://chat.whatsapp.com/") });
+const historyShareSchema = z.object({ sent: z.literal(true) });
