@@ -109,7 +109,10 @@ and the registration has `receive_ephemeral: true`, so staff read receipts and
 typing reach the bot. Since VLA-864 it also sends the shared contact book
 (`/_matrix/client/unstable/com.cirqle/contacts`, `/save`, `/delete`, `/editors`;
 relay bot README, «Shared contact book»); its first fill is run once by hand
-after the release (same section, «First fill»). tuwunel reads appservice files only on start, so a change
+after the release (same section, «First fill»). nginx also routes
+`/_matrix/client/unstable/com.cirqle/share_group_history` on both hosts to the
+relay bot; it requires a WhatsApp bridge build with the matching provisioning route.
+tuwunel reads appservice files only on start, so a change
 there needs `docker compose restart tuwunel`.
 
 Directory joins the external network `team-messenger`, so this stack must be up

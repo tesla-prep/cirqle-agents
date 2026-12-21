@@ -7,6 +7,7 @@ import type { ContactBook } from "../contact-book.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
 import {
+  bridgeFor,
   parseAccountOwnerId,
   relayBotId,
   type BridgeName,
@@ -28,7 +29,7 @@ import {
   type NewChatUser,
 } from "./new-chat-users.js";
 import { inboxBook, type PhoneBookEntry } from "./inbox-book.js";
-import { isWhatsAppAdmin, isWhatsAppGroup, membershipIn, powerLevelsSchema, userLevel, whatsAppAdminLevel, whatsAppNumbersIn } from "./whatsapp-group-numbers.js";
+import { canWriteInRoom, connectedWhatsAppNumbers, isWhatsAppAdmin, isWhatsAppGroup, membershipIn, powerLevelsSchema, userLevel, whatsAppAdminLevel, whatsAppNumbersIn } from "./whatsapp-group-numbers.js";
 
 /** One row of Element's people search. */
 export interface DirectoryUser {
@@ -393,11 +394,7 @@ export class ElementChats {
     const { state, inRoom } = await whatsAppNumbersIn(this.deps.client, await this.accountsReadBy(userId), room);
     if (!inRoom.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
     if (!isWhatsAppGroup(state)) throw new ElementChatRefusal("Only WhatsApp groups and communities have invite links");
-    const connected: { account: ConnectedAccount; loginId: string }[] = [];
-    for (const account of inRoom) {
-      const loginId = await this.connectedLoginId(account);
-      if (loginId) connected.push({ account, loginId });
-    }
+    const connected = await connectedWhatsAppNumbers(inRoom, account => this.connectedLoginId(account));
     if (!connected.length) throw new ElementChatRefusal("Your numbers in this group are not connected to WhatsApp", 403);
     const admin = connected.find(({ account }) => isWhatsAppAdmin(state, account.ownerId));
     if (reset && !admin) throw new ElementChatRefusal("Only a group admin can reset the link, and none of your numbers here is one", 403);
@@ -405,6 +402,23 @@ export class ElementChats {
     const link = await this.deps.provisioning.whatsapp.inviteLink(account.ownerId, loginId, { room, reset }).catch(bridgeRefusal);
     console.log(`${userId} ${reset ? "reset" : "got"} the invite link of ${room} through ${account.ownerId}`);
     return link;
+  }
+
+  async shareGroupHistory(userId: MatrixUserId, room: MatrixRoomId, participant: MatrixUserId, joinedAt: number): Promise<void> {
+    const { state, inRoom } = await whatsAppNumbersIn(this.deps.client, await this.accountsReadBy(userId), room);
+    if (!inRoom.length) throw new ElementChatRefusal("None of your WhatsApp numbers is in this chat", 403);
+    if (!isWhatsAppGroup(state, bridgeFor("whatsapp", this.deps.serverName).botId) ||
+        state.some(event => event.type === "m.room.create" && event.content.type === "m.space")) {
+      throw new ElementChatRefusal("History can only be shared in WhatsApp groups");
+    }
+    if (!canWriteInRoom(state, userId)) throw new ElementChatRefusal("You can't write in this group", 403);
+    if (puppetContact(participant, this.deps.serverName)?.bridge !== "whatsapp" || membershipIn(state, participant) !== "join") {
+      throw new ElementChatRefusal("They are not in this WhatsApp group");
+    }
+    const connected = await connectedWhatsAppNumbers(inRoom, account => this.connectedLoginId(account));
+    const acting = connected.find(({ account }) => isWhatsAppAdmin(state, account.ownerId)) ?? connected[0];
+    if (!acting) throw new ElementChatRefusal("Your numbers in this group are not connected to WhatsApp", 403);
+    await this.deps.provisioning.whatsapp.shareGroupHistory(acting.account.ownerId, acting.loginId, { room, participant, joinedAt });
   }
 
   /** The room points to `target` in its creator's name, and is emptied a minute later. */
@@ -674,4 +688,3 @@ export function addMemberOutcome(contact: string, member: string, answer: Bridge
   if (known) return { outcome: "failed", contact, member, ...known };
   return { outcome: "failed", contact, member, error: "failed", message: answer.message ?? answer.internalError ?? "The number could not add them." };
 }
-

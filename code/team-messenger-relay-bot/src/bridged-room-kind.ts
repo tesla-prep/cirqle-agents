@@ -2,6 +2,7 @@ import type { MatrixUserId } from "./matrix-ids.js";
 
 export interface RoomStateEvent {
   type: string;
+  sender?: string | undefined;
   state_key?: string | undefined;
   origin_server_ts?: number | undefined;
   content: {
