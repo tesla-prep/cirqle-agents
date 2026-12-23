@@ -13,8 +13,15 @@
 # Memory limits keep a spike here from starving Keycloak and Vaultwarden on the same box.
 name: team-messenger
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   tuwunel:
+    logging: *logging
     image: ghcr.io/matrix-construct/tuwunel:v1.9.3
     restart: unless-stopped
     stop_grace_period: 30m
@@ -47,6 +54,7 @@ services:
       - "127.0.0.1:8008:8008"
 
   mautrix-whatsapp:
+    logging: *logging
     # Our build of v0.2609.0 with WhatsApp channels: github.com/tesla-prep/mautrix-whatsapp (CIRQLE.md).
     image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-79ef3b48
     restart: unless-stopped
@@ -56,6 +64,7 @@ services:
       - ./data/whatsapp:/data
 
   mautrix-telegram:
+    logging: *logging
     image: dock.mau.dev/mautrix/telegram:v0.2609.0
     restart: unless-stopped
     mem_limit: 768m
@@ -64,6 +73,7 @@ services:
       - ./data/telegram:/data
 
   relay-bot:
+    logging: *logging
     build:
       context: ./release
       dockerfile: code/team-messenger-relay-bot/Dockerfile
@@ -83,6 +93,7 @@ services:
   # Respond.io Custom Channel for the WhatsApp numbers switched on in Directory
   # (code/team-messenger-respond-io); nginx exposes only /respond-io/ on connect.
   respond-io:
+    logging: *logging
     build:
       context: ./release
       dockerfile: code/team-messenger-respond-io/Dockerfile
@@ -107,6 +118,7 @@ services:
   # tuwunel refuses private addresses for pushers, so it reaches Sygnal through
   # nginx at https://matrix.cirqlecirqle.com/_matrix/push/v1/notify.
   sygnal:
+    logging: *logging
     image: matrixdotorg/sygnal:v0.17.0
     restart: unless-stopped
     mem_limit: 128m
@@ -125,6 +137,7 @@ services:
       - "127.0.0.1:5000:5000"
 
   element:
+    logging: *logging
     image: ghcr.io/element-hq/element-web:v1.12.30
     restart: unless-stopped
     mem_limit: 64m

@@ -2,6 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { primaryLogin } from "../account-logins.js";
 import { BridgeLoginError, type BridgeProvisioningClient } from "../account-connection/bridge-provisioning-client.js";
+import { restricted, WhatsAppChatRefusal } from "../whatsapp-first-chats.js";
 import type { ConnectedAccountRegistry } from "../connected-account-registry.js";
 import type { ContactBook } from "../contact-book.js";
 import { inboxIdOf, type InboxReaderRegistry } from "../inbox-readers.js";
@@ -168,6 +169,8 @@ export class ElementChats {
     // A typed number or username is that one person only: the number's own phone book is not searched for it (VLA-864).
     const typed = personIdentifier(query, bridge);
     if (typed) {
+      // Only the chosen inbox resolves a typed WhatsApp number when the chat opens.
+      if (bridge === "whatsapp") return [[contact(typed), newChatUserName(typed, typed, account.displayName)]];
       const resolved = await provisioning.resolvePerson(account.ownerId, typed, false, loginId).catch(() => undefined);
       return resolved ? [[contact(typed), newChatUserName(resolved.name || typed, typed, account.displayName)]] : [];
     }
@@ -566,7 +569,11 @@ export class ElementChats {
   }
 
   private async openPrivateChat(account: ConnectedAccount, contact: NewChatUser, loginId: string): Promise<MatrixRoomId> {
-    const person = await this.deps.provisioning[account.bridge.name].resolvePerson(account.ownerId, contact.identifier, true, loginId);
+    const person = await this.deps.provisioning[account.bridge.name].resolvePerson(account.ownerId, contact.identifier, true, loginId)
+      .catch((error: Error) => {
+        if (error instanceof WhatsAppChatRefusal) throw new ElementChatRefusal(error.message, 409);
+        throw error;
+      });
     if (!person?.dm_room_mxid) throw new ElementChatRefusal(`${contact.identifier} is not on ${networkNames[account.bridge.name]}`);
     return person.dm_room_mxid as MatrixRoomId;
   }
@@ -578,6 +585,11 @@ export class ElementChats {
     loginId: string,
   ): Promise<MatrixRoomId> {
     const provisioning = this.deps.provisioning[account.bridge.name];
+    if (account.bridge.name === "whatsapp") {
+      const login = (await provisioning.logins(account.ownerId)).find(item => item.id === loginId);
+      if (!login || login.loggedOut || restricted(login)) throw new ElementChatRefusal("WhatsApp group creation is unavailable");
+      contacts = [...new Map(contacts.map(contact => [contact.identifier, contact])).values()];
+    }
     const people = await Promise.all(contacts.map(contact => provisioning.resolvePerson(account.ownerId, contact.identifier, false, loginId)));
     const missing = contacts.filter((_, index) => !people[index]).map(contact => contact.identifier);
     if (missing.length) throw new ElementChatRefusal(`Not on ${networkNames[account.bridge.name]}: ${missing.join(", ")}`);

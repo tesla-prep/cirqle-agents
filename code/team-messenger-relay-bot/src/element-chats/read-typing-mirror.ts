@@ -2,6 +2,7 @@ import { z } from "zod";
 
 import type { EphemeralEvent } from "../appservice-transaction.js";
 import type { MatrixAppserviceClient } from "../matrix-client.js";
+import { parseAccountOwnerId } from "../matrix-ids.js";
 import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
 import { isServiceUser } from "../staff-membership.js";
 
@@ -89,6 +90,7 @@ export class ReadTypingMirror {
     const owner = room ? this.portalOwner(room) : undefined;
     const activity = owner ? staffActivity(event, this.serverName, owner, this.serviceReaders) : undefined;
     if (!room || !owner || !activity) return;
+    if (activity.kind === "typing" && parseAccountOwnerId(owner, this.serverName)?.bridge === "whatsapp") return;
     const work = () =>
       this.apply(room, owner, activity).catch(error =>
         console.error(`${room}: repeating ${activity.kind} as the account failed`, error instanceof Error ? error.message : error),

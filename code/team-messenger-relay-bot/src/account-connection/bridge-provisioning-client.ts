@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { WhatsAppFirstChats } from "../whatsapp-first-chats.js";
 import type { JsonObject, JsonValue } from "../matrix-client.js";
 import type { MatrixRoomId, MatrixUserId } from "../matrix-ids.js";
 
@@ -21,6 +22,8 @@ export interface BridgeLogin {
   error?: string | undefined;
   /** Until when WhatsApp restricts the number (no new chats, linked devices may stop), while it does. */
   restrictedUntil?: Date | undefined;
+  enforcementType?: string | undefined;
+  onConnect?: boolean | undefined;
 }
 
 /**
@@ -35,6 +38,7 @@ export class BridgeProvisioningClient {
   constructor(
     private readonly provisioningUrl: string,
     private readonly sharedSecret: string,
+    private readonly firstChats?: WhatsAppFirstChats,
   ) {}
 
   async logins(owner: MatrixUserId): Promise<BridgeLogin[]> {
@@ -47,6 +51,8 @@ export class BridgeProvisioningClient {
       state: login.state?.state_event,
       error: login.state?.error,
       restrictedUntil: login.state?.info?.reachout_timelock_until,
+      ...(login.state?.info?.enforcement_type && { enforcementType: login.state.info.enforcement_type }),
+      ...(login.state?.info?.on_connect !== undefined && { onConnect: login.state.info.on_connect }),
     }));
   }
 
@@ -89,6 +95,14 @@ export class BridgeProvisioningClient {
     openChat: boolean,
     loginId?: string,
   ): Promise<ResolvedPerson | undefined> {
+    const resolve = () => this.resolve(owner, identifier, openChat, loginId);
+    if (!openChat || !this.firstChats) return resolve();
+    const login = (await this.logins(owner)).find(entry => entry.id === loginId);
+    if (!login) throw new BridgeLoginError("WhatsApp login unavailable");
+    return this.firstChats.open(login, identifier, resolve);
+  }
+
+  private async resolve(owner: MatrixUserId, identifier: string, openChat: boolean, loginId?: string): Promise<ResolvedPerson | undefined> {
     const path = `/${openChat ? "create_dm" : "resolve_identifier"}/${encodeURIComponent(identifier)}`;
     try {
       return resolvedPersonSchema.parse(await this.call(openChat ? "POST" : "GET", path, owner, undefined, loginId));
@@ -246,7 +260,11 @@ const whoamiSchema = z.object({
           .object({
             state_event: z.string(),
             error: z.string().optional(),
-            info: z.object({ reachout_timelock_until: z.coerce.date().optional() }).optional(),
+            info: z.object({
+              reachout_timelock_until: z.coerce.date().optional(),
+              enforcement_type: z.string().optional(),
+              on_connect: z.boolean().optional(),
+            }).nullish(),
           })
           .optional(),
       }),

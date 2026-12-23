@@ -68,21 +68,22 @@ configure_bridge() {
 configure_bridge whatsapp dock.mau.dev/mautrix/whatsapp:latest 29318
 configure_bridge telegram dock.mau.dev/mautrix/telegram:latest 29317
 
-# A newly linked WhatsApp number brings a year of history: the phone sends it
-# only when asked at linking (full sync), and each new chat gets up to 1000 of
-# its messages. The bridge sends full_sync_config only when all three are set.
-yq -i "
+# Limit history at linking. Keep operator-defined labels and proxy routes.
+yq -i '
   .network.history_sync.request_full_sync = true |
-  .network.history_sync.full_sync_config.days_limit = 365 |
-  .network.history_sync.full_sync_config.size_mb_limit = 2048 |
+  .network.history_sync.full_sync_config.days_limit = 60 |
+  .network.history_sync.full_sync_config.size_mb_limit = 512 |
   .network.history_sync.full_sync_config.storage_quota_mb = 10240 |
-  .backfill.max_initial_messages = 1000
-" whatsapp/config.yaml
+  .backfill.max_initial_messages = 100 |
+  (.network.os_name | select(. == "Mautrix-WhatsApp bridge" or . == null)) = "Linux" |
+  (.network.browser_name | select(. == "unknown" or . == null)) = "chrome"
+' whatsapp/config.yaml
 
 # Contacts are named as on WhatsApp, without the bridge's default " (WA)": the
 # inbox beside each chat already says which messenger it is. Changing it renames
 # every contact as the bridge next syncs them (after a restart, `sync contacts`).
 yq -i '.network.displayname_template = "{{or .BusinessName .PushName .Phone .RedactedPhone \"Unknown user\"}}"' whatsapp/config.yaml
+chmod 600 data/whatsapp/config.yaml
 
 if [ -n "${TELEGRAM_API_ID:-}" ]; then
   yq -i ".network.api_id = ${TELEGRAM_API_ID} | .network.api_hash = \"${TELEGRAM_API_HASH}\"" telegram/config.yaml

@@ -16,6 +16,7 @@ import { openRespondIoChat } from "./respond-io-chats.js";
 import { RespondIoInboxRegistry, respondIoReaderId } from "./respond-io-inboxes.js";
 import { TeamRoomSetup } from "./team-room-setup.js";
 import { TeamStaffRegistry } from "./team-staff-registry.js";
+import { WhatsAppFirstChats } from "./whatsapp-first-chats.js";
 import { WhatsAppRelink } from "./whatsapp-relink.js";
 import { readWhatsAppLidPhones } from "./whatsapp-lid-phones.js";
 import { readWhatsAppPortalLogins, readWhatsAppPortalRelay } from "./whatsapp-portal-logins.js";
@@ -49,6 +50,7 @@ const provisioning = {
   whatsapp: new BridgeProvisioningClient(
     configuration.bridgeProvisioning.whatsapp.url,
     configuration.bridgeProvisioning.whatsapp.secret,
+    new WhatsAppFirstChats(client, configuration.connection.secret, configuration.connection.whatsappBridgeDatabase),
   ),
 };
 const relink = new WhatsAppRelink(registry, provisioning.whatsapp, client, monitoringAlert(configuration.alertTelegram));
@@ -90,6 +92,7 @@ const setup: TeamRoomSetup = new TeamRoomSetup(
     const database = configuration.connection.whatsappBridgeDatabase;
     return new Map(database ? readWhatsAppLidPhones(database).map(pair => [pair.lid, pair.phone]) : []);
   },
+  id => relink.holdReason(id),
 );
 const telegramNumbers = new TelegramNumberPool({
   records: new TelegramNumberRecords(client),

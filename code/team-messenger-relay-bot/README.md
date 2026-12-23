@@ -449,16 +449,22 @@ and never reads or logs the history.
 
 ## Read receipts and typing
 
-The bridges carry read receipts and typing only for logged-in users, so clients
-never saw that staff read their message or were answering. The account owner
-repeats them (`element-chats/read-typing-mirror.ts`): when someone on staff
-reads a bridged chat (a public `m.read` receipt), the owner sends `m.read` on the
-same message, and WhatsApp shows blue ticks (the chat turns read on the number's
-phone as well); while someone on staff types, the owner types, renewed every
-20 s, and stops when they stop. Receipts and typing reach the bot because its
-registration has `receive_ephemeral: true`; tuwunel never pushes private
-receipts, so someone with read receipts off in Element is not repeated.
-Learning Center's and Respond.io's readers are not staff here.
+The account owner repeats public staff read receipts on WhatsApp and Telegram.
+Only Telegram receives typing notifications from the relay. The bot needs
+`receive_ephemeral: true`. Private receipts and service readers are excluded.
+
+## Starting WhatsApp chats
+
+Search defers phone resolution until a contact is selected. Element and
+Respond.io use the same guard before `create_dm`. A chat with message history
+for that login in the read-only bridge database can be reopened. With no
+database configured all opens are treated as new. Active restrictions block
+new opens. The first inbox reserves a contact for 48 hours at room creation,
+even before the first message. A definite missing contact releases the
+reservation. An ambiguous timeout retains it. The bot stores HMAC contact
+keys, login IDs and expiries in `com.cirqle.team_messenger.whatsapp_first_chats`.
+Run one relay writer and keep the connection signing secret stable.
+The guard does not inspect sends in already open rooms or on the phone.
 
 ## The number in Matrix
 
@@ -535,7 +541,7 @@ The bridge lists logins in random order, so `account-logins.ts` decides: a
 private chat is relayed through the login it belongs to (`fi.mau.receiver` in
 `m.bridge`), a group through one of the account's logins that is in it (from
 the WhatsApp bridge's `user_portal`), connected first; new chats and the
-account's status use the connected login; the old number keeps being relinked.
+account's status use the connected login; an ambiguous account needs manual linking.
 
 The per-account spaces get the same membership, so each account shows up
 in the sidebar. The bot renames each account's space (the one the bridge reports
@@ -587,53 +593,32 @@ never listed under «People».
 
 `GET /api/inboxes` also reports `respondIo` (true or false) for every inbox.
 
-## WhatsApp relinks itself
+## WhatsApp relinking
 
-WhatsApp ends a linked-device session now and then (the phone was offline for
-too long, or someone pressed «Выйти»). The bridge then keeps the login but marks
-it `BAD_CREDENTIALS`. Every `TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS` (default a
-minute) the bot looks for such logins and relinks them:
+The relay checks for logged-out numbers every `TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS`.
+Automatic pairing requires a signed `GET /relink/<token>`
+from the phone within ten minutes. Without a poll the bot sends one alert and waits. Directory obtains that URL through
+`GET /api/accounts/whatsapp/{name}/relink-link`. For an owner with multiple logins,
+append `?login_id=<digits>` to sign a link for that login. Unscoped links
+only work for single-login accounts. The poll returns the code
+without dashes, or an empty response. Manual linking cancels background
+pairing and takes priority for five minutes after the latest step.
 
-```text
-login logged out ──> phone-number login for +<login id> ──> 8-character pairing code
-   phone with that number: MacroDroid polls GET /relink/<token> every minute
-   ──> gets the code ──> opens WhatsApp ──> «Связать по номеру телефона» ──> code typed in
-   ──> bridge reports the login complete
-```
+Each code request consumes one of three attempts, including across restarts.
+Waits before attempts two and three are five and fifteen minutes. The third
+failure pauses linking until a successful manual connection. The relay saves
+attempts, holds and alert delivery per login in Matrix account data
+`com.cirqle.team_messenger.whatsapp_holds`. Monitoring retries undelivered
+alerts on subsequent checks.
 
-- `GET /api/accounts/whatsapp/{name}/relink-link` gives Directory the phone's
-  address. It is signed, names one account and does not expire.
-- `GET /relink/<token>` answers plain text: the code without the dash, or
-  nothing. A code is handed out once every three minutes, so the next poll does
-  not reopen WhatsApp while it is still linking.
-- A failed attempt (the code timed out) is retried after 5, then 15, then every
-  60 minutes. An account an admin disconnected has no login at all and is never
-  relinked.
-- `GET /api/accounts` reports `connectedAs: null` for a logged-out login and
-  `relinking: true` while a code is waiting for the phone.
-
-A ban is not relinked: pairing codes for a banned number only fail, hour after
-hour. The bridge's error for the logout tells it apart, as do WhatsApp's
-restrictions, which the bridge reports in the login's state:
-
-| Bridge reports | WhatsApp | The bot |
-| --- | --- | --- |
-| `wa-temporary-ban` (402), `wa-main-device-gone` (403), `wa-unknown-logout` (406) | banned the number, or WhatsApp was logged out on the phone (403 is also a phone switch) | asks for no more codes; once the bridge reports the login `CONNECTED` again, relinks as before |
-| `info.reachout_timelock_until` in the future | restricts the number: no new chats, linked devices may stop | asks for no codes until then |
-| `wa-logged-out` (401) and anything else | unlinked the device | relinks |
-
-Either way the monitoring chat hears once, from Cirqle Team Bot
-(`TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN`, `TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID`):
-check the ban on the phone and press Request review; an alert that did not go
-through is sent again on the next check. Once the ban is lifted, the phone's
-macro says so with `POST /relink/<token>/unbanned` (no body; answers `ok`, or
-nothing when no number of the account is banned), and the number is relinked as
-usual, backoff included, until the bridge reports it `CONNECTED`: WhatsApp may
-first ask to verify the number by SMS. Without the phone, connect it again with
-a connection link from Directory. Holds and sent alerts are
-kept by login in the bot's account data `com.cirqle.team_messenger.whatsapp_holds`
-(`{"logins": {"<number>": {"reason", "until", "alerted"}}}`, `until` null for a ban), because after a
-restart the bridge only says `wa-not-logged-in`.
+A future `reachout_timelock_until` pauses pairing until expiry. A rejected
+login (`wa-login-rejected`), temporary ban, missing primary device or
+unexplained logout needs a phone check. The signed phone endpoint
+`POST /relink/<token>/unbanned` can release an indefinite account hold
+after review. It cannot override the attempt limit or active restriction.
+A 401 alone cannot establish the cause. The account space publishes
+`error`, `on_connect`, `restricted_until`, `enforcement_type` and `hold_reason`
+when available.
 
 The phone must be the one that holds the number, with no screen lock: the macro
 can wake the screen but cannot type a PIN. Setup steps are in

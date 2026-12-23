@@ -18,7 +18,9 @@ const now = new Date("2026-10-07T12:00:00Z");
 
 test("a relink address names one WhatsApp account and only works with its own secret", () => {
   const token = createRelinkToken("wa-8126dd7f", secret);
-  assert.equal(readRelinkToken(token, secret), "wa-8126dd7f");
+  assert.deepEqual(readRelinkToken(token, secret), { accountName: "wa-8126dd7f" });
+  const scoped = createRelinkToken("main", secret, "15550008834");
+  assert.deepEqual(readRelinkToken(scoped, secret), { accountName: "main", loginId: "15550008834" });
   assert.equal(readRelinkToken(token, "x".repeat(40)), undefined);
   const [payload, signature] = token.split(".");
   const other = Buffer.from("relink:whatsapp:main").toString("base64url");
@@ -69,11 +71,12 @@ function relinkWith(logins, accountData = new Map(), delivered = () => true) {
     calls.alerts.push(text);
     return delivered();
   });
-  return { relink, calls, accountData };
+  relink.pendingCode(owner, now);
+  return { relink, calls, accountData, provisioning };
 }
 
-test("a ban, a locked phone or an unexplained logout is a ban; an unlinked device is not", () => {
-  for (const error of ["wa-temporary-ban", "wa-main-device-gone", "wa-unknown-logout"]) {
+test("a rejected login or unexplained logout pauses relinking, an unlinked device does not", () => {
+  for (const error of ["wa-login-rejected", "wa-temporary-ban", "wa-main-device-gone", "wa-unknown-logout"]) {
     assert.equal(whatsAppBlock(loggedOut(error), now)?.reason, error);
   }
   assert.equal(whatsAppBlock(loggedOut("wa-logged-out"), now), undefined);
@@ -118,6 +121,7 @@ test("a restricted number is told once, connected or not, and relinked once the 
   assert.equal(calls.codes, 0);
   assert.equal(calls.alerts.length, 1);
   assert.match(calls.alerts[0], /до 2026-10-07 13:00 UTC/);
+  relink.pendingCode(owner, until);
   await relink.check(until);
   assert.equal(calls.codes, 1);
 });
@@ -194,17 +198,69 @@ test("a temporary ban is not lifted by connecting or an error, only by CONNECTED
   assert.deepEqual(accountData.get("com.cirqle.team_messenger.whatsapp_holds"), { logins: {} });
 });
 
-test("a banned number does not stop another number of the same inbox from relinking, in either order", async () => {
+test("a legacy phone token cannot choose between multiple logins of the same owner", async () => {
   const banned = loggedOut("wa-main-device-gone");
   const unlinked = { ...loggedOut("wa-logged-out"), id: "15550001111", name: "+15550001111" };
   for (const order of [[banned, unlinked], [unlinked, banned]]) {
     const { relink, calls } = relinkWith({ current: order });
     await relink.check(now);
-    assert.deepEqual(calls.numbers, ["+15550001111"]);
+    assert.deepEqual(calls.numbers, []);
+    assert.equal(await relink.releaseBan(owner), false);
+    relink.pendingCode(owner, now, unlinked.id);
+    await relink.check(now);
+    await settle();
+    assert.deepEqual(calls.numbers, ["+" + unlinked.id]);
+    assert.equal(await relink.releaseBan(owner, banned.id), true);
   }
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("an absent or stale poll cannot trigger pairing", async () => {
+  const { relink, calls } = relinkWith({ current: [loggedOut("wa-logged-out")] });
+  await relink.check(new Date(now.getTime() + 600_000));
+  assert.equal(await relink.holdReason("15550008834"), "manual_relink_required");
+  assert.equal(calls.alerts.length, 1);
+  await relink.forget(owner);
+  await relink.check(now);
+  assert.equal(calls.codes, 0);
+});
+
+test("three failures across restarts persist a single alert and require a successful manual login", async () => {
+  const login = loggedOut("wa-logged-out");
+  const data = new Map();
+  let codes = 0, alerts = 0;
+  for (const minutes of [0, 4, 5, 20, 90]) {
+    const { relink, calls } = relinkWith({ current: [login] }, data);
+    const at = new Date(now.getTime() + minutes * 60_000);
+    relink.pendingCode(owner, at);
+    await relink.check(at);
+    await settle();
+    codes += calls.codes;
+    alerts += calls.alerts.length;
+    if (minutes >= 20) assert.equal(await relink.holdReason(login.id), "relink_exhausted");
+  }
+  assert.equal(codes, 3);
+  assert.equal(alerts, 1);
+  const { relink } = relinkWith({ current: [login] }, data);
+  assert.equal(await relink.releaseBan(owner), false);
+  await relink.manualConnected(owner, { ...login, state: "CONNECTED", loggedOut: false });
+  assert.equal(await relink.holdReason(login.id), undefined);
+});
+
+test("a manual login cancels even a delayed automatic start", async () => {
+  const { relink, provisioning, calls } = relinkWith({ current: [loggedOut("wa-logged-out")] });
+  const start = Promise.withResolvers();
+  provisioning.startLogin = () => start.promise;
+  let cancelled = false;
+  provisioning.cancelLogin = async () => { cancelled = true; };
+  await relink.check(now);
+  await relink.beginManual(owner);
+  start.resolve({ login_id: "stale" });
+  await settle();
+  assert.equal(cancelled, true);
+  assert.deepEqual(calls.numbers, []);
+});
 
 test("no codes for a ban until the phone says it is lifted, then the usual relinking until CONNECTED", async () => {
   const logins = { current: [loggedOut("wa-main-device-gone")] };
@@ -217,9 +273,11 @@ test("no codes for a ban until the phone says it is lifted, then the usual relin
   await relink.check(now);
   await settle();
   assert.deepEqual(calls.numbers, ["+15550008834"]);
-  await relink.check(new Date(Date.now() + 60_000));
+  relink.pendingCode(owner, new Date(now.getTime() + 60_000));
+  await relink.check(new Date(now.getTime() + 60_000));
   assert.equal(calls.codes, 1, "a failed code waits out the usual pause");
-  await relink.check(new Date(Date.now() + 6 * 60_000));
+  relink.pendingCode(owner, new Date(now.getTime() + 6 * 60_000));
+  await relink.check(new Date(now.getTime() + 6 * 60_000));
   assert.equal(calls.codes, 2, "and is asked for again, as WhatsApp may first want the number verified by SMS");
 
   logins.current = [{ ...loggedOut(undefined), loggedOut: false, state: "CONNECTED" }];
@@ -294,8 +352,10 @@ test("the phone repeating POST /unbanned keeps the pause of a failed attempt", a
   assert.equal(calls.codes, 1);
 
   assert.equal(await (await fetch(unbanned, { method: "POST" })).text(), "ok");
-  await relink.check(new Date(Date.now() + 60_000));
+  relink.pendingCode(owner, new Date(now.getTime() + 60_000));
+  await relink.check(new Date(now.getTime() + 60_000));
   assert.equal(calls.codes, 1);
-  await relink.check(new Date(Date.now() + 6 * 60_000));
+  relink.pendingCode(owner, new Date(now.getTime() + 6 * 60_000));
+  await relink.check(new Date(now.getTime() + 6 * 60_000));
   assert.equal(calls.codes, 2);
 });

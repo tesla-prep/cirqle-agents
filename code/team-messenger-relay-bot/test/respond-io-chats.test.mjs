@@ -1,7 +1,29 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { WhatsAppFirstChats } from "../dist/whatsapp-first-chats.js";
 import { numberForNewChat } from "../dist/respond-io-chats.js";
+
+test("Element and Respond.io share a durable first-chat reservation across numbers", async () => {
+  let data;
+  const guard = () => new WhatsAppFirstChats({
+    ownAccountData: async () => structuredClone(data),
+    setOwnAccountData: async (_, content) => { data = structuredClone(content); },
+  }, "test", null);
+  const one = guard();
+  let calls = 0;
+  const create = async () => ({ id: String(++calls) });
+  const a = login("1111"), b = login("2222");
+  await assert.rejects(one.open({ ...a, restrictedUntil: new Date(Date.now() + 60_000) }, "+12345678", create), /restricted/);
+  const results = await Promise.allSettled([one.open(a, "+12345678", create), one.open(b, "12345678", create)]);
+  assert.deepEqual(results.map(item => item.status), ["fulfilled", "rejected"]);
+  assert.equal(calls, 1);
+  assert.equal(JSON.stringify(data).includes("12345678"), false);
+  await assert.rejects(guard().open(b, "+12345678", create), /1111/);
+  Object.values(data)[0].until = Date.now() - 1;
+  await guard().open(b, "+12345678", create);
+  assert.equal(calls, 2);
+});
 
 const account = (bridge, accountName) => ({ bridge: { name: bridge }, accountName, displayName: accountName, ownerId: `@account_${bridge}_${accountName}:s` });
 const login = (id, loggedOut = false) => ({ id, name: `+${id}`, loggedOut });
@@ -26,4 +48,6 @@ test("a first message goes out from the first switched-on WhatsApp number that i
   assert.equal(numberForNewChat(accounts, on([]), logins), undefined);
   // Directory's order decides between two connected numbers.
   assert.equal(numberForNewChat(accounts, on(["whatsapp/andrey", "whatsapp/sales"]), logins)?.inbox, "whatsapp/sales");
+  logins.set(sales, [{ ...login("14695550000"), restrictedUntil: new Date(Date.now() + 60_000) }]);
+  assert.equal(numberForNewChat(accounts, on(["whatsapp/sales"]), logins), undefined);
 });

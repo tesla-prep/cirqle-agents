@@ -141,6 +141,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     const provisioning = options.provisioning[invite.bridge];
     const owner = ownerOf(invite.bridge, invite.accountName);
     const body = connectRequestSchema.parse(JSON.parse((await readBody(request)) || "{}"));
+    if (invite.bridge === "whatsapp") await options.relink.beginManual(owner);
     const view = await (route?.[2] === "/start"
       ? start(provisioning, owner, body.flow)
       : next(provisioning, owner, body.fields)
@@ -218,6 +219,7 @@ export function startConnectionServer(options: ConnectionServerOptions): Server 
     }
     const login = primaryLogin(after);
     console.log(`${owner} connected as ${login?.name ?? "?"}`);
+    if (provisioning === options.provisioning.whatsapp && login) await options.relink.manualConnected(owner, login);
     options.onConnected(owner);
     return { state: "connected", accountName: login?.name ?? "" };
   }
@@ -320,14 +322,14 @@ async function handleStaffApi(request: IncomingMessage, response: ServerResponse
 async function handleRelinkPhone(request: IncomingMessage, response: ServerResponse, path: string, options: ConnectionServerOptions): Promise<boolean> {
   const relinkRoute = path.match(/^\/relink\/([A-Za-z0-9_.-]+)(\/unbanned)?$/);
   if (!relinkRoute?.[1] || request.method !== (relinkRoute[2] ? "POST" : "GET")) return false;
-  const accountName = readRelinkToken(relinkRoute[1], options.connectionSecret);
-  if (!accountName) {
+  const target = readRelinkToken(relinkRoute[1], options.connectionSecret);
+  if (!target) {
     send(response, 404, "text/plain; charset=utf-8", "");
     return true;
   }
-  const owner = accountOwnerId("whatsapp", accountName, options.serverName);
+  const owner = accountOwnerId("whatsapp", target.accountName, options.serverName);
   // Plain text so MacroDroid can store the body in a variable; empty means "nothing to do".
-  const answer = relinkRoute[2] ? ((await options.relink.releaseBan(owner)) ? "ok" : "") : (options.relink.pendingCode(owner) ?? "");
+  const answer = relinkRoute[2] ? ((await options.relink.releaseBan(owner, target.loginId)) ? "ok" : "") : (options.relink.pendingCode(owner, new Date(), target.loginId) ?? "");
   send(response, 200, "text/plain; charset=utf-8", answer);
   return true;
 }
@@ -354,7 +356,15 @@ async function handleAccountApi(request: IncomingMessage, response: ServerRespon
   }
   const relinkLink = path.match(/^\/api\/accounts\/whatsapp\/([^/]+)\/relink-link$/)?.[1];
   if (request.method === "GET" && relinkLink && accountNamePattern.test(relinkLink)) {
-    sendJson(response, 200, { url: `${options.publicUrl}/relink/${createRelinkToken(relinkLink, options.connectionSecret)}` });
+    const loginId = new URL(request.url ?? "/", "http://connection").searchParams.get("login_id") ?? undefined;
+    if (loginId !== undefined) {
+      const owner = accountOwnerId("whatsapp", relinkLink, options.serverName);
+      if (!/^\d{7,15}$/.test(loginId) || !(await options.provisioning.whatsapp.logins(owner)).some(item => item.id === loginId)) {
+        sendJson(response, 404, { error: "Unknown WhatsApp login" });
+        return true;
+      }
+    }
+    sendJson(response, 200, { url: `${options.publicUrl}/relink/${createRelinkToken(relinkLink, options.connectionSecret, loginId)}` });
     return true;
   }
   const deleted = path.match(/^\/api\/accounts\/(whatsapp|telegram)\/([^/]+)$/);

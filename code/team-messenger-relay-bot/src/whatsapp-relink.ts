@@ -7,186 +7,254 @@ import type { BridgeLogin, BridgeLoginStep, BridgeProvisioningClient } from "./a
 import type { MatrixAppserviceClient } from "./matrix-client.js";
 import { accountNamePattern, type ConnectedAccount, type MatrixUserId } from "./matrix-ids.js";
 
-/**
- * Brings a WhatsApp account back after WhatsApp ends its linked-device session,
- * with no one at the phone:
- *
- *   bridge marks the login logged out ──> new phone-number login, pairing code
- *        ──> the phone that holds the number asks GET /relink/<token> every minute
- *        ──> a MacroDroid macro types the code into WhatsApp ──> login complete
- *
- * Only logged-out logins are relinked. An account an admin disconnected has no
- * login at all and stays disconnected. Failed attempts back off, so WhatsApp's
- * rate limit on pairing codes is not hit.
- *
- * A number WhatsApp banned is not relinked at all, and one it restricts not
- * before the restriction ends: the monitoring chat is told once, so that someone
- * presses Request review on the phone. Once the ban is lifted, the phone says so
- * on its relink address (POST /relink/<token>/unbanned, sent by its macro on
- * «This account can now use WhatsApp»), and the number is relinked as usual,
- * backoff included, until the bridge reports it CONNECTED; WhatsApp may first ask
- * to verify the number by SMS. Without the phone it is connected again by hand,
- * with a connection link from Directory. Holds are kept in the relay bot's
- * account data, because after a restart the bridge no longer says why a login
- * logged out.
- */
+/** Only a recently polling phone may request a code. Reserve each attempt
+ * in Matrix account data before contacting the bridge, including across restarts. */
 export class WhatsAppRelink {
-  private readonly attempts = new Map<MatrixUserId, RelinkAttempt>();
-  private holds: Map<string, Hold> | undefined;
+  private readonly attempts = new Map<string, RelinkAttempt>();
+  private readonly polls = new Map<MatrixUserId, Map<string, number>>();
+  private readonly manual = new Map<MatrixUserId, number>();
+  private queue = Promise.resolve();
+  private checking = false;
 
   constructor(
     private readonly registry: ConnectedAccountRegistry,
     private readonly provisioning: BridgeProvisioningClient,
     private readonly client: Pick<MatrixAppserviceClient, "ownAccountData" | "setOwnAccountData">,
-    /** Resolves true once the monitoring chat has the message. */
     private readonly alert: (text: string) => Promise<boolean>,
   ) {}
 
-  /** Starts a relink for every logged-out WhatsApp account that is due one and not held. */
+  // One writer for the account-data document. Never wait here for the phone.
+  private serialize<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(work);
+    this.queue = next.then(() => undefined, () => undefined);
+    return next;
+  }
+
   async check(now: Date = new Date()): Promise<void> {
-    const holds = await this.loadHolds();
-    for (const account of await this.registry.list()) {
-      if (account.bridge.name !== "whatsapp") continue;
-      const logins = await this.provisioning.logins(account.ownerId);
-      for (const login of logins) await this.updateHold(holds, account, login, now);
-      // Another number connected through the same account does not stop the old one coming back.
-      const login = logins.find(entry => entry.loggedOut && (holds.get(entry.id)?.released ?? true));
-      const attempt = this.attempts.get(account.ownerId);
-      if (!login?.loggedOut) {
-        this.attempts.delete(account.ownerId);
-        continue;
+    if (this.checking) return;
+    this.checking = true;
+    try {
+      for (const account of await this.registry.list()) {
+        if (account.bridge.name !== "whatsapp") continue;
+        await this.checkAccount(account, now).catch(() => {
+          console.error("Could not check WhatsApp relink for one inbox");
+        });
       }
-      if (!relinkDue(attempt, now)) continue;
-      void this.relink(account.ownerId, `+${login.id}`, attempt?.failures ?? 0);
+    } finally {
+      this.checking = false;
     }
   }
 
-  /**
-   * The pairing code the phone should type in now, without the dash, if any.
-   * Once handed out it is held back for a while, so the next poll does not
-   * reopen WhatsApp while it is still linking; if typing failed, it comes again.
-   */
-  pendingCode(owner: MatrixUserId, now: Date = new Date()): string | undefined {
-    const attempt = this.attempts.get(owner);
+  private async checkAccount(account: ConnectedAccount, now: Date): Promise<void> {
+    const owner = account.ownerId;
+    const logins = await this.provisioning.logins(owner);
+    await this.serialize(async () => {
+      const data = await this.load();
+      for (const login of logins) {
+        const id = login.id;
+        const poll = this.pollScope(owner, id, logins.length, now);
+        const block = whatsAppBlock(login, now);
+        const manual = (this.manual.get(owner) ?? 0) > now.getTime();
+        let hold = data.logins[id];
+        if (block) {
+          const until = block.until?.toISOString() ?? null;
+          // A temporary restriction must never shorten an existing indefinite hold.
+          if (!hold || hold.reason === "manual_relink_required" || (hold.until !== null && hold.until !== until) ||
+              (hold.released && until === null && hold.reason !== block.reason)) {
+            hold = { reason: block.reason, until, alerted: false, released: false };
+            data.logins[id] = hold;
+            await this.save(data);
+          }
+        } else if (!hold && login.loggedOut && poll === undefined && !manual && !this.attempts.has(id)) {
+          hold = { reason: "manual_relink_required", until: null, alerted: false, released: false };
+          data.logins[id] = hold;
+          await this.save(data);
+        } else if (hold && (login.state === "CONNECTED" ||
+            (hold.reason === "manual_relink_required" && poll !== undefined) ||
+            (hold.until !== null && Date.parse(hold.until) <= now.getTime()))) {
+          delete data.logins[id];
+          hold = undefined;
+          await this.save(data);
+        }
+        if (hold && !hold.alerted && await this.alert(blockAlert(account, login, hold))) {
+          hold.alerted = true;
+          await this.save(data);
+        }
+        if (login.state === "CONNECTED" && data.retries?.[id]) {
+          delete data.retries[id];
+          await this.save(data);
+        }
+        if (!login.loggedOut || (hold && !hold.released) || (login.restrictedUntil && login.restrictedUntil > now)) {
+          await this.cancel(id);
+        }
+      }
+      if (this.isRelinking(owner) || (this.manual.get(owner) ?? 0) > now.getTime()) return;
+      const login = logins.find(item => {
+        const hold = data.logins[item.id];
+        const retry = data.retries?.[item.id];
+        return item.loggedOut && (!hold || hold.released) &&
+          (!item.restrictedUntil || item.restrictedUntil <= now) &&
+          this.pollScope(owner, item.id, logins.length, now) !== undefined &&
+          (!retry || retry.count >= 3 || relinkDue({ inProgress: false, nextTryAt: new Date(retry.next) }, now));
+      });
+      if (!login) return;
+      const id = login.id;
+      const previous = data.retries?.[id];
+      if (previous && previous.count >= 3) {
+        await this.exhaust(data, account, login);
+        return;
+      }
+      const count = (previous?.count ?? 0) + 1;
+      data.retries ??= {};
+      data.retries[id] = { count, next: now.getTime() + relinkBackoffMs(count) };
+      await this.save(data);
+      const scope = this.pollScope(owner, id, logins.length, now);
+      if (scope === undefined || (this.manual.get(owner) ?? 0) > now.getTime()) return;
+      const attempt: RelinkAttempt = { owner, scope };
+      this.attempts.set(id, attempt);
+      void this.relink(account, login, attempt).catch(() => console.error("Could not record WhatsApp relink outcome"));
+    });
+  }
+
+  // Legacy signed links identify an owner only. Never guess which of two phones is polling.
+  private pollScope(owner: MatrixUserId, id: string, loginCount: number, now: Date): string | undefined {
+    const polls = this.polls.get(owner);
+    const fresh = (scope: string) => {
+      const at = polls?.get(scope);
+      return at !== undefined && at > now.getTime() - 10 * 60_000;
+    };
+    if (fresh(id)) return id;
+    return loginCount === 1 && fresh("") ? "" : undefined;
+  }
+
+  pendingCode(owner: MatrixUserId, now: Date = new Date(), scope = ""): string | undefined {
+    const polls = this.polls.get(owner) ?? new Map<string, number>();
+    polls.set(scope, now.getTime());
+    this.polls.set(owner, polls);
+    const attempt = [...this.attempts.values()].find(item => item.owner === owner && item.scope === scope);
     if (!attempt?.code || !codeDue(attempt.codeServedAt, now)) return undefined;
     attempt.codeServedAt = now;
     return attempt.code.replace(/-/g, "");
   }
 
   isRelinking(owner: MatrixUserId): boolean {
-    return this.attempts.get(owner)?.inProgress === true;
+    return [...this.attempts.values()].some(item => item.owner === owner);
   }
 
-  /** Directory deleted the account: a relink waiting for the phone is cancelled, and none starts again. */
+  private async cancel(id: string): Promise<void> {
+    const attempt = this.attempts.get(id);
+    this.attempts.delete(id);
+    if (attempt?.step) await this.provisioning.cancelLogin(attempt.owner, attempt.step);
+  }
+
   async forget(owner: MatrixUserId): Promise<void> {
-    const step = this.attempts.get(owner)?.step;
-    this.attempts.delete(owner);
-    if (step) await this.provisioning.cancelLogin(owner, step).catch(() => undefined);
+    this.polls.delete(owner);
+    for (const [id, attempt] of this.attempts) {
+      if (attempt.owner === owner) await this.cancel(id);
+    }
   }
 
-  /**
-   * The phone saw WhatsApp lift the ban: the account's banned numbers are
-   * relinked from the next check on, then with the usual pauses, however often
-   * the phone repeats it. False when none of them is held for a ban.
-   */
-  async releaseBan(owner: MatrixUserId): Promise<boolean> {
-    const holds = await this.loadHolds();
-    const banned = (await this.provisioning.logins(owner)).flatMap(login => {
-      const hold = holds.get(login.id);
-      return hold?.until === null ? [hold] : [];
+  async beginManual(owner: MatrixUserId): Promise<void> {
+    // Includes abandoned pages. Refresh on each /next, time out after the pairing window.
+    this.manual.set(owner, Date.now() + 5 * 60_000);
+    await this.forget(owner);
+  }
+
+  async manualConnected(owner: MatrixUserId, login: BridgeLogin): Promise<void> {
+    await this.forget(owner);
+    if (login.state !== "CONNECTED") return;
+    await this.serialize(async () => {
+      const data = await this.load();
+      if (!data.logins[login.id] && !data.retries?.[login.id]) return;
+      if (!login.restrictedUntil || login.restrictedUntil <= new Date()) delete data.logins[login.id];
+      delete data.retries?.[login.id];
+      await this.save(data);
     });
-    if (banned.length === 0) return false;
-    const fresh = banned.filter(hold => !hold.released);
-    if (fresh.length === 0) return true;
-    for (const hold of fresh) hold.released = true;
-    // Only the first signal starts at once; a repeat keeps the running attempt and its pause.
-    if (!this.isRelinking(owner)) this.attempts.delete(owner);
-    await this.saveHolds(holds);
-    return true;
   }
 
-  /**
-   * A ban holds the login until the bridge reports it CONNECTED again (connecting
-   * or an error proves nothing), a restriction until it ends; a ban is never
-   * shortened by a later restriction. The alert is marked sent only once
-   * delivered, so a failed one goes again on the next check, even after the
-   * bridge has forgotten the ban.
-   */
-  private async updateHold(holds: Map<string, Hold>, account: ConnectedAccount, login: BridgeLogin, now: Date): Promise<void> {
-    const block = whatsAppBlock(login, now);
-    let hold = holds.get(login.id);
-    if (block) {
-      const until = block.until?.toISOString() ?? null;
-      if (!hold || (hold.until !== null && hold.until !== until)) {
-        hold = { reason: block.reason, until, alerted: false, released: false };
-        holds.set(login.id, hold);
-        await this.saveHolds(holds);
+  async releaseBan(owner: MatrixUserId, loginId?: string): Promise<boolean> {
+    const logins = await this.provisioning.logins(owner);
+    const id = loginId ?? (logins.length === 1 ? logins[0]!.id : undefined);
+    if (!id || !logins.some(login => login.id === id)) return false;
+    return this.serialize(async () => {
+      const data = await this.load();
+      const hold = data.logins[id];
+      if (!hold || hold.until !== null || !Object.hasOwn(banErrors, hold.reason)) return false;
+      if (!hold.released) {
+        hold.released = true;
+        await this.save(data);
       }
-    } else if (hold && (hold.until !== null || login.state === "CONNECTED")) {
-      holds.delete(login.id);
-      await this.saveHolds(holds);
-      return;
+      return true;
+    });
+  }
+
+  async holdReason(id: string): Promise<string | undefined> {
+    const hold = (await this.load()).logins[id];
+    if (!hold || hold.released || (hold.until && Date.parse(hold.until) <= Date.now())) return undefined;
+    return hold.reason;
+  }
+
+  private async load(): Promise<RelinkState> {
+    const stored = await this.client.ownAccountData(holdsEventType);
+    return stored === undefined ? { logins: {} } : holdsSchema.parse(stored);
+  }
+
+  private async save(data: RelinkState): Promise<void> {
+    const { logins, retries } = data;
+    await this.client.setOwnAccountData(holdsEventType, retries && Object.keys(retries).length ? { logins, retries } : { logins });
+  }
+
+  private async exhaust(data: RelinkState, account: ConnectedAccount, login: BridgeLogin): Promise<void> {
+    const hold = { reason: "relink_exhausted", until: null, alerted: false, released: false };
+    data.logins[login.id] = hold;
+    await this.save(data);
+    if (await this.alert(blockAlert(account, login, hold))) {
+      hold.alerted = true;
+      await this.save(data);
     }
-    if (!hold || hold.alerted || !(await this.alert(blockAlert(account, login, hold)))) return;
-    hold.alerted = true;
-    await this.saveHolds(holds);
   }
 
-  private async loadHolds(): Promise<Map<string, Hold>> {
-    if (!this.holds) {
-      const stored = await this.client.ownAccountData(holdsEventType);
-      this.holds = new Map(Object.entries(stored === undefined ? {} : holdsSchema.parse(stored).logins));
-    }
-    return this.holds;
-  }
-
-  private async saveHolds(holds: Map<string, Hold>): Promise<void> {
-    await this.client.setOwnAccountData(holdsEventType, { logins: Object.fromEntries(holds) });
-  }
-
-  private async relink(owner: MatrixUserId, phoneNumber: string, failures: number): Promise<void> {
-    const attempt: RelinkAttempt = { inProgress: true, failures, nextTryAt: new Date(0) };
-    this.attempts.set(owner, attempt);
+  private async relink(account: ConnectedAccount, login: BridgeLogin, attempt: RelinkAttempt): Promise<void> {
+    const { owner } = attempt;
+    const id = login.id;
+    const current = () => this.attempts.get(id) === attempt;
     try {
       const start = await this.provisioning.startLogin(owner, "phone");
-      const step = await this.provisioning.continueLogin(owner, start, { phone_number: phoneNumber });
+      if (!current()) return await this.provisioning.cancelLogin(owner, start);
+      attempt.step = start;
+      const step = await this.provisioning.continueLogin(owner, start, { phone_number: "+" + id });
+      if (!current()) return await this.provisioning.cancelLogin(owner, step);
       if (step.type !== "display_and_wait" || step.display_and_wait?.type !== "code" || !step.display_and_wait.data) {
-        throw new Error(`unexpected login step ${step.type}`);
+        throw new Error("unexpected login step");
       }
       attempt.code = step.display_and_wait.data;
       attempt.step = step;
-      console.log(`${owner}: relinking ${phoneNumber}, waiting for the phone to enter the code`);
       const done = await this.provisioning.continueLogin(owner, step);
-      if (done.type !== "complete") throw new Error(`unexpected login step ${done.type}`);
-      console.log(`${owner}: relinked ${phoneNumber}`);
-      this.attempts.delete(owner);
-    } catch (error) {
-      attempt.failures += 1;
-      attempt.nextTryAt = new Date(Date.now() + relinkBackoffMs(attempt.failures));
-      console.error(
-        `${owner}: relink attempt ${attempt.failures} failed, next at ${attempt.nextTryAt.toISOString()}:`,
-        error instanceof Error ? error.message : error,
-      );
+      if (done.type !== "complete") throw new Error("incomplete login");
+    } catch {
+      if (!current()) return;
+      await this.serialize(async () => {
+        const data = await this.load();
+        if (!current() || data.retries?.[id]?.count !== 3) return;
+        await this.exhaust(data, account, login);
+      });
     } finally {
-      attempt.inProgress = false;
-      delete attempt.code;
-      delete attempt.step;
+      if (current()) this.attempts.delete(id);
     }
   }
 }
 
 interface RelinkAttempt {
-  inProgress: boolean;
+  scope: string;
+  owner: MatrixUserId;
   code?: string;
-  /** The login step waiting for the code, so a deleted account's relink can be cancelled. */
   step?: BridgeLoginStep;
   codeServedAt?: Date;
-  failures: number;
-  nextTryAt: Date;
 }
 
-/** Logouts that WhatsApp's own code names a ban or a locked account (whatsmeow ConnectFailureReason 402, 403, 406). */
+/** Pause until the operator checks the phone. A rejected login alone does not establish a ban. */
 const banErrors: Record<string, string> = {
+  "wa-login-rejected": "WhatsApp отклонил вход при подключении (401). Проверьте статус на телефоне",
   "wa-temporary-ban": "временный бан",
   "wa-main-device-gone": "WhatsApp вышел на телефоне: так бывает при бане или смене телефона",
   "wa-unknown-logout": "WhatsApp отключил номер без объяснения причины",
@@ -202,7 +270,11 @@ const holdSchema = z.object({
   /** The phone reported the ban lifted: relink as usual until CONNECTED. */
   released: z.boolean().default(false),
 });
-const holdsSchema = z.object({ logins: z.record(z.string(), holdSchema) });
+const holdsSchema = z.object({
+  logins: z.record(z.string(), holdSchema),
+  retries: z.record(z.string(), z.object({ count: z.number().int().positive(), next: z.number().int() })).optional(),
+});
+type RelinkState = z.infer<typeof holdsSchema>;
 type Hold = z.infer<typeof holdSchema>;
 
 /** WhatsApp banned the number (it logged out with a ban's error) or restricts it until a set time. */
@@ -222,11 +294,13 @@ function blockAlert(account: ConnectedAccount, login: BridgeLogin, hold: Hold): 
       "До его конца коды для привязки не запрашиваю."
     );
   }
-  return (
-    `${number}: ${banErrors[hold.reason]}. Коды для привязки не запрашиваю. Телефон сам нажмёт Request review, ` +
-    "а после разбана сообщит об этом, и номер подключится сам. Если за 24 часа не подключился — проверь бан на телефоне, " +
-    "нажми Request review, после разбана подключи номер ссылкой из Directory."
-  );
+  if (hold.reason === "manual_relink_required") {
+    return `${number}. Нет опроса с телефона для этого номера. Проверьте WhatsApp и подключите номер вручную через Directory.`;
+  }
+  if (hold.reason === "relink_exhausted") {
+    return `${number}. Три попытки привязки не удались. Автопривязка остановлена. Подключите номер вручную через Directory.`;
+  }
+  return `${number}. ${banErrors[hold.reason] ?? "Вход приостановлен"}. Автопривязка остановлена. Проверьте WhatsApp на телефоне и доступность Request review.`;
 }
 
 const codeResendMs = 3 * 60_000;
@@ -239,7 +313,7 @@ export function relinkDue(attempt: { inProgress: boolean; nextTryAt: Date } | un
   return !attempt || (!attempt.inProgress && attempt.nextTryAt <= now);
 }
 
-/** 5 minutes after the first failure, then 15, then hourly. */
+/** Only the first two delays are used before the automatic attempt limit. */
 export function relinkBackoffMs(failures: number): number {
   return [5, 15, 60][Math.min(failures, 3) - 1]! * 60_000;
 }
@@ -249,19 +323,20 @@ export function relinkBackoffMs(failures: number): number {
  * WhatsApp account, is signed, and does not expire, because it is typed into
  * the macro once. The payload cannot be read as a connection link.
  */
-export function createRelinkToken(accountName: string, secret: string): string {
-  const payload = Buffer.from(`relink:whatsapp:${accountName}`).toString("base64url");
+export function createRelinkToken(accountName: string, secret: string, loginId?: string): string {
+  const payload = Buffer.from(`relink:whatsapp:${accountName}${loginId ? ":" + loginId : ""}`).toString("base64url");
   return `${payload}.${sign(payload, secret)}`;
 }
 
-export function readRelinkToken(token: string, secret: string): string | undefined {
+export function readRelinkToken(token: string, secret: string): { accountName: string; loginId?: string } | undefined {
   const [payload, signature, extra] = token.split(".");
   if (!payload || !signature || extra !== undefined) return undefined;
   const expected = Buffer.from(sign(payload, secret));
   const received = Buffer.from(signature);
   if (expected.length !== received.length || !timingSafeEqual(expected, received)) return undefined;
-  const accountName = Buffer.from(payload, "base64url").toString("utf8").match(/^relink:whatsapp:(.+)$/)?.[1];
-  return accountName && accountNamePattern.test(accountName) ? accountName : undefined;
+  const match = Buffer.from(payload, "base64url").toString("utf8").match(/^relink:whatsapp:([^:]+)(?::(\d{7,15}))?$/);
+  if (!match?.[1] || !accountNamePattern.test(match[1])) return undefined;
+  return { accountName: match[1], ...(match[2] && { loginId: match[2] }) };
 }
 
 function sign(payload: string, secret: string): string {
