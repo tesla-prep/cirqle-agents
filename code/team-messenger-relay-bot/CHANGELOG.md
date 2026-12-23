@@ -1,3 +1,15 @@
+## [0.2.0]
+
+### Added
+
+* Configure WhatsApp retry limits, delays, phone polling, code delivery, manual linking priority, contact reservations and typing through relay environment variables.
+* Added an optional WhatsApp tunnel Compose overlay and a standalone SOCKS5 UDP diagnostic.
+
+### Fixed
+
+* A slow chat creation no longer blocks other contacts. Concurrent requests for the same new chat share one operation.
+* Cancel ambiguous pending pairing codes and avoid counting a request interrupted before pairing starts.
+
 ## [0.1.0]
 
 ### Added

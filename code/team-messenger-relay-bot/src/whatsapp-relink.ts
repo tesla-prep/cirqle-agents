@@ -2,6 +2,7 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { z } from "zod";
 
+import { defaultWhatsAppSettings, type WhatsAppSettings } from "./config.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
 import type { BridgeLogin, BridgeLoginStep, BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { MatrixAppserviceClient } from "./matrix-client.js";
@@ -21,6 +22,7 @@ export class WhatsAppRelink {
     private readonly provisioning: BridgeProvisioningClient,
     private readonly client: Pick<MatrixAppserviceClient, "ownAccountData" | "setOwnAccountData">,
     private readonly alert: (text: string) => Promise<boolean>,
+    private readonly settings: WhatsAppSettings = defaultWhatsAppSettings,
   ) {}
 
   // One writer for the account-data document. Never wait here for the phone.
@@ -49,6 +51,13 @@ export class WhatsAppRelink {
     const owner = account.ownerId;
     const logins = await this.provisioning.logins(owner);
     await this.serialize(async () => {
+      // Invalidate a pending owner-only code when a second login appears,
+      // and stop waiting on a deleted login.
+      for (const [id, attempt] of this.attempts) {
+        if (attempt.owner === owner && ((!attempt.scope && logins.length !== 1) || !logins.some(item => item.id === id))) {
+          await this.cancel(id);
+        }
+      }
       const data = await this.load();
       for (const login of logins) {
         const id = login.id;
@@ -95,21 +104,27 @@ export class WhatsAppRelink {
         return item.loggedOut && (!hold || hold.released) &&
           (!item.restrictedUntil || item.restrictedUntil <= now) &&
           this.pollScope(owner, item.id, logins.length, now) !== undefined &&
-          (!retry || retry.count >= 3 || relinkDue({ inProgress: false, nextTryAt: new Date(retry.next) }, now));
+          (!retry || retry.count >= this.settings.maxAttempts || relinkDue({ inProgress: false, nextTryAt: new Date(retry.next) }, now));
       });
       if (!login) return;
       const id = login.id;
       const previous = data.retries?.[id];
-      if (previous && previous.count >= 3) {
+      if (previous && previous.count >= this.settings.maxAttempts) {
         await this.exhaust(data, account, login);
         return;
       }
       const count = (previous?.count ?? 0) + 1;
       data.retries ??= {};
-      data.retries[id] = { count, next: now.getTime() + relinkBackoffMs(count) };
+      data.retries[id] = { count, next: now.getTime() + relinkBackoffMs(count, this.settings.backoffMs) };
       await this.save(data);
       const scope = this.pollScope(owner, id, logins.length, now);
-      if (scope === undefined || (this.manual.get(owner) ?? 0) > now.getTime()) return;
+      if (scope === undefined || (this.manual.get(owner) ?? 0) > now.getTime()) {
+        // A manual login may have interrupted the save before any code was requested.
+        if (previous) data.retries[id] = previous;
+        else delete data.retries[id];
+        await this.save(data);
+        return;
+      }
       const attempt: RelinkAttempt = { owner, scope };
       this.attempts.set(id, attempt);
       void this.relink(account, login, attempt).catch(() => console.error("Could not record WhatsApp relink outcome"));
@@ -121,7 +136,7 @@ export class WhatsAppRelink {
     const polls = this.polls.get(owner);
     const fresh = (scope: string) => {
       const at = polls?.get(scope);
-      return at !== undefined && at > now.getTime() - 10 * 60_000;
+      return at !== undefined && at > now.getTime() - this.settings.pollTtlMs;
     };
     if (fresh(id)) return id;
     return loginCount === 1 && fresh("") ? "" : undefined;
@@ -132,7 +147,7 @@ export class WhatsAppRelink {
     polls.set(scope, now.getTime());
     this.polls.set(owner, polls);
     const attempt = [...this.attempts.values()].find(item => item.owner === owner && item.scope === scope);
-    if (!attempt?.code || !codeDue(attempt.codeServedAt, now)) return undefined;
+    if (!attempt?.code || !codeDue(attempt.codeServedAt, now, this.settings.codeResendMs)) return undefined;
     attempt.codeServedAt = now;
     return attempt.code.replace(/-/g, "");
   }
@@ -156,7 +171,9 @@ export class WhatsAppRelink {
 
   async beginManual(owner: MatrixUserId): Promise<void> {
     // Includes abandoned pages. Refresh on each /next, time out after the pairing window.
-    this.manual.set(owner, Date.now() + 5 * 60_000);
+    const now = Date.now();
+    for (const [id, until] of this.manual) if (until <= now) this.manual.delete(id);
+    this.manual.set(owner, now + this.settings.manualPauseMs);
     await this.forget(owner);
   }
 
@@ -235,7 +252,7 @@ export class WhatsAppRelink {
       if (!current()) return;
       await this.serialize(async () => {
         const data = await this.load();
-        if (!current() || data.retries?.[id]?.count !== 3) return;
+        if (!current() || data.retries?.[id]?.count !== this.settings.maxAttempts) return;
         await this.exhaust(data, account, login);
       });
     } finally {
@@ -279,7 +296,7 @@ type Hold = z.infer<typeof holdSchema>;
 
 /** WhatsApp banned the number (it logged out with a ban's error) or restricts it until a set time. */
 export function whatsAppBlock(login: BridgeLogin, now: Date): { reason: string; until?: Date } | undefined {
-  if (login.loggedOut && login.error && login.error in banErrors) return { reason: login.error };
+  if (login.loggedOut && login.error && Object.hasOwn(banErrors, login.error)) return { reason: login.error };
   if (login.restrictedUntil && login.restrictedUntil > now) return { reason: "restricted", until: login.restrictedUntil };
   return undefined;
 }
@@ -298,14 +315,12 @@ function blockAlert(account: ConnectedAccount, login: BridgeLogin, hold: Hold): 
     return `${number}. Нет опроса с телефона для этого номера. Проверьте WhatsApp и подключите номер вручную через Directory.`;
   }
   if (hold.reason === "relink_exhausted") {
-    return `${number}. Три попытки привязки не удались. Автопривязка остановлена. Подключите номер вручную через Directory.`;
+    return `${number}. Исчерпан лимит попыток автопривязки. Подключите номер вручную через Directory.`;
   }
   return `${number}. ${banErrors[hold.reason] ?? "Вход приостановлен"}. Автопривязка остановлена. Проверьте WhatsApp на телефоне и доступность Request review.`;
 }
 
-const codeResendMs = 3 * 60_000;
-
-export function codeDue(servedAt: Date | undefined, now: Date): boolean {
+export function codeDue(servedAt: Date | undefined, now: Date, codeResendMs = defaultWhatsAppSettings.codeResendMs): boolean {
   return !servedAt || now.getTime() - servedAt.getTime() >= codeResendMs;
 }
 
@@ -313,9 +328,9 @@ export function relinkDue(attempt: { inProgress: boolean; nextTryAt: Date } | un
   return !attempt || (!attempt.inProgress && attempt.nextTryAt <= now);
 }
 
-/** Only the first two delays are used before the automatic attempt limit. */
-export function relinkBackoffMs(failures: number): number {
-  return [5, 15, 60][Math.min(failures, 3) - 1]! * 60_000;
+/** Reuse the last delay if the attempt limit is longer than the schedule. */
+export function relinkBackoffMs(failures: number, delays = defaultWhatsAppSettings.backoffMs): number {
+  return delays[Math.min(failures, delays.length) - 1]!;
 }
 
 /**

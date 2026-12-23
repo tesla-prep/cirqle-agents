@@ -25,6 +25,26 @@ test("Element and Respond.io share a durable first-chat reservation across numbe
   assert.equal(calls, 2);
 });
 
+test("a slow WhatsApp opening neither stalls another contact nor rolls back its claim", async () => {
+  let data;
+  const guard = new WhatsAppFirstChats({
+    ownAccountData: async () => structuredClone(data),
+    setOwnAccountData: async (_, content) => { data = structuredClone(content); },
+  }, "test", null, 2 * 3_600_000);
+  const slow = Promise.withResolvers();
+  const first = guard.open(login("1111"), "+12345678", () => slow.promise);
+  const duplicate = guard.open(login("1111"), "12345678", () => assert.fail("duplicate create"));
+  await new Promise(resolve => setImmediate(resolve));
+  const result = await guard.open(login("2222"), "+12345679", async () => ({ id: "ok" }));
+  assert.equal(result.id, "ok");
+  slow.resolve(undefined);
+  await Promise.all([first, duplicate]);
+  const claims = Object.values(data);
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].inbox, "2222");
+  assert.ok(claims[0].until - Date.now() <= 2 * 3_600_000);
+});
+
 const account = (bridge, accountName) => ({ bridge: { name: bridge }, accountName, displayName: accountName, ownerId: `@account_${bridge}_${accountName}:s` });
 const login = (id, loggedOut = false) => ({ id, name: `+${id}`, loggedOut });
 

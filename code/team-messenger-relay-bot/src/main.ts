@@ -50,10 +50,10 @@ const provisioning = {
   whatsapp: new BridgeProvisioningClient(
     configuration.bridgeProvisioning.whatsapp.url,
     configuration.bridgeProvisioning.whatsapp.secret,
-    new WhatsAppFirstChats(client, configuration.connection.secret, configuration.connection.whatsappBridgeDatabase),
+    new WhatsAppFirstChats(client, configuration.connection.secret, configuration.connection.whatsappBridgeDatabase, configuration.whatsapp.firstChatWindowMs),
   ),
 };
-const relink = new WhatsAppRelink(registry, provisioning.whatsapp, client, monitoringAlert(configuration.alertTelegram));
+const relink = new WhatsAppRelink(registry, provisioning.whatsapp, client, monitoringAlert(configuration.alertTelegram), configuration.whatsapp);
 const adminRoom = await client.resolveAlias(configuration.adminRoomAlias);
 // Learning Center's appservice may act as exactly the staff (learning-center-appservice.ts).
 const staffClient = new MatrixAppserviceClient(
@@ -144,6 +144,8 @@ const readsAndTyping = new ReadTypingMirror(
   configuration.serverName,
   room => setup.portalOwner(room),
   new Set([learningCenterReaderId(configuration.serverName), respondIoReaderId(configuration.serverName)]),
+  Date.now,
+  configuration.whatsapp.mirrorTyping,
 );
 
 startAppserviceServer({

@@ -68,6 +68,14 @@ for (const network of ["whatsapp", "telegram"]) test(`${network} mirrors receipt
   ]);
 });
 
+test("WhatsApp typing can be enabled explicitly", async () => {
+  const calls = [];
+  const mirror = new ReadTypingMirror({ setTyping: async (...args) => { calls.push(args); } }, server, () => owner, services, Date.now, true);
+  mirror.handle(typing([anna]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [["!chat", owner, true, 30_000]]);
+});
+
 test("a typing notice repeated under an id already seen still arrives; timeline events only once", async () => {
   const seen = { events: 0, ephemeral: 0 };
   const server = startAppserviceServer({

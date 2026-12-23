@@ -450,7 +450,7 @@ and never reads or logs the history.
 ## Read receipts and typing
 
 The account owner repeats public staff read receipts on WhatsApp and Telegram.
-Only Telegram receives typing notifications from the relay. The bot needs
+By default only Telegram receives typing notifications from the relay. The bot needs
 `receive_ephemeral: true`. Private receipts and service readers are excluded.
 
 ## Starting WhatsApp chats
@@ -459,7 +459,7 @@ Search defers phone resolution until a contact is selected. Element and
 Respond.io use the same guard before `create_dm`. A chat with message history
 for that login in the read-only bridge database can be reopened. With no
 database configured all opens are treated as new. Active restrictions block
-new opens. The first inbox reserves a contact for 48 hours at room creation,
+new opens. By default the first inbox reserves a contact for 48 hours at room creation,
 even before the first message. A definite missing contact releases the
 reservation. An ambiguous timeout retains it. The bot stores HMAC contact
 keys, login IDs and expiries in `com.cirqle.team_messenger.whatsapp_first_chats`.
@@ -594,6 +594,10 @@ never listed under «People».
 `GET /api/inboxes` also reports `respondIo` (true or false) for every inbox.
 
 ## WhatsApp relinking
+
+Use the [WhatsApp settings and deployment guide](../../WHATSAPP-SESSION-GUARDS.md)
+for environment variables, the SOCKS5 check and the optional tunnel overlay.
+The following times and attempt limit are the defaults.
 
 The relay checks for logged-out numbers every `TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS`.
 Automatic pairing requires a signed `GET /relink/<token>`

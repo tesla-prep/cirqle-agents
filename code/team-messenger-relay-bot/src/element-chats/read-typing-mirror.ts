@@ -83,6 +83,7 @@ export class ReadTypingMirror {
     private readonly portalOwner: (room: MatrixRoomId) => MatrixUserId | undefined,
     private readonly serviceReaders: ReadonlySet<string>,
     private readonly now: () => number = Date.now,
+    private readonly mirrorWhatsAppTyping = false,
   ) {}
 
   handle(event: EphemeralEvent): void {
@@ -90,13 +91,16 @@ export class ReadTypingMirror {
     const owner = room ? this.portalOwner(room) : undefined;
     const activity = owner ? staffActivity(event, this.serverName, owner, this.serviceReaders) : undefined;
     if (!room || !owner || !activity) return;
-    if (activity.kind === "typing" && parseAccountOwnerId(owner, this.serverName)?.bridge === "whatsapp") return;
+    if (!this.mirrorWhatsAppTyping && activity.kind === "typing" && parseAccountOwnerId(owner, this.serverName)?.bridge === "whatsapp") return;
     const work = () =>
       this.apply(room, owner, activity).catch(error =>
         console.error(`${room}: repeating ${activity.kind} as the account failed`, error instanceof Error ? error.message : error),
       );
     const next = (this.queues.get(room) ?? Promise.resolve()).then(work, work);
     this.queues.set(room, next);
+    void next.then(() => {
+      if (this.queues.get(room) === next) this.queues.delete(room);
+    });
   }
 
   private async apply(room: MatrixRoomId, owner: MatrixUserId, activity: StaffActivity): Promise<void> {

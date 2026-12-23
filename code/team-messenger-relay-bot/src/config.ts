@@ -17,6 +17,7 @@ export interface RelayBotConfiguration {
   adminRoomAlias: string;
   reconcileIntervalMs: number;
   relinkCheckIntervalMs: number;
+  whatsapp: WhatsAppSettings;
   /** Cirqle Team Bot and the monitoring chat it posts to; null when not configured. */
   alertTelegram: { botToken: string; chatId: string } | null;
   bridgeProvisioning: Record<BridgeName, { url: string; secret: string }>;
@@ -38,6 +39,30 @@ export interface RelayBotConfiguration {
 
 const matrixUserId = z.string().regex(/^@[a-z0-9._=\-/]+:[A-Za-z0-9.-]+(:[0-9]+)?$/);
 const baseUrl = z.url().transform(url => url.replace(/\/$/, ""));
+
+const positiveInteger = z.string().trim().regex(/^[1-9]\d*$/).transform(Number).pipe(z.int().positive());
+const minutes = positiveInteger.transform(value => value * 60_000).pipe(z.int().positive());
+
+export const whatsappEnvironment = z.object({
+  WHATSAPP_RELINK_MAX_ATTEMPTS: positiveInteger.default(3),
+  WHATSAPP_RELINK_BACKOFF_MINUTES: z.string().transform(value => value.split(",")).pipe(z.array(minutes).min(1)).prefault("5,15"),
+  WHATSAPP_RELINK_POLL_TTL_MINUTES: minutes.prefault("10"),
+  WHATSAPP_RELINK_CODE_RESEND_MINUTES: minutes.prefault("3"),
+  WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES: minutes.prefault("5"),
+  WHATSAPP_FIRST_CHAT_WINDOW_HOURS: positiveInteger.transform(value => value * 3_600_000).pipe(z.int().positive()).prefault("48"),
+  WHATSAPP_MIRROR_TYPING: z.enum(["true", "false"]).transform(value => value === "true").prefault("false"),
+}).transform(env => ({
+  maxAttempts: env.WHATSAPP_RELINK_MAX_ATTEMPTS,
+  backoffMs: env.WHATSAPP_RELINK_BACKOFF_MINUTES,
+  pollTtlMs: env.WHATSAPP_RELINK_POLL_TTL_MINUTES,
+  codeResendMs: env.WHATSAPP_RELINK_CODE_RESEND_MINUTES,
+  manualPauseMs: env.WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES,
+  firstChatWindowMs: env.WHATSAPP_FIRST_CHAT_WINDOW_HOURS,
+  mirrorTyping: env.WHATSAPP_MIRROR_TYPING,
+}));
+
+export type WhatsAppSettings = z.infer<typeof whatsappEnvironment>;
+export const defaultWhatsAppSettings = whatsappEnvironment.parse({});
 
 const environmentSchema = z.object({
   TEAM_MESSENGER_HOMESERVER_URL: baseUrl,
@@ -95,6 +120,7 @@ export function loadRelayBotConfiguration(
     adminRoomAlias: `#admins:${serverName}`,
     reconcileIntervalMs: env.TEAM_MESSENGER_RECONCILE_INTERVAL_MS,
     relinkCheckIntervalMs: env.TEAM_MESSENGER_RELINK_CHECK_INTERVAL_MS,
+    whatsapp: whatsappEnvironment.parse(environment),
     alertTelegram:
       env.TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN && env.TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID
         ? { botToken: env.TEAM_MESSENGER_ALERT_TELEGRAM_BOT_TOKEN, chatId: env.TEAM_MESSENGER_ALERT_TELEGRAM_CHAT_ID }

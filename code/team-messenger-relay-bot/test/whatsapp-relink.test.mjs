@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { whatsappEnvironment } from "../dist/config.js";
 import { readConnectionToken } from "../dist/account-connection/connection-link.js";
 import { startConnectionServer } from "../dist/account-connection/connection-server.js";
 import {
@@ -37,7 +38,7 @@ test("a logged-out account is relinked at once, then after a growing pause", () 
   assert.equal(relinkDue({ inProgress: true, nextTryAt: new Date(0) }, now), false);
   assert.equal(relinkDue({ inProgress: false, nextTryAt: new Date(now.getTime() + 1) }, now), false);
   assert.equal(relinkDue({ inProgress: false, nextTryAt: now }, now), true);
-  assert.deepEqual([1, 2, 3, 7].map(relinkBackoffMs), [300_000, 900_000, 3_600_000, 3_600_000]);
+  assert.deepEqual([1, 2, 3, 7].map(count => relinkBackoffMs(count)), [300_000, 900_000, 900_000, 900_000]);
 });
 
 test("a pairing code handed to the phone is held back for three minutes", () => {
@@ -50,7 +51,7 @@ const owner = "@account_whatsapp_wa-e7d32330:messenger.localhost";
 const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", displayName: "SMS USA (NY)", ownerId: owner };
 const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
 
-function relinkWith(logins, accountData = new Map(), delivered = () => true) {
+function relinkWith(logins, accountData = new Map(), delivered = () => true, settings) {
   const calls = { codes: 0, alerts: [], numbers: [] };
   const client = {
     ownAccountData: async type => structuredClone(accountData.get(type)),
@@ -70,7 +71,7 @@ function relinkWith(logins, accountData = new Map(), delivered = () => true) {
   const relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
     calls.alerts.push(text);
     return delivered();
-  });
+  }, settings);
   relink.pendingCode(owner, now);
   return { relink, calls, accountData, provisioning };
 }
@@ -215,6 +216,31 @@ test("a legacy phone token cannot choose between multiple logins of the same own
 });
 
 const settle = () => new Promise(resolve => setImmediate(resolve));
+
+test("WhatsApp settings reject ambiguous inputs and apply the configured attempt limit", async () => {
+  for (const invalid of [
+    { WHATSAPP_RELINK_MAX_ATTEMPTS: "0" },
+    { WHATSAPP_RELINK_POLL_TTL_MINUTES: "-2" },
+    { WHATSAPP_RELINK_BACKOFF_MINUTES: "1,,2" },
+    { WHATSAPP_MIRROR_TYPING: "invalid" },
+  ]) assert.equal(whatsappEnvironment.safeParse(invalid).success, false);
+  const settings = whatsappEnvironment.parse({
+    WHATSAPP_RELINK_MAX_ATTEMPTS: "1", WHATSAPP_RELINK_BACKOFF_MINUTES: "8, 16",
+    WHATSAPP_RELINK_POLL_TTL_MINUTES: "2", WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES: "7",
+    WHATSAPP_RELINK_CODE_RESEND_MINUTES: "1", WHATSAPP_FIRST_CHAT_WINDOW_HOURS: "12",
+    WHATSAPP_MIRROR_TYPING: "false",
+  });
+  assert.deepEqual(settings, {
+    maxAttempts: 1, backoffMs: [480000, 960000], pollTtlMs: 120000, manualPauseMs: 420000,
+    codeResendMs: 60000, firstChatWindowMs: 43200000, mirrorTyping: false,
+  });
+  const login = loggedOut("wa-logged-out");
+  const { relink, calls } = relinkWith({ current: [login] }, new Map(), () => true, settings);
+  await relink.check(now);
+  await settle();
+  assert.equal(await relink.holdReason(login.id), "relink_exhausted");
+  assert.equal(calls.codes, 1);
+});
 
 test("an absent or stale poll cannot trigger pairing", async () => {
   const { relink, calls } = relinkWith({ current: [loggedOut("wa-logged-out")] });
