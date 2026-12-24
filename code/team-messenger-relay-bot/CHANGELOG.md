@@ -12,7 +12,6 @@
 * A relink attempt counts toward the limit only once its code reaches the phone, so a bridge restart or error does not use one up; the pause still grows with every attempt, by default 5, 15, then 60 minutes, so a failing bridge asks for at most about 24 codes a day.
 * Respond.io again refuses a number the bridge cannot resolve as not on WhatsApp, whatever the bridge's error status (#166).
 * Relink steps and failure reasons are logged again, by owner, without the number.
-* Respond.io no longer moves a new contact to the next number while the first number is restricted; it refuses instead.
 
 ## [0.1.0]
 

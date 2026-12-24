@@ -69,9 +69,8 @@ test("a first message goes out from the first switched-on WhatsApp number that i
   assert.equal(numberForNewChat(accounts, on([]), logins), undefined);
   // Directory's order decides between two connected numbers.
   assert.equal(numberForNewChat(accounts, on(["whatsapp/andrey", "whatsapp/sales"]), logins)?.inbox, "whatsapp/sales");
-  // A restriction on the first number does not move the new contact to the next one.
   logins.set(sales, [{ ...login("14695550000"), restrictedUntil: new Date(Date.now() + 60_000) }]);
-  assert.equal(numberForNewChat(accounts, on(["whatsapp/sales", "whatsapp/andrey"]), logins)?.inbox, "whatsapp/sales");
+  assert.equal(numberForNewChat(accounts, on(["whatsapp/sales"]), logins), undefined);
 });
 
 test("a number the bridge cannot resolve is refused as not on WhatsApp, whatever the bridge's error status", async () => {
@@ -87,4 +86,34 @@ test("a number the bridge cannot resolve is refused as not on WhatsApp, whatever
   assert.deepEqual(await open(new BridgeLoginError("internal", false, 500)), { refused: "Contact is not on WhatsApp" });
   await assert.rejects(open(new Error("network down")), /network down/);
   assert.equal(prepared, 0);
+});
+
+test("a restricted first number hands a new contact to the next one, whose reservation keeps the contact there", async () => {
+  const [main, sales] = [account("whatsapp", "main"), account("whatsapp", "sales")];
+  const logins = new Map([[main.ownerId, [login("1111")]], [sales.ownerId, [login("2222")]]]);
+  const restrict = (owner, minutes) => { logins.get(owner)[0].restrictedUntil = minutes ? new Date(Date.now() + minutes * 60_000) : undefined; };
+  let data;
+  const guard = new WhatsAppFirstChats({
+    ownAccountData: async () => structuredClone(data),
+    setOwnAccountData: async (_, content) => { data = structuredClone(content); },
+  }, "test", null);
+  const open = phone => openRespondIoChat({
+    registry: { list: async () => [main, sales] },
+    respondIo: { inboxes: async () => new Set(["whatsapp/main", "whatsapp/sales"]) },
+    whatsapp: {
+      logins: async owner => logins.get(owner),
+      resolvePerson: async (owner, identifier, _, loginId) =>
+        guard.open(logins.get(owner).find(entry => entry.id === loginId), identifier, async () => ({ dm_room_mxid: `!dm-${loginId}:s` })),
+    },
+    prepareChat: async () => {},
+  }, phone);
+  restrict(main.ownerId, 60);
+  assert.deepEqual(await open("+15550001234"), { room: "!dm-2222:s", inbox: "whatsapp/sales" });
+  // The first number is free again, but the contact stays reserved for the second for 48 hours.
+  restrict(main.ownerId, 0);
+  assert.match((await open("+15550001234")).refused, /reserved for WhatsApp …2222/);
+  // With every number restricted, Respond.io is told why.
+  restrict(main.ownerId, 60);
+  restrict(sales.ownerId, 60);
+  assert.deepEqual(await open("+15550009999"), { refused: "no number switched on for Respond.io is connected to WhatsApp without a new-chat restriction" });
 });

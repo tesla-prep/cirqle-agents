@@ -1,4 +1,4 @@
-import { WhatsAppChatRefusal } from "./whatsapp-first-chats.js";
+import { restricted, WhatsAppChatRefusal } from "./whatsapp-first-chats.js";
 import { primaryLogin } from "./account-logins.js";
 import { BridgeLoginError, type BridgeLogin, type BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
@@ -28,8 +28,7 @@ export function numberForNewChat(
     const inbox = inboxIdOf(account.bridge.name, account.accountName);
     if (account.bridge.name !== "whatsapp" || !switchedOn.has(inbox)) continue;
     const login = primaryLogin(loginsOf.get(account) ?? []);
-    // A restricted number is still chosen: the new-chat guard refuses it rather than moving the contact to the next number.
-    if (login && !login.loggedOut && (!login.state || login.state === "CONNECTED")) return { account, inbox, loginId: login.id };
+    if (login && !login.loggedOut && (!login.state || login.state === "CONNECTED") && !restricted(login)) return { account, inbox, loginId: login.id };
   }
   return undefined;
 }
@@ -56,7 +55,7 @@ export async function openRespondIoChat(
   );
   const logins = new Map(await Promise.all(accounts.map(async account => [account, await deps.whatsapp.logins(account.ownerId)] as const)));
   const number = numberForNewChat(accounts, switchedOn, logins);
-  if (!number) return { refused: "no number switched on for Respond.io is connected to WhatsApp" };
+  if (!number) return { refused: "no number switched on for Respond.io is connected to WhatsApp without a new-chat restriction" };
   // The bridge answers a number WhatsApp does not know with an internal error, not "not found".
   const person = await deps.whatsapp
     .resolvePerson(number.account.ownerId, phone, true, number.loginId)
