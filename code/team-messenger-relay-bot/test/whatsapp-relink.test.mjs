@@ -38,7 +38,7 @@ test("a logged-out account is relinked at once, then after a growing pause", () 
   assert.equal(relinkDue({ inProgress: true, nextTryAt: new Date(0) }, now), false);
   assert.equal(relinkDue({ inProgress: false, nextTryAt: new Date(now.getTime() + 1) }, now), false);
   assert.equal(relinkDue({ inProgress: false, nextTryAt: now }, now), true);
-  assert.deepEqual([1, 2, 3, 7].map(count => relinkBackoffMs(count)), [300_000, 900_000, 900_000, 900_000]);
+  assert.deepEqual([1, 2, 3, 7].map(count => relinkBackoffMs(count)), [300_000, 900_000, 3_600_000, 3_600_000]);
 });
 
 test("a pairing code handed to the phone is held back for three minutes", () => {
@@ -254,8 +254,8 @@ test("a bridge failure before the code reaches the phone waits longer each time 
   const login = loggedOut("wa-logged-out");
   const data = new Map();
   let codes = 0;
-  // Due at 0, then 5 and 15 minutes after each attempt; minute 10 is inside a pause.
-  for (const minutes of [0, 5, 10, 20, 35]) {
+  // Due at 0, then 5, 15 and 60 minutes after each attempt; minutes 10 and 50 are inside a pause.
+  for (const minutes of [0, 5, 10, 20, 50, 80]) {
     const { relink, calls } = relinkWith({ current: [login] }, data, () => true, undefined, { bridgeFails: true });
     const at = new Date(now.getTime() + minutes * 60_000);
     relink.pendingCode(owner, at);
@@ -267,7 +267,8 @@ test("a bridge failure before the code reaches the phone waits longer each time 
   const retry = data.get("com.cirqle.team_messenger.whatsapp_holds").retries[login.id];
   assert.equal(codes, 4);
   assert.deepEqual({ count: retry.count, tries: retry.tries }, { count: 0, tries: 4 });
-  assert.equal(retry.next, now.getTime() + 50 * 60_000);
+  // After the third attempt the pause stays at an hour.
+  assert.equal(retry.next, now.getTime() + 140 * 60_000);
 });
 
 test("an absent or stale poll cannot trigger pairing", async () => {

@@ -21,7 +21,7 @@
 
 ```dotenv
 WHATSAPP_RELINK_MAX_ATTEMPTS=3
-WHATSAPP_RELINK_BACKOFF_MINUTES=5,15
+WHATSAPP_RELINK_BACKOFF_MINUTES=5,15,60
 WHATSAPP_RELINK_POLL_TTL_MINUTES=10
 WHATSAPP_RELINK_CODE_RESEND_MINUTES=3
 WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES=5
@@ -32,7 +32,7 @@ WHATSAPP_MIRROR_TYPING=true
 | Параметр | Назначение |
 |---|---|
 | `WHATSAPP_RELINK_MAX_ATTEMPTS` | Общее число попыток, включая первую |
-| `WHATSAPP_RELINK_BACKOFF_MINUTES` | Минуты между попытками. Для более длинной серии повторяется последняя задержка |
+| `WHATSAPP_RELINK_BACKOFF_MINUTES` | Минуты между попытками. Для более длинной серии повторяется последняя задержка. Пауза растёт с каждой попыткой, даже если код не дошёл до телефона, поэтому при постоянном сбое запросов не больше ~24 в сутки |
 | `WHATSAPP_RELINK_POLL_TTL_MINUTES` | Срок действия последнего подписанного запроса телефона |
 | `WHATSAPP_RELINK_CODE_RESEND_MINUTES` | Минимальная пауза до повторной выдачи того же кода |
 | `WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES` | На сколько минут ручной вход останавливает автоматический |
