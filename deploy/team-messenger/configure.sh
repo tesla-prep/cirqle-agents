@@ -68,16 +68,13 @@ configure_bridge() {
 configure_bridge whatsapp dock.mau.dev/mautrix/whatsapp:latest 29318
 configure_bridge telegram dock.mau.dev/mautrix/telegram:latest 29317
 
-# A newly linked WhatsApp number brings a year of history: the phone sends it
-# only when asked at linking (full sync), and each new chat gets up to 1000 of
-# its messages. The bridge sends full_sync_config only when all three are set.
-# Keep operator-defined labels and proxy routes.
+# Limit history at linking. Keep operator-defined labels and proxy routes.
 yq -i '
   .network.history_sync.request_full_sync = true |
-  .network.history_sync.full_sync_config.days_limit = 365 |
-  .network.history_sync.full_sync_config.size_mb_limit = 2048 |
+  .network.history_sync.full_sync_config.days_limit = 60 |
+  .network.history_sync.full_sync_config.size_mb_limit = 512 |
   .network.history_sync.full_sync_config.storage_quota_mb = 10240 |
-  .backfill.max_initial_messages = 1000 |
+  .backfill.max_initial_messages = 100 |
   (.network.os_name | select(. == "Mautrix-WhatsApp bridge" or . == null)) = "Linux" |
   (.network.browser_name | select(. == "unknown" or . == null)) = "chrome"
 ' whatsapp/config.yaml
@@ -113,7 +110,7 @@ keep_env TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_LISTEN_HOST 0.0.0.0
 keep_env TEAM_MESSENGER_STAFF ""
 keep_env WHATSAPP_RELINK_MAX_ATTEMPTS 3
-keep_env WHATSAPP_RELINK_BACKOFF_MINUTES 5,15,60
+keep_env WHATSAPP_RELINK_BACKOFF_MINUTES 5,15
 keep_env WHATSAPP_RELINK_POLL_TTL_MINUTES 10
 keep_env WHATSAPP_RELINK_CODE_RESEND_MINUTES 3
 keep_env WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES 5

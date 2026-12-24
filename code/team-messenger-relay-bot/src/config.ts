@@ -45,7 +45,7 @@ const minutes = positiveInteger.transform(value => value * 60_000).pipe(z.int().
 
 export const whatsappEnvironment = z.object({
   WHATSAPP_RELINK_MAX_ATTEMPTS: positiveInteger.default(3),
-  WHATSAPP_RELINK_BACKOFF_MINUTES: z.string().transform(value => value.split(",")).pipe(z.array(minutes).min(1)).prefault("5,15,60"),
+  WHATSAPP_RELINK_BACKOFF_MINUTES: z.string().transform(value => value.split(",")).pipe(z.array(minutes).min(1)).prefault("5,15"),
   WHATSAPP_RELINK_POLL_TTL_MINUTES: minutes.prefault("10"),
   WHATSAPP_RELINK_CODE_RESEND_MINUTES: minutes.prefault("3"),
   WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES: minutes.prefault("5"),
