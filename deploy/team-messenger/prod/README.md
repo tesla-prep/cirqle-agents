@@ -66,33 +66,57 @@ rsync -a --delete code/team-messenger-respond-io/{Dockerfile,package.json,tsconf
 ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot respond-io && docker compose up -d --no-deps relay-bot respond-io'
 ```
 
-`configure.sh` only adds missing settings, so an existing install keeps the
-values it already has. Once, after the update of 2026-12-24 (VLA-2356), bring
-the existing files to the current defaults: relink pauses of 5 and 15 minutes,
-history at linking of 60 days, 512 MB and 100 messages per chat, and the Linux /
-Chrome device labels. The labels and the history go to WhatsApp only when a
-number is next linked; a connected number just reconnects.
+The update above does not run `configure.sh`, and `configure.sh` itself keeps
+every relink setting already present in `data/relay-bot.env`, so an existing
+install keeps the values it already has. Once, after the update of 2026-12-24
+(VLA-2356), bring the existing files to the current defaults: relink pauses of 5
+and 15 minutes, history at linking of 60 days, 512 MB and 100 messages per chat,
+and the Linux / Chrome device labels. The labels and the history go to WhatsApp
+only when a number is next linked; a connected number just reconnects.
 
 ```sh
 ssh root@87.99.156.47 'set -eu; cd /opt/team-messenger/prod
-b=/opt/team-messenger/backups/$(date -u +%Y%m%dT%H%M%SZ)-relink-history && mkdir -m 700 "$b"
-cp -p data/relay-bot.env data/whatsapp/config.yaml "$b/"
-sqlite3 data/whatsapp/bridge.db ".backup $b/bridge.db"
-sed -i "s/^WHATSAPP_RELINK_BACKOFF_MINUTES=.*/WHATSAPP_RELINK_BACKOFF_MINUTES=5,15/" data/relay-bot.env
-f=data/whatsapp/config.yaml
-for p in "^            days_limit: 365$" "^            size_mb_limit: 2048$" "^    max_initial_messages: 1000$" \
-         "^    os_name: Mautrix-WhatsApp bridge$" "^    browser_name: unknown$"; do [ "$(grep -c "$p" $f)" = 1 ]; done
-sed -i -e "s/^            days_limit: 365$/            days_limit: 60/" -e "s/^            size_mb_limit: 2048$/            size_mb_limit: 512/" \
-  -e "s/^    max_initial_messages: 1000$/    max_initial_messages: 100/" \
-  -e "s/^    os_name: Mautrix-WhatsApp bridge$/    os_name: Linux/" -e "s/^    browser_name: unknown$/    browser_name: chrome/" $f
-grep -E "^WHATSAPP_RELINK_BACKOFF_MINUTES=" data/relay-bot.env
-grep -nE "^ +(days_limit|size_mb_limit|os_name|browser_name): |^    max_initial_messages: " $f
-docker compose up -d --no-deps relay-bot mautrix-whatsapp'
+e=data/relay-bot.env f=data/whatsapp/config.yaml
+one() { [ "$(grep -cE "$2" "$1")" = 1 ] || { echo "stop, nothing changed: $1 needs one line $2"; exit 1; }; }
+one $e "^WHATSAPP_RELINK_BACKOFF_MINUTES=5,15(,60)?$"
+one $f "^            days_limit: (365|60)$"
+one $f "^            size_mb_limit: (2048|512)$"
+one $f "^    max_initial_messages: (1000|100)$"
+one $f "^    os_name: "
+one $f "^    browser_name: "
+b=$(mktemp -d "/opt/team-messenger/backups/$(date -u +%Y%m%dT%H%M%SZ)-relink-history.XXXX")
+cp -p $e $f "$b/" && sqlite3 data/whatsapp/bridge.db ".backup $b/bridge.db"
+sed -i "s/^WHATSAPP_RELINK_BACKOFF_MINUTES=5,15,60$/WHATSAPP_RELINK_BACKOFF_MINUTES=5,15/" $e
+sed -i -e "s/^\(            days_limit:\) 365$/\1 60/" -e "s/^\(            size_mb_limit:\) 2048$/\1 512/" \
+  -e "s/^\(    max_initial_messages:\) 1000$/\1 100/" \
+  -e "s/^\(    os_name:\) Mautrix-WhatsApp bridge$/\1 Linux/" -e "s/^\(    browser_name:\) unknown$/\1 chrome/" $f
+grep -E "^WHATSAPP_RELINK_BACKOFF_MINUTES=" $e
+grep -E "^            (days_limit|size_mb_limit): |^    (max_initial_messages|os_name|browser_name): " $f
+echo "backup: $b"
+docker compose up -d --no-deps --force-recreate relay-bot mautrix-whatsapp'
 ```
 
-The loop stops before any change if a line is missing or not as expected (the
-bridge rewrites config.yaml at start with four-space indentation). Rollback:
-copy both files back from the backup folder and run the same `up -d --no-deps`.
+All checks run before the backup and before any write, and a file that already
+has the new values passes them. Only the old defaults change: a label someone
+set by hand stays as it is. Running the step again changes nothing and only
+restarts the two services. `--force-recreate` is required because the bridge
+reads config.yaml only at start, and editing the file does not change the
+service for Compose, so a plain `up -d` would leave it running on the old
+values.
+
+After the step, check that the bridge started after the edit and kept the
+values. The bridge rewrites config.yaml at start, so the file's time matches the
+start time:
+
+```sh
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose ps relay-bot mautrix-whatsapp </dev/null
+docker inspect -f "{{.State.StartedAt}}" $(docker compose ps -q mautrix-whatsapp </dev/null); stat -c %y data/whatsapp/config.yaml
+grep -E "^            (days_limit|size_mb_limit): |^    (max_initial_messages|os_name|browser_name): " data/whatsapp/config.yaml'
+```
+
+Rollback: copy `relay-bot.env` and `config.yaml` back from the printed backup
+folder and run the same
+`docker compose up -d --no-deps --force-recreate relay-bot mautrix-whatsapp`.
 
 When `nginx/team-messenger.conf` changed, install it too:
 
