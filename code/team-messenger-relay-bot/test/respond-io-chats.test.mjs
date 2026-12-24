@@ -68,6 +68,7 @@ test("a first message goes out from the first switched-on WhatsApp number that i
   assert.equal(numberForNewChat(accounts, on([]), logins), undefined);
   // Directory's order decides between two connected numbers.
   assert.equal(numberForNewChat(accounts, on(["whatsapp/andrey", "whatsapp/sales"]), logins)?.inbox, "whatsapp/sales");
+  // A restriction on the first number does not move the new contact to the next one.
   logins.set(sales, [{ ...login("14695550000"), restrictedUntil: new Date(Date.now() + 60_000) }]);
-  assert.equal(numberForNewChat(accounts, on(["whatsapp/sales"]), logins), undefined);
+  assert.equal(numberForNewChat(accounts, on(["whatsapp/sales", "whatsapp/andrey"]), logins)?.inbox, "whatsapp/sales");
 });

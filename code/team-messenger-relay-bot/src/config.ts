@@ -50,7 +50,7 @@ export const whatsappEnvironment = z.object({
   WHATSAPP_RELINK_CODE_RESEND_MINUTES: minutes.prefault("3"),
   WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES: minutes.prefault("5"),
   WHATSAPP_FIRST_CHAT_WINDOW_HOURS: positiveInteger.transform(value => value * 3_600_000).pipe(z.int().positive()).prefault("48"),
-  WHATSAPP_MIRROR_TYPING: z.enum(["true", "false"]).transform(value => value === "true").prefault("false"),
+  WHATSAPP_MIRROR_TYPING: z.enum(["true", "false"]).transform(value => value === "true").prefault("true"),
 }).transform(env => ({
   maxAttempts: env.WHATSAPP_RELINK_MAX_ATTEMPTS,
   backoffMs: env.WHATSAPP_RELINK_BACKOFF_MINUTES,

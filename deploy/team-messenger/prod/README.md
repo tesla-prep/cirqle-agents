@@ -63,7 +63,7 @@ rsync -a --delete code/team-messenger-relay-bot/{Dockerfile,package.json,tsconfi
   root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-relay-bot/
 rsync -a --delete code/team-messenger-respond-io/{Dockerfile,package.json,tsconfig.json,src} \
   root@87.99.156.47:/opt/team-messenger/prod/release/code/team-messenger-respond-io/
-ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot respond-io && docker compose up -d'
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot respond-io && docker compose up -d --no-deps relay-bot respond-io'
 ```
 
 When `nginx/team-messenger.conf` changed, install it too:
@@ -327,8 +327,9 @@ refused.
 
 ### WhatsApp history
 
-Production services use rotating JSON logs (five files of 50 MB each).
-Docker applies these options on container recreation. Keep WhatsApp config
+The relay bot, the Respond.io adapter and the WhatsApp bridge use rotating JSON
+logs (five files of 50 MB each). Docker applies these options when a container
+is recreated, so each service picks them up at its own `up -d --no-deps`. Keep WhatsApp config
 private (mode 600). The setup script retains custom device labels and routes.
 Per-login routes require a bridge build supporting `network.login_proxies`.
 Check the pinned image before configuring them.
@@ -336,8 +337,8 @@ Check the pinned image before configuring them.
 A chat's history comes from the phone once, when the number is linked. Without
 a full sync WhatsApp sends about three months, and for older chats often only
 the last message; with `network.history_sync.request_full_sync` (set by
-`configure.sh`, `days_limit: 60`, `size_mb_limit: 512`) it requests up to 60 days.
-The bridge puts up to `backfill.max_initial_messages` (100) of them into each new chat. Tuwunel has
+`configure.sh`, `days_limit: 365`) it sends about a year. The bridge puts up to
+`backfill.max_initial_messages` (1000) of them into each new chat. Tuwunel has
 no batch sending, so the bridge cannot add older messages to a chat that already
 exists: a number linked before the change keeps its history, and relinking it
 only brings messages newer than the last one bridged. Fuller history for such a

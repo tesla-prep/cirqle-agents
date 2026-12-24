@@ -1,4 +1,4 @@
-import { restricted, WhatsAppChatRefusal } from "./whatsapp-first-chats.js";
+import { WhatsAppChatRefusal } from "./whatsapp-first-chats.js";
 import { primaryLogin } from "./account-logins.js";
 import { BridgeLoginError, type BridgeLogin, type BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
@@ -28,7 +28,8 @@ export function numberForNewChat(
     const inbox = inboxIdOf(account.bridge.name, account.accountName);
     if (account.bridge.name !== "whatsapp" || !switchedOn.has(inbox)) continue;
     const login = primaryLogin(loginsOf.get(account) ?? []);
-    if (login && !login.loggedOut && (!login.state || login.state === "CONNECTED") && !restricted(login)) return { account, inbox, loginId: login.id };
+    // A restricted number is still chosen: the new-chat guard refuses it rather than moving the contact to the next number.
+    if (login && !login.loggedOut && (!login.state || login.state === "CONNECTED")) return { account, inbox, loginId: login.id };
   }
   return undefined;
 }

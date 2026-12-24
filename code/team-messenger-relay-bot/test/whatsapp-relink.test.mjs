@@ -51,8 +51,11 @@ const owner = "@account_whatsapp_wa-e7d32330:messenger.localhost";
 const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", displayName: "SMS USA (NY)", ownerId: owner };
 const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
 
-function relinkWith(logins, accountData = new Map(), delivered = () => true, settings) {
+// The bridge hands out a code, the phone takes it and typing it in times out;
+// bridgeFails makes the bridge fail before any code.
+function relinkWith(logins, accountData = new Map(), delivered = () => true, settings, { bridgeFails = false } = {}) {
   const calls = { codes: 0, alerts: [], numbers: [] };
+  let relink;
   const client = {
     ownAccountData: async type => structuredClone(accountData.get(type)),
     setOwnAccountData: async (type, content) => void accountData.set(type, structuredClone(content)),
@@ -64,11 +67,16 @@ function relinkWith(logins, accountData = new Map(), delivered = () => true, set
       return { login_id: "relink", step_id: "phone", type: "user_input" };
     },
     continueLogin: async (_owner, _step, input) => {
+      if (!input) {
+        relink.pendingCode(owner, now);
+        throw new Error("timed out waiting for the phone");
+      }
       calls.numbers.push(input.phone_number);
-      throw new Error("no phone in tests");
+      if (bridgeFails) throw new Error("bridge unavailable");
+      return { type: "display_and_wait", step_id: "code", display_and_wait: { type: "code", data: "ABCD-EFGH" } };
     },
   };
-  const relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
+  relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
     calls.alerts.push(text);
     return delivered();
   }, settings);
@@ -240,6 +248,20 @@ test("WhatsApp settings reject ambiguous inputs and apply the configured attempt
   await settle();
   assert.equal(await relink.holdReason(login.id), "relink_exhausted");
   assert.equal(calls.codes, 1);
+});
+
+test("a bridge failure before the code reaches the phone does not use up an attempt", async () => {
+  const login = loggedOut("wa-logged-out");
+  const data = new Map();
+  for (const minutes of [0, 5, 20, 35]) {
+    const { relink } = relinkWith({ current: [login] }, data, () => true, undefined, { bridgeFails: true });
+    const at = new Date(now.getTime() + minutes * 60_000);
+    relink.pendingCode(owner, at);
+    await relink.check(at);
+    await settle();
+    assert.equal(await relink.holdReason(login.id), undefined);
+  }
+  assert.equal(data.get("com.cirqle.team_messenger.whatsapp_holds").retries[login.id].count, 0);
 });
 
 test("an absent or stale poll cannot trigger pairing", async () => {

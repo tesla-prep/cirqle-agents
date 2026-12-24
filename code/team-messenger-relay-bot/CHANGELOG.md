@@ -9,6 +9,9 @@
 
 * A slow chat creation no longer blocks other contacts. Concurrent requests for the same new chat share one operation.
 * Cancel ambiguous pending pairing codes and avoid counting a request interrupted before pairing starts.
+* A relink attempt counts only once its code reaches the phone, so a bridge restart or error does not use one up.
+* Relink steps and failure reasons are logged again, by owner, without the number.
+* Respond.io no longer moves a new contact to the next number while the first number is restricted; it refuses instead.
 
 ## [0.1.0]
 
@@ -20,5 +23,5 @@
 
 ### Changed
 
-* WhatsApp searches defer phone lookup until selection. Staff read receipts still propagate and typing indicators are limited to Telegram.
-* Team Messenger now limits WhatsApp history at linking and rotates production container logs.
+* WhatsApp searches defer phone lookup until selection. Staff read receipts and typing still propagate; `WHATSAPP_MIRROR_TYPING=false` keeps typing off WhatsApp.
+* The production relay bot, Respond.io adapter and WhatsApp bridge rotate their container logs.
