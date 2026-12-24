@@ -113,11 +113,9 @@ export class WhatsAppRelink {
         await this.exhaust(data, account, login);
         return;
       }
-      // The pause grows with every attempt; the limit counts only codes that reached the phone (countServed).
-      const count = previous?.count ?? 0;
-      const tries = (previous?.tries ?? 0) + 1;
+      const count = (previous?.count ?? 0) + 1;
       data.retries ??= {};
-      data.retries[id] = { count, tries, next: now.getTime() + relinkBackoffMs(tries, this.settings.backoffMs) };
+      data.retries[id] = { count, next: now.getTime() + relinkBackoffMs(count, this.settings.backoffMs) };
       await this.save(data);
       const scope = this.pollScope(owner, id, logins.length, now);
       if (scope === undefined || (this.manual.get(owner) ?? 0) > now.getTime()) {
@@ -129,6 +127,7 @@ export class WhatsAppRelink {
       }
       const attempt: RelinkAttempt = { owner, scope };
       this.attempts.set(id, attempt);
+      console.log(`${owner}: relink attempt ${count} of ${this.settings.maxAttempts}`);
       void this.relink(account, login, attempt).catch((error: Error) =>
         console.error(`${owner}: could not record WhatsApp relink outcome:`, errorText(error)));
     });
@@ -149,22 +148,11 @@ export class WhatsAppRelink {
     const polls = this.polls.get(owner) ?? new Map<string, number>();
     polls.set(scope, now.getTime());
     this.polls.set(owner, polls);
-    const [id, attempt] = [...this.attempts].find(([, item]) => item.owner === owner && item.scope === scope) ?? [];
-    if (!id || !attempt?.code || !codeDue(attempt.codeServedAt, now, this.settings.codeResendMs)) return undefined;
-    if (!attempt.codeServedAt) void this.countServed(owner, id);
+    const attempt = [...this.attempts.values()].find(item => item.owner === owner && item.scope === scope);
+    if (!attempt?.code || !codeDue(attempt.codeServedAt, now, this.settings.codeResendMs)) return undefined;
+    if (!attempt.codeServedAt) console.log(`${owner}: the phone took the relink code`);
     attempt.codeServedAt = now;
     return attempt.code.replace(/-/g, "");
-  }
-
-  private countServed(owner: MatrixUserId, id: string): Promise<void> {
-    return this.serialize(async () => {
-      const data = await this.load();
-      const retry = data.retries?.[id];
-      if (!retry) return;
-      retry.count += 1;
-      await this.save(data);
-      console.log(`${owner}: relink attempt ${retry.count} of ${this.settings.maxAttempts}, the phone took the code`);
-    }).catch((error: Error) => console.error(`${owner}: could not count the relink attempt:`, errorText(error)));
   }
 
   isRelinking(owner: MatrixUserId): boolean {
@@ -270,7 +258,7 @@ export class WhatsAppRelink {
       console.error(`${owner}: relink attempt failed${attempt.codeServedAt ? "" : " before the phone took the code"}:`, error instanceof Error ? error.message : error);
       await this.serialize(async () => {
         const data = await this.load();
-        if (!current() || (data.retries?.[id]?.count ?? 0) < this.settings.maxAttempts) return;
+        if (!current() || data.retries?.[id]?.count !== this.settings.maxAttempts) return;
         await this.exhaust(data, account, login);
       });
     } finally {
@@ -307,11 +295,12 @@ const holdSchema = z.object({
 });
 const holdsSchema = z.object({
   logins: z.record(z.string(), holdSchema),
+  // The 24.12 build counted every start in tries and only codes the phone took in count.
   retries: z.record(z.string(), z.object({
     count: z.number().int().nonnegative(),
-    tries: z.number().int().nonnegative().default(0),
+    tries: z.number().int().nonnegative().optional(),
     next: z.number().int(),
-  })).optional(),
+  }).transform(({ count, tries, next }) => ({ count: Math.max(count, tries ?? 0), next }))).optional(),
 });
 type RelinkState = z.infer<typeof holdsSchema>;
 type Hold = z.infer<typeof holdSchema>;

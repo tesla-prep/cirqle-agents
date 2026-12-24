@@ -38,7 +38,7 @@ test("a logged-out account is relinked at once, then after a growing pause", () 
   assert.equal(relinkDue({ inProgress: true, nextTryAt: new Date(0) }, now), false);
   assert.equal(relinkDue({ inProgress: false, nextTryAt: new Date(now.getTime() + 1) }, now), false);
   assert.equal(relinkDue({ inProgress: false, nextTryAt: now }, now), true);
-  assert.deepEqual([1, 2, 3, 7].map(count => relinkBackoffMs(count)), [300_000, 900_000, 3_600_000, 3_600_000]);
+  assert.deepEqual([1, 2, 3, 7].map(count => relinkBackoffMs(count)), [300_000, 900_000, 900_000, 900_000]);
 });
 
 test("a pairing code handed to the phone is held back for three minutes", () => {
@@ -51,11 +51,8 @@ const owner = "@account_whatsapp_wa-e7d32330:messenger.localhost";
 const account = { bridge: { name: "whatsapp" }, accountName: "wa-e7d32330", displayName: "SMS USA (NY)", ownerId: owner };
 const loggedOut = (error, extra = {}) => ({ id: "15550008834", name: "+15550008834", loggedOut: true, state: "BAD_CREDENTIALS", error, ...extra });
 
-// The bridge hands out a code, the phone takes it and typing it in times out;
-// bridgeFails makes the bridge fail before any code.
-function relinkWith(logins, accountData = new Map(), delivered = () => true, settings, { bridgeFails = false } = {}) {
+function relinkWith(logins, accountData = new Map(), delivered = () => true, settings) {
   const calls = { codes: 0, alerts: [], numbers: [] };
-  let relink;
   const client = {
     ownAccountData: async type => structuredClone(accountData.get(type)),
     setOwnAccountData: async (type, content) => void accountData.set(type, structuredClone(content)),
@@ -67,16 +64,11 @@ function relinkWith(logins, accountData = new Map(), delivered = () => true, set
       return { login_id: "relink", step_id: "phone", type: "user_input" };
     },
     continueLogin: async (_owner, _step, input) => {
-      if (!input) {
-        relink.pendingCode(owner, now);
-        throw new Error("timed out waiting for the phone");
-      }
       calls.numbers.push(input.phone_number);
-      if (bridgeFails) throw new Error("bridge unavailable");
-      return { type: "display_and_wait", step_id: "code", display_and_wait: { type: "code", data: "ABCD-EFGH" } };
+      throw new Error("no phone in tests");
     },
   };
-  relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
+  const relink = new WhatsAppRelink({ list: async () => [account] }, provisioning, client, async text => {
     calls.alerts.push(text);
     return delivered();
   }, settings);
@@ -250,27 +242,6 @@ test("WhatsApp settings reject ambiguous inputs and apply the configured attempt
   assert.equal(calls.codes, 1);
 });
 
-test("a bridge failure before the code reaches the phone waits longer each time without using up an attempt", async () => {
-  const login = loggedOut("wa-logged-out");
-  const data = new Map();
-  let codes = 0;
-  // Due at 0, then 5, 15 and 60 minutes after each attempt; minutes 10 and 50 are inside a pause.
-  for (const minutes of [0, 5, 10, 20, 50, 80]) {
-    const { relink, calls } = relinkWith({ current: [login] }, data, () => true, undefined, { bridgeFails: true });
-    const at = new Date(now.getTime() + minutes * 60_000);
-    relink.pendingCode(owner, at);
-    await relink.check(at);
-    await settle();
-    codes += calls.codes;
-    assert.equal(await relink.holdReason(login.id), undefined);
-  }
-  const retry = data.get("com.cirqle.team_messenger.whatsapp_holds").retries[login.id];
-  assert.equal(codes, 4);
-  assert.deepEqual({ count: retry.count, tries: retry.tries }, { count: 0, tries: 4 });
-  // After the third attempt the pause stays at an hour.
-  assert.equal(retry.next, now.getTime() + 140 * 60_000);
-});
-
 test("an absent or stale poll cannot trigger pairing", async () => {
   const { relink, calls } = relinkWith({ current: [loggedOut("wa-logged-out")] });
   await relink.check(new Date(now.getTime() + 600_000));
@@ -301,6 +272,27 @@ test("three failures across restarts persist a single alert and require a succes
   assert.equal(await relink.releaseBan(owner), false);
   await relink.manualConnected(owner, { ...login, state: "CONNECTED", loggedOut: false });
   assert.equal(await relink.holdReason(login.id), undefined);
+});
+
+test("attempt state saved by the 24.12 build keeps the starts it already made", async () => {
+  const login = loggedOut("wa-logged-out");
+  const type = "com.cirqle.team_messenger.whatsapp_holds";
+  for (const [tries, starts] of [[2, 1], [3, 0]]) {
+    const data = new Map([[type, { logins: {}, retries: { [login.id]: { count: 0, tries, next: now.getTime() - 1 } } }]]);
+    let codes = 0;
+    for (const minutes of [0, 5, 20]) {
+      const at = new Date(now.getTime() + minutes * 60_000);
+      const { relink, calls } = relinkWith({ current: [login] }, data);
+      relink.pendingCode(owner, at);
+      await relink.check(at);
+      await settle();
+      codes += calls.codes;
+    }
+    assert.equal(codes, starts, `${tries} earlier starts`);
+    assert.equal(data.get(type).logins[login.id].reason, "relink_exhausted");
+    assert.equal("tries" in data.get(type).retries[login.id], false);
+    assert.equal(data.get(type).retries[login.id].count, 3);
+  }
 });
 
 test("a manual login cancels even a delayed automatic start", async () => {

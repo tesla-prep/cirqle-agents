@@ -9,9 +9,9 @@
 
 * A slow chat creation no longer blocks other contacts. Concurrent requests for the same new chat share one operation.
 * Cancel ambiguous pending pairing codes and avoid counting a request interrupted before pairing starts.
-* A relink attempt counts toward the limit only once its code reaches the phone, so a bridge restart or error does not use one up; the pause still grows with every attempt, by default 5, 15, then 60 minutes, so a failing bridge asks for at most about 24 codes a day.
 * Respond.io again refuses a number the bridge cannot resolve as not on WhatsApp, whatever the bridge's error status (#166).
 * Relink steps and failure reasons are logged again, by owner, without the number.
+* Every relink start counts toward the limit of 3 again, including a bridge failure before the code reaches the phone; the default pauses are 5 and 15 minutes. Attempts saved by the previous build keep their count.
 
 ## [0.1.0]
 
@@ -24,4 +24,4 @@
 ### Changed
 
 * WhatsApp searches defer phone lookup until selection. Staff read receipts still propagate and typing indicators are limited to Telegram.
-* The production relay bot, Respond.io adapter and WhatsApp bridge rotate their container logs.
+* Team Messenger now limits WhatsApp history at linking and rotates production container logs.

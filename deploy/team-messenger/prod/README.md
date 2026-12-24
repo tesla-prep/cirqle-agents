@@ -66,6 +66,74 @@ rsync -a --delete code/team-messenger-respond-io/{Dockerfile,package.json,tsconf
 ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot respond-io && docker compose up -d --no-deps relay-bot respond-io'
 ```
 
+The update above does not run `configure.sh`, and `configure.sh` itself keeps
+every relink setting already present in `data/relay-bot.env`, so an existing
+install keeps the values it already has. Once, after the update of 2026-12-24
+(VLA-2356), bring the existing files to the current defaults: relink pauses of 5
+and 15 minutes, history at linking of 60 days, 512 MB and 100 messages per chat,
+and the Linux / Chrome device labels. The labels and the history go to WhatsApp
+only when a number is next linked; a connected number just reconnects.
+
+```sh
+ssh root@87.99.156.47 'set -eu; cd /opt/team-messenger/prod
+e=data/relay-bot.env f=data/whatsapp/config.yaml
+one() { [ "$(grep -cE "$2" "$1")" = 1 ] || { echo "stop, nothing changed: $1 needs one line $2"; exit 1; }; }
+one $e "^WHATSAPP_RELINK_BACKOFF_MINUTES=5,15(,60)?$"
+one $f "^            days_limit: (365|60)$"
+one $f "^            size_mb_limit: (2048|512)$"
+one $f "^    max_initial_messages: (1000|100)$"
+one $f "^    os_name: "
+one $f "^    browser_name: "
+[ -s data/whatsapp/bridge.db ] || { echo "stop, nothing changed: no data/whatsapp/bridge.db"; exit 1; }
+b=$(mktemp -d "/opt/team-messenger/backups/$(date -u +%Y%m%dT%H%M%SZ)-relink-history.XXXX")
+cp -p $e "$b/relay-bot.env"
+cp -p $f "$b/config.yaml"
+sqlite3 data/whatsapp/bridge.db ".backup $b/bridge.db"
+cmp -s $e "$b/relay-bot.env"
+cmp -s $f "$b/config.yaml"
+[ -s "$b/bridge.db" ]
+[ "$(sqlite3 "$b/bridge.db" "pragma quick_check")" = ok ]
+sed -i "s/^WHATSAPP_RELINK_BACKOFF_MINUTES=5,15,60$/WHATSAPP_RELINK_BACKOFF_MINUTES=5,15/" $e
+sed -i -e "s/^\(            days_limit:\) 365$/\1 60/" -e "s/^\(            size_mb_limit:\) 2048$/\1 512/" \
+  -e "s/^\(    max_initial_messages:\) 1000$/\1 100/" \
+  -e "s/^\(    os_name:\) Mautrix-WhatsApp bridge$/\1 Linux/" -e "s/^\(    browser_name:\) unknown$/\1 chrome/" $f
+grep -E "^WHATSAPP_RELINK_BACKOFF_MINUTES=" $e
+grep -E "^            (days_limit|size_mb_limit): |^    (max_initial_messages|os_name|browser_name): " $f
+echo "backup: $b"
+docker compose up -d --no-deps --force-recreate relay-bot mautrix-whatsapp'
+```
+
+All checks run before the backup and before any write, and a file that already
+has the new values passes them. Each backup command is a separate line under
+`set -e`, and the copies are compared with the originals before the first
+`sed`, so a failed backup stops the step with nothing changed. Only the old
+defaults change: a label someone set by hand stays as it is. Running the step
+again changes nothing and only restarts the two services. `--force-recreate` is required because the bridge
+reads config.yaml only at start, and editing the file does not change the
+service for Compose, so a plain `up -d` would leave it running on the old
+values.
+
+After the step, check that the bridge started after the edit and kept the
+values. The bridge rewrites config.yaml at start, so the file's time matches the
+start time:
+
+```sh
+ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose ps relay-bot mautrix-whatsapp </dev/null
+docker inspect -f "{{.State.StartedAt}}" $(docker compose ps -q mautrix-whatsapp </dev/null); stat -c %y data/whatsapp/config.yaml
+grep -E "^            (days_limit|size_mb_limit): |^    (max_initial_messages|os_name|browser_name): " data/whatsapp/config.yaml'
+```
+
+Rollback, with the backup folder the step printed:
+
+```sh
+ssh root@87.99.156.47 'set -eu; cd /opt/team-messenger/prod; b=BACKUP_FOLDER
+[ -s "$b/relay-bot.env" ]
+[ -s "$b/config.yaml" ]
+cp -p "$b/relay-bot.env" data/relay-bot.env
+cp -p "$b/config.yaml" data/whatsapp/config.yaml
+docker compose up -d --no-deps --force-recreate relay-bot mautrix-whatsapp'
+```
+
 When `nginx/team-messenger.conf` changed, install it too:
 
 ```sh
@@ -327,9 +395,9 @@ refused.
 
 ### WhatsApp history
 
-The relay bot, the Respond.io adapter and the WhatsApp bridge use rotating JSON
-logs (five files of 50 MB each). Docker applies these options when a container
-is recreated, so each service picks them up at its own `up -d --no-deps`. Keep WhatsApp config
+Production services use rotating JSON logs (five files of 50 MB each).
+Docker applies these options when a container is recreated, so each service
+picks them up at its own next `up -d --no-deps`. Keep WhatsApp config
 private (mode 600). The setup script retains custom device labels and routes.
 Per-login routes require a bridge build supporting `network.login_proxies`.
 Check the pinned image before configuring them.
@@ -337,8 +405,8 @@ Check the pinned image before configuring them.
 A chat's history comes from the phone once, when the number is linked. Without
 a full sync WhatsApp sends about three months, and for older chats often only
 the last message; with `network.history_sync.request_full_sync` (set by
-`configure.sh`, `days_limit: 365`) it sends about a year. The bridge puts up to
-`backfill.max_initial_messages` (1000) of them into each new chat. Tuwunel has
+`configure.sh`, `days_limit: 60`, `size_mb_limit: 512`) it requests up to 60 days.
+The bridge puts up to `backfill.max_initial_messages` (100) of them into each new chat. Tuwunel has
 no batch sending, so the bridge cannot add older messages to a chat that already
 exists: a number linked before the change keeps its history, and relinking it
 only brings messages newer than the last one bridged. Fuller history for such a
