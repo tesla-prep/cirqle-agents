@@ -66,6 +66,34 @@ rsync -a --delete code/team-messenger-respond-io/{Dockerfile,package.json,tsconf
 ssh root@87.99.156.47 'cd /opt/team-messenger/prod && docker compose build relay-bot respond-io && docker compose up -d --no-deps relay-bot respond-io'
 ```
 
+`configure.sh` only adds missing settings, so an existing install keeps the
+values it already has. Once, after the update of 2026-12-24 (VLA-2356), bring
+the existing files to the current defaults: relink pauses of 5 and 15 minutes,
+history at linking of 60 days, 512 MB and 100 messages per chat, and the Linux /
+Chrome device labels. The labels and the history go to WhatsApp only when a
+number is next linked; a connected number just reconnects.
+
+```sh
+ssh root@87.99.156.47 'set -eu; cd /opt/team-messenger/prod
+b=/opt/team-messenger/backups/$(date -u +%Y%m%dT%H%M%SZ)-relink-history && mkdir -m 700 "$b"
+cp -p data/relay-bot.env data/whatsapp/config.yaml "$b/"
+sqlite3 data/whatsapp/bridge.db ".backup $b/bridge.db"
+sed -i "s/^WHATSAPP_RELINK_BACKOFF_MINUTES=.*/WHATSAPP_RELINK_BACKOFF_MINUTES=5,15/" data/relay-bot.env
+f=data/whatsapp/config.yaml
+for p in "^            days_limit: 365$" "^            size_mb_limit: 2048$" "^    max_initial_messages: 1000$" \
+         "^    os_name: Mautrix-WhatsApp bridge$" "^    browser_name: unknown$"; do [ "$(grep -c "$p" $f)" = 1 ]; done
+sed -i -e "s/^            days_limit: 365$/            days_limit: 60/" -e "s/^            size_mb_limit: 2048$/            size_mb_limit: 512/" \
+  -e "s/^    max_initial_messages: 1000$/    max_initial_messages: 100/" \
+  -e "s/^    os_name: Mautrix-WhatsApp bridge$/    os_name: Linux/" -e "s/^    browser_name: unknown$/    browser_name: chrome/" $f
+grep -E "^WHATSAPP_RELINK_BACKOFF_MINUTES=" data/relay-bot.env
+grep -nE "^ +(days_limit|size_mb_limit|os_name|browser_name): |^    max_initial_messages: " $f
+docker compose up -d --no-deps relay-bot mautrix-whatsapp'
+```
+
+The loop stops before any change if a line is missing or not as expected (the
+bridge rewrites config.yaml at start with four-space indentation). Rollback:
+copy both files back from the backup folder and run the same `up -d --no-deps`.
+
 When `nginx/team-messenger.conf` changed, install it too:
 
 ```sh

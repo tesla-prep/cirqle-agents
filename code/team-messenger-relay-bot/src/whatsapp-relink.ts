@@ -295,8 +295,12 @@ const holdSchema = z.object({
 });
 const holdsSchema = z.object({
   logins: z.record(z.string(), holdSchema),
-  // count 0 and tries come from the 24.12 build that counted only codes the phone took; tries is dropped.
-  retries: z.record(z.string(), z.object({ count: z.number().int().nonnegative(), next: z.number().int() })).optional(),
+  // The 24.12 build counted every start in tries and only codes the phone took in count.
+  retries: z.record(z.string(), z.object({
+    count: z.number().int().nonnegative(),
+    tries: z.number().int().nonnegative().optional(),
+    next: z.number().int(),
+  }).transform(({ count, tries, next }) => ({ count: Math.max(count, tries ?? 0), next }))).optional(),
 });
 type RelinkState = z.infer<typeof holdsSchema>;
 type Hold = z.infer<typeof holdSchema>;

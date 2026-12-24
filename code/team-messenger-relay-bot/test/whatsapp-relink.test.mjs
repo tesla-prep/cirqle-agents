@@ -274,19 +274,25 @@ test("three failures across restarts persist a single alert and require a succes
   assert.equal(await relink.holdReason(login.id), undefined);
 });
 
-test("attempt state saved by the 24.12 build still loads, and every attempt counts again", async () => {
+test("attempt state saved by the 24.12 build keeps the starts it already made", async () => {
   const login = loggedOut("wa-logged-out");
   const type = "com.cirqle.team_messenger.whatsapp_holds";
-  const data = new Map([[type, { logins: {}, retries: { [login.id]: { count: 0, tries: 2, next: now.getTime() - 1 } } }]]);
-  for (const minutes of [0, 5, 20]) {
-    const at = new Date(now.getTime() + minutes * 60_000);
-    const { relink } = relinkWith({ current: [login] }, data);
-    relink.pendingCode(owner, at);
-    await relink.check(at);
-    await settle();
+  for (const [tries, starts] of [[2, 1], [3, 0]]) {
+    const data = new Map([[type, { logins: {}, retries: { [login.id]: { count: 0, tries, next: now.getTime() - 1 } } }]]);
+    let codes = 0;
+    for (const minutes of [0, 5, 20]) {
+      const at = new Date(now.getTime() + minutes * 60_000);
+      const { relink, calls } = relinkWith({ current: [login] }, data);
+      relink.pendingCode(owner, at);
+      await relink.check(at);
+      await settle();
+      codes += calls.codes;
+    }
+    assert.equal(codes, starts, `${tries} earlier starts`);
+    assert.equal(data.get(type).logins[login.id].reason, "relink_exhausted");
+    assert.equal("tries" in data.get(type).retries[login.id], false);
+    assert.equal(data.get(type).retries[login.id].count, 3);
   }
-  assert.deepEqual(data.get(type).retries[login.id], { count: 3, next: now.getTime() + 35 * 60_000 });
-  assert.equal(data.get(type).logins[login.id].reason, "relink_exhausted");
 });
 
 test("a manual login cancels even a delayed automatic start", async () => {

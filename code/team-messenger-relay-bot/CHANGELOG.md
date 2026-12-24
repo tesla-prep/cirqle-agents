@@ -11,6 +11,7 @@
 * Cancel ambiguous pending pairing codes and avoid counting a request interrupted before pairing starts.
 * Respond.io again refuses a number the bridge cannot resolve as not on WhatsApp, whatever the bridge's error status (#166).
 * Relink steps and failure reasons are logged again, by owner, without the number.
+* Every relink start counts toward the limit of 3 again, including a bridge failure before the code reaches the phone; the default pauses are 5 and 15 minutes. Attempts saved by the previous build keep their count.
 
 ## [0.1.0]
 
