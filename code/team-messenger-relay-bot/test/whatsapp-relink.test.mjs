@@ -250,18 +250,24 @@ test("WhatsApp settings reject ambiguous inputs and apply the configured attempt
   assert.equal(calls.codes, 1);
 });
 
-test("a bridge failure before the code reaches the phone does not use up an attempt", async () => {
+test("a bridge failure before the code reaches the phone waits longer each time without using up an attempt", async () => {
   const login = loggedOut("wa-logged-out");
   const data = new Map();
-  for (const minutes of [0, 5, 20, 35]) {
-    const { relink } = relinkWith({ current: [login] }, data, () => true, undefined, { bridgeFails: true });
+  let codes = 0;
+  // Due at 0, then 5 and 15 minutes after each attempt; minute 10 is inside a pause.
+  for (const minutes of [0, 5, 10, 20, 35]) {
+    const { relink, calls } = relinkWith({ current: [login] }, data, () => true, undefined, { bridgeFails: true });
     const at = new Date(now.getTime() + minutes * 60_000);
     relink.pendingCode(owner, at);
     await relink.check(at);
     await settle();
+    codes += calls.codes;
     assert.equal(await relink.holdReason(login.id), undefined);
   }
-  assert.equal(data.get("com.cirqle.team_messenger.whatsapp_holds").retries[login.id].count, 0);
+  const retry = data.get("com.cirqle.team_messenger.whatsapp_holds").retries[login.id];
+  assert.equal(codes, 4);
+  assert.deepEqual({ count: retry.count, tries: retry.tries }, { count: 0, tries: 4 });
+  assert.equal(retry.next, now.getTime() + 50 * 60_000);
 });
 
 test("an absent or stale poll cannot trigger pairing", async () => {

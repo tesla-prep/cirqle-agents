@@ -113,10 +113,11 @@ export class WhatsAppRelink {
         await this.exhaust(data, account, login);
         return;
       }
-      // An attempt counts once its code reaches the phone (countServed); one cut short before that only waits.
+      // The pause grows with every attempt; the limit counts only codes that reached the phone (countServed).
       const count = previous?.count ?? 0;
+      const tries = (previous?.tries ?? 0) + 1;
       data.retries ??= {};
-      data.retries[id] = { count, next: now.getTime() + relinkBackoffMs(count + 1, this.settings.backoffMs) };
+      data.retries[id] = { count, tries, next: now.getTime() + relinkBackoffMs(tries, this.settings.backoffMs) };
       await this.save(data);
       const scope = this.pollScope(owner, id, logins.length, now);
       if (scope === undefined || (this.manual.get(owner) ?? 0) > now.getTime()) {
@@ -306,7 +307,11 @@ const holdSchema = z.object({
 });
 const holdsSchema = z.object({
   logins: z.record(z.string(), holdSchema),
-  retries: z.record(z.string(), z.object({ count: z.number().int().nonnegative(), next: z.number().int() })).optional(),
+  retries: z.record(z.string(), z.object({
+    count: z.number().int().nonnegative(),
+    tries: z.number().int().nonnegative().default(0),
+    next: z.number().int(),
+  })).optional(),
 });
 type RelinkState = z.infer<typeof holdsSchema>;
 type Hold = z.infer<typeof holdSchema>;

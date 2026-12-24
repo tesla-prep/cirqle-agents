@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { WhatsAppFirstChats } from "../dist/whatsapp-first-chats.js";
-import { numberForNewChat } from "../dist/respond-io-chats.js";
+import { numberForNewChat, openRespondIoChat } from "../dist/respond-io-chats.js";
+import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning-client.js";
 
 test("Element and Respond.io share a durable first-chat reservation across numbers", async () => {
   let data;
@@ -71,4 +72,19 @@ test("a first message goes out from the first switched-on WhatsApp number that i
   // A restriction on the first number does not move the new contact to the next one.
   logins.set(sales, [{ ...login("14695550000"), restrictedUntil: new Date(Date.now() + 60_000) }]);
   assert.equal(numberForNewChat(accounts, on(["whatsapp/sales", "whatsapp/andrey"]), logins)?.inbox, "whatsapp/sales");
+});
+
+test("a number the bridge cannot resolve is refused as not on WhatsApp, whatever the bridge's error status", async () => {
+  const sales = account("whatsapp", "sales");
+  let prepared = 0;
+  const open = error => openRespondIoChat({
+    registry: { list: async () => [sales] },
+    respondIo: { inboxes: async () => new Set(["whatsapp/sales"]) },
+    whatsapp: { logins: async () => [login("14695550000")], resolvePerson: async () => { throw error; } },
+    prepareChat: async () => { prepared += 1; },
+  }, "+15550001234");
+  // The bridge answers a number WhatsApp does not know with an internal error (#166).
+  assert.deepEqual(await open(new BridgeLoginError("internal", false, 500)), { refused: "Contact is not on WhatsApp" });
+  await assert.rejects(open(new Error("network down")), /network down/);
+  assert.equal(prepared, 0);
 });

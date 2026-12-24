@@ -62,7 +62,7 @@ export async function openRespondIoChat(
     .resolvePerson(number.account.ownerId, phone, true, number.loginId)
     .catch((error: Error) => {
       if (error instanceof WhatsAppChatRefusal) return { refused: error.message };
-      if (error instanceof BridgeLoginError && error.notFound) return undefined;
+      if (error instanceof BridgeLoginError) return undefined;
       throw error;
     });
   if (person && "refused" in person) return person;

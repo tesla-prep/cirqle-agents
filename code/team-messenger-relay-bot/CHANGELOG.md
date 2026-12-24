@@ -9,7 +9,8 @@
 
 * A slow chat creation no longer blocks other contacts. Concurrent requests for the same new chat share one operation.
 * Cancel ambiguous pending pairing codes and avoid counting a request interrupted before pairing starts.
-* A relink attempt counts only once its code reaches the phone, so a bridge restart or error does not use one up.
+* A relink attempt counts toward the limit only once its code reaches the phone, so a bridge restart or error does not use one up; the pause still grows with every attempt.
+* Respond.io again refuses a number the bridge cannot resolve as not on WhatsApp, whatever the bridge's error status (#166).
 * Relink steps and failure reasons are logged again, by owner, without the number.
 * Respond.io no longer moves a new contact to the next number while the first number is restricted; it refuses instead.
 
