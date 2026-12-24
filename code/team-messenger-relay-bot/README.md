@@ -450,7 +450,7 @@ and never reads or logs the history.
 ## Read receipts and typing
 
 The account owner repeats public staff read receipts on WhatsApp and Telegram.
-Typing is repeated on both, as before; `WHATSAPP_MIRROR_TYPING=false` keeps it off WhatsApp. The bot needs
+By default only Telegram receives typing notifications from the relay. The bot needs
 `receive_ephemeral: true`. Private receipts and service readers are excluded.
 
 ## Starting WhatsApp chats

@@ -83,7 +83,7 @@ export class ReadTypingMirror {
     private readonly portalOwner: (room: MatrixRoomId) => MatrixUserId | undefined,
     private readonly serviceReaders: ReadonlySet<string>,
     private readonly now: () => number = Date.now,
-    private readonly mirrorWhatsAppTyping = true,
+    private readonly mirrorWhatsAppTyping = false,
   ) {}
 
   handle(event: EphemeralEvent): void {

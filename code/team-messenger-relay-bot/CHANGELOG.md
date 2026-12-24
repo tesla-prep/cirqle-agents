@@ -23,5 +23,5 @@
 
 ### Changed
 
-* WhatsApp searches defer phone lookup until selection. Staff read receipts and typing still propagate; `WHATSAPP_MIRROR_TYPING=false` keeps typing off WhatsApp.
+* WhatsApp searches defer phone lookup until selection. Staff read receipts still propagate and typing indicators are limited to Telegram.
 * The production relay bot, Respond.io adapter and WhatsApp bridge rotate their container logs.
