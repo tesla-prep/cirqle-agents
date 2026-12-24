@@ -188,9 +188,9 @@ test("someone who does not read the inbox, or a disconnected inbox, gets a refus
 test("the search shows a typed number alone, and contacts of the inboxes the person reads for a name", async () => {
   const { chats, calls } = chatsWith();
   assert.deepEqual(await chats.search(anna, "+1 469 555 1234"), [
-    { user_id: `@newchat_whatsapp_wa-main_=14695551234:${server}`, display_name: "Client, +14695551234 · Main #1" },
+    { user_id: `@newchat_whatsapp_wa-main_=14695551234:${server}`, display_name: "+14695551234 · Main #1" },
   ]);
-  assert.equal(calls.some(call => call[0] === "search"), false);
+  assert.equal(calls.some(call => call[0] === "search" || call[0] === "resolve"), false);
   assert.deepEqual(await chats.search(anna, "Anna"), [
     { user_id: `@newchat_whatsapp_wa-main_=14695559999:${server}`, display_name: "Anna Client, +14695559999 · Main #1" },
   ]);
@@ -202,9 +202,9 @@ test("with an empty shared book, typed digits give only that exact number, never
   const { chats, calls } = chatsWith({ book: [] });
   assert.deepEqual(await chats.phoneBook(anna, "whatsapp", "wa-main"), []);
   assert.deepEqual(await chats.search(anna, "1888877"), [
-    { user_id: `@newchat_whatsapp_wa-main_=1888877:${server}`, display_name: "Client, +1888877 · Main #1" },
+    { user_id: `@newchat_whatsapp_wa-main_=1888877:${server}`, display_name: "+1888877 · Main #1" },
   ]);
-  assert.deepEqual(calls.filter(call => call[0] !== "name").map(call => call.slice(0, 2)), [["resolve", "+1888877"]]);
+  assert.deepEqual(calls.filter(call => call[0] !== "name").map(call => call.slice(0, 2)), []);
 });
 
 test("the phone book is the shared contact book, as the search's users of an inbox the person reads", async () => {

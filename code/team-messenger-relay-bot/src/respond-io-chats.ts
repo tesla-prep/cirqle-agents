@@ -1,3 +1,4 @@
+import { restricted, WhatsAppChatRefusal } from "./whatsapp-first-chats.js";
 import { primaryLogin } from "./account-logins.js";
 import { BridgeLoginError, type BridgeLogin, type BridgeProvisioningClient } from "./account-connection/bridge-provisioning-client.js";
 import type { ConnectedAccountRegistry } from "./connected-account-registry.js";
@@ -27,7 +28,7 @@ export function numberForNewChat(
     const inbox = inboxIdOf(account.bridge.name, account.accountName);
     if (account.bridge.name !== "whatsapp" || !switchedOn.has(inbox)) continue;
     const login = primaryLogin(loginsOf.get(account) ?? []);
-    if (login && !login.loggedOut) return { account, inbox, loginId: login.id };
+    if (login && !login.loggedOut && (!login.state || login.state === "CONNECTED") && !restricted(login)) return { account, inbox, loginId: login.id };
   }
   return undefined;
 }
@@ -54,14 +55,19 @@ export async function openRespondIoChat(
   );
   const logins = new Map(await Promise.all(accounts.map(async account => [account, await deps.whatsapp.logins(account.ownerId)] as const)));
   const number = numberForNewChat(accounts, switchedOn, logins);
-  if (!number) return { refused: "no number switched on for Respond.io is connected to WhatsApp" };
+  if (!number) return { refused: "no number switched on for Respond.io is connected to WhatsApp without a new-chat restriction" };
   // The bridge answers a number WhatsApp does not know with an internal error, not "not found".
   const person = await deps.whatsapp
     .resolvePerson(number.account.ownerId, phone, true, number.loginId)
-    .catch((error: Error) => (error instanceof BridgeLoginError ? undefined : Promise.reject(error)));
-  if (!person?.dm_room_mxid) return { refused: `${phone} is not on WhatsApp` };
+    .catch((error: Error) => {
+      if (error instanceof WhatsAppChatRefusal) return { refused: error.message };
+      if (error instanceof BridgeLoginError) return undefined;
+      throw error;
+    });
+  if (person && "refused" in person) return person;
+  if (!person?.dm_room_mxid) return { refused: "Contact is not on WhatsApp" };
   const room = person.dm_room_mxid as MatrixRoomId;
   await deps.prepareChat(number.account, room);
-  console.log(`${room}: opened for Respond.io with ${phone} from ${number.inbox}`);
+  console.log(`${room}: opened for Respond.io from ${number.inbox}`);
   return { room, inbox: number.inbox };
 }

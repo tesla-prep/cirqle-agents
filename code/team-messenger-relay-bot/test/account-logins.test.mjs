@@ -79,6 +79,13 @@ test("an account space says whether its number is still connected, through short
   assert.deepEqual(inboxState({ ...company, state: "BAD_CREDENTIALS" }), { connected: false, number: "+16463313251", state: "BAD_CREDENTIALS" });
   assert.deepEqual(inboxState({ ...andrey, state: "TRANSIENT_DISCONNECT" }), { connected: true, number: "+13026180314", state: "TRANSIENT_DISCONNECT" });
   assert.equal(inboxState({ ...andrey, state: "LOGGED_OUT" }).connected, false);
+  const restrictedUntil = new Date(Date.now() + 60_000);
+  const credentials = { ...company, state: "BAD_CREDENTIALS", error: "wa-login-rejected", onConnect: true };
+  assert.deepEqual(inboxState({ ...credentials, restrictedUntil, enforcementType: "RESTRICT_ALL_COMPANIONS" }, "wa-login-rejected"), {
+    connected: false, number: company.name, state: "BAD_CREDENTIALS", error: "wa-login-rejected", on_connect: true,
+    restricted_until: restrictedUntil.toISOString(), enforcement_type: "RESTRICT_ALL_COMPANIONS", hold_reason: "wa-login-rejected",
+  });
+  assert.deepEqual(inboxState({ ...andrey, restrictedUntil: new Date(0), enforcementType: "expired" }), inboxState(andrey));
   assert.deepEqual(inboxState(andrey), { connected: true, number: "+13026180314", state: "UNKNOWN" });
 });
 

@@ -13,6 +13,12 @@
 # Memory limits keep a spike here from starving Keycloak and Vaultwarden on the same box.
 name: team-messenger
 
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
 services:
   tuwunel:
     image: ghcr.io/matrix-construct/tuwunel:v1.9.3
@@ -47,6 +53,7 @@ services:
       - "127.0.0.1:8008:8008"
 
   mautrix-whatsapp:
+    logging: *logging
     # Our build of v0.2609.0 with WhatsApp channels: github.com/tesla-prep/mautrix-whatsapp (CIRQLE.md).
     image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-79ef3b48
     restart: unless-stopped
@@ -64,6 +71,7 @@ services:
       - ./data/telegram:/data
 
   relay-bot:
+    logging: *logging
     build:
       context: ./release
       dockerfile: code/team-messenger-relay-bot/Dockerfile
@@ -83,6 +91,7 @@ services:
   # Respond.io Custom Channel for the WhatsApp numbers switched on in Directory
   # (code/team-messenger-respond-io); nginx exposes only /respond-io/ on connect.
   respond-io:
+    logging: *logging
     build:
       context: ./release
       dockerfile: code/team-messenger-respond-io/Dockerfile

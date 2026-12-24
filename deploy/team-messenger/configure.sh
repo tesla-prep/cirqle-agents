@@ -71,24 +71,30 @@ configure_bridge telegram dock.mau.dev/mautrix/telegram:latest 29317
 # A newly linked WhatsApp number brings a year of history: the phone sends it
 # only when asked at linking (full sync), and each new chat gets up to 1000 of
 # its messages. The bridge sends full_sync_config only when all three are set.
-yq -i "
+# Keep operator-defined labels and proxy routes.
+yq -i '
   .network.history_sync.request_full_sync = true |
   .network.history_sync.full_sync_config.days_limit = 365 |
   .network.history_sync.full_sync_config.size_mb_limit = 2048 |
   .network.history_sync.full_sync_config.storage_quota_mb = 10240 |
-  .backfill.max_initial_messages = 1000
-" whatsapp/config.yaml
+  .backfill.max_initial_messages = 1000 |
+  (.network.os_name | select(. == "Mautrix-WhatsApp bridge" or . == null)) = "Linux" |
+  (.network.browser_name | select(. == "unknown" or . == null)) = "chrome"
+' whatsapp/config.yaml
 
 # Contacts are named as on WhatsApp, without the bridge's default " (WA)": the
 # inbox beside each chat already says which messenger it is. Changing it renames
 # every contact as the bridge next syncs them (after a restart, `sync contacts`).
 yq -i '.network.displayname_template = "{{or .BusinessName .PushName .Phone .RedactedPhone \"Unknown user\"}}"' whatsapp/config.yaml
+chmod 600 data/whatsapp/config.yaml
 
 if [ -n "${TELEGRAM_API_ID:-}" ]; then
   yq -i ".network.api_id = ${TELEGRAM_API_ID} | .network.api_hash = \"${TELEGRAM_API_HASH}\"" telegram/config.yaml
 fi
 
 # Relay bot environment: keep values that already exist, add missing ones.
+relay_umask=$(umask)
+umask 077
 touch data/relay-bot.env
 chmod 600 data/relay-bot.env
 set_env() {
@@ -106,6 +112,13 @@ keep_env TEAM_MESSENGER_LEARNING_CENTER_AS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_LEARNING_CENTER_HS_TOKEN "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_LISTEN_HOST 0.0.0.0
 keep_env TEAM_MESSENGER_STAFF ""
+keep_env WHATSAPP_RELINK_MAX_ATTEMPTS 3
+keep_env WHATSAPP_RELINK_BACKOFF_MINUTES 5,15,60
+keep_env WHATSAPP_RELINK_POLL_TTL_MINUTES 10
+keep_env WHATSAPP_RELINK_CODE_RESEND_MINUTES 3
+keep_env WHATSAPP_MANUAL_LOGIN_PAUSE_MINUTES 5
+keep_env WHATSAPP_FIRST_CHAT_WINDOW_HOURS 48
+keep_env WHATSAPP_MIRROR_TYPING false
 keep_env TEAM_MESSENGER_CONNECTION_SECRET "$(openssl rand -hex 32)"
 keep_env TEAM_MESSENGER_CONNECTION_PUBLIC_URL "$CONNECTION_PUBLIC_URL"
 keep_env TEAM_MESSENGER_CONNECTION_LISTEN_HOST "$CONNECTION_LISTEN_HOST"
@@ -121,6 +134,7 @@ set_env TEAM_MESSENGER_TELEGRAM_API_ID "$(yq '.network.api_id' telegram/config.y
 set_env TEAM_MESSENGER_TELEGRAM_API_HASH "$(yq '.network.api_hash' telegram/config.yaml)"
 keep_env TEAM_MESSENGER_TELEGRAM_SECRETS_KEY "$(openssl rand -hex 32)"
 chmod 600 data/relay-bot.env
+umask "$relay_umask"
 # shellcheck disable=SC1091
 . data/relay-bot.env
 

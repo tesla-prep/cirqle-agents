@@ -38,21 +38,22 @@ test("only people on staff count: not the owner, contacts, bots or service reade
   assert.equal(staffActivity({ type: "m.presence", content: {} }, server, owner, services), undefined);
 });
 
-test("the owner repeats a staff read once, types while staff type and stops after them", async () => {
+for (const network of ["whatsapp", "telegram"]) test(`${network} mirrors receipts, only Telegram mirrors typing`, async () => {
+  const ownerId = owner.replace("whatsapp", network);
   const calls = [];
   const client = {
     sendReadReceipt: async (room, eventId, asUser) => calls.push(["read", room, eventId, asUser]),
     setTyping: async (room, asUser, isTyping, timeout) => calls.push(["typing", room, asUser, isTyping, timeout]),
   };
   let now = 0;
-  const mirror = new ReadTypingMirror(client, server, room => (room === "!chat" ? owner : undefined), services, () => now);
+  const mirror = new ReadTypingMirror(client, server, room => (room === "!chat" ? ownerId : undefined), services, () => now);
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
 
   mirror.handle(receipt({ $m1: { "m.read": { [anna]: { ts: 1 } } } }));
   mirror.handle(receipt({ $m1: { "m.read": { [`@boris:${server}`]: { ts: 2 } } } }));
   mirror.handle(receipt({ $m1: { "m.read": { [anna]: { ts: 1 } } } }, "!other"));
   await settle();
-  assert.deepEqual(calls, [["read", "!chat", "$m1", owner]]);
+  assert.deepEqual(calls, [["read", "!chat", "$m1", ownerId]]);
 
   calls.length = 0;
   for (const [at, userIds] of [[0, [anna]], [5_000, [anna, owner]], [25_000, [anna, owner]], [26_000, [owner]], [27_000, []]]) {
@@ -60,11 +61,19 @@ test("the owner repeats a staff read once, types while staff type and stops afte
     mirror.handle(typing(userIds));
     await settle();
   }
-  assert.deepEqual(calls, [
-    ["typing", "!chat", owner, true, 30_000],
-    ["typing", "!chat", owner, true, 30_000],
-    ["typing", "!chat", owner, false, 30_000],
+  assert.deepEqual(calls, network === "whatsapp" ? [] : [
+    ["typing", "!chat", ownerId, true, 30_000],
+    ["typing", "!chat", ownerId, true, 30_000],
+    ["typing", "!chat", ownerId, false, 30_000],
   ]);
+});
+
+test("WhatsApp typing can be enabled explicitly", async () => {
+  const calls = [];
+  const mirror = new ReadTypingMirror({ setTyping: async (...args) => { calls.push(args); } }, server, () => owner, services, Date.now, true);
+  mirror.handle(typing([anna]));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(calls, [["!chat", owner, true, 30_000]]);
 });
 
 test("a typing notice repeated under an id already seen still arrives; timeline events only once", async () => {

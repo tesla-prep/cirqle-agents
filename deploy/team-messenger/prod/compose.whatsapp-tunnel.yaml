@@ -1,0 +1,21 @@
+# Optional overlay. Supply a tunnel-capable bridge image and a local sing-box executable.
+services:
+  mautrix-whatsapp:
+    image: ${WHATSAPP_TUNNEL_IMAGE:?Set WHATSAPP_TUNNEL_IMAGE to the reviewed bridge build}
+    environment:
+      WA_REQUIRE_TUNNEL: "true"
+    cap_add: [NET_ADMIN]
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    volumes:
+      - type: bind
+        source: ./data/bin/sing-box
+        target: /usr/local/bin/sing-box
+        read_only: true
+        bind:
+          create_host_path: false
+    sysctls:
+      net.ipv6.conf.all.disable_ipv6: "0"
+      net.ipv6.conf.default.disable_ipv6: "0"
+    tmpfs:
+      - /run:size=8m,mode=0755

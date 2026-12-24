@@ -1,7 +1,50 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { numberForNewChat } from "../dist/respond-io-chats.js";
+import { WhatsAppFirstChats } from "../dist/whatsapp-first-chats.js";
+import { numberForNewChat, openRespondIoChat } from "../dist/respond-io-chats.js";
+import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning-client.js";
+
+test("Element and Respond.io share a durable first-chat reservation across numbers", async () => {
+  let data;
+  const guard = () => new WhatsAppFirstChats({
+    ownAccountData: async () => structuredClone(data),
+    setOwnAccountData: async (_, content) => { data = structuredClone(content); },
+  }, "test", null);
+  const one = guard();
+  let calls = 0;
+  const create = async () => ({ id: String(++calls) });
+  const a = login("1111"), b = login("2222");
+  await assert.rejects(one.open({ ...a, restrictedUntil: new Date(Date.now() + 60_000) }, "+12345678", create), /restricted/);
+  const results = await Promise.allSettled([one.open(a, "+12345678", create), one.open(b, "12345678", create)]);
+  assert.deepEqual(results.map(item => item.status), ["fulfilled", "rejected"]);
+  assert.equal(calls, 1);
+  assert.equal(JSON.stringify(data).includes("12345678"), false);
+  await assert.rejects(guard().open(b, "+12345678", create), /1111/);
+  Object.values(data)[0].until = Date.now() - 1;
+  await guard().open(b, "+12345678", create);
+  assert.equal(calls, 2);
+});
+
+test("a slow WhatsApp opening neither stalls another contact nor rolls back its claim", async () => {
+  let data;
+  const guard = new WhatsAppFirstChats({
+    ownAccountData: async () => structuredClone(data),
+    setOwnAccountData: async (_, content) => { data = structuredClone(content); },
+  }, "test", null, 2 * 3_600_000);
+  const slow = Promise.withResolvers();
+  const first = guard.open(login("1111"), "+12345678", () => slow.promise);
+  const duplicate = guard.open(login("1111"), "12345678", () => assert.fail("duplicate create"));
+  await new Promise(resolve => setImmediate(resolve));
+  const result = await guard.open(login("2222"), "+12345679", async () => ({ id: "ok" }));
+  assert.equal(result.id, "ok");
+  slow.resolve(undefined);
+  await Promise.all([first, duplicate]);
+  const claims = Object.values(data);
+  assert.equal(claims.length, 1);
+  assert.equal(claims[0].inbox, "2222");
+  assert.ok(claims[0].until - Date.now() <= 2 * 3_600_000);
+});
 
 const account = (bridge, accountName) => ({ bridge: { name: bridge }, accountName, displayName: accountName, ownerId: `@account_${bridge}_${accountName}:s` });
 const login = (id, loggedOut = false) => ({ id, name: `+${id}`, loggedOut });
@@ -26,4 +69,51 @@ test("a first message goes out from the first switched-on WhatsApp number that i
   assert.equal(numberForNewChat(accounts, on([]), logins), undefined);
   // Directory's order decides between two connected numbers.
   assert.equal(numberForNewChat(accounts, on(["whatsapp/andrey", "whatsapp/sales"]), logins)?.inbox, "whatsapp/sales");
+  logins.set(sales, [{ ...login("14695550000"), restrictedUntil: new Date(Date.now() + 60_000) }]);
+  assert.equal(numberForNewChat(accounts, on(["whatsapp/sales"]), logins), undefined);
+});
+
+test("a number the bridge cannot resolve is refused as not on WhatsApp, whatever the bridge's error status", async () => {
+  const sales = account("whatsapp", "sales");
+  let prepared = 0;
+  const open = error => openRespondIoChat({
+    registry: { list: async () => [sales] },
+    respondIo: { inboxes: async () => new Set(["whatsapp/sales"]) },
+    whatsapp: { logins: async () => [login("14695550000")], resolvePerson: async () => { throw error; } },
+    prepareChat: async () => { prepared += 1; },
+  }, "+15550001234");
+  // The bridge answers a number WhatsApp does not know with an internal error (#166).
+  assert.deepEqual(await open(new BridgeLoginError("internal", false, 500)), { refused: "Contact is not on WhatsApp" });
+  await assert.rejects(open(new Error("network down")), /network down/);
+  assert.equal(prepared, 0);
+});
+
+test("a restricted first number hands a new contact to the next one, whose reservation keeps the contact there", async () => {
+  const [main, sales] = [account("whatsapp", "main"), account("whatsapp", "sales")];
+  const logins = new Map([[main.ownerId, [login("1111")]], [sales.ownerId, [login("2222")]]]);
+  const restrict = (owner, minutes) => { logins.get(owner)[0].restrictedUntil = minutes ? new Date(Date.now() + minutes * 60_000) : undefined; };
+  let data;
+  const guard = new WhatsAppFirstChats({
+    ownAccountData: async () => structuredClone(data),
+    setOwnAccountData: async (_, content) => { data = structuredClone(content); },
+  }, "test", null);
+  const open = phone => openRespondIoChat({
+    registry: { list: async () => [main, sales] },
+    respondIo: { inboxes: async () => new Set(["whatsapp/main", "whatsapp/sales"]) },
+    whatsapp: {
+      logins: async owner => logins.get(owner),
+      resolvePerson: async (owner, identifier, _, loginId) =>
+        guard.open(logins.get(owner).find(entry => entry.id === loginId), identifier, async () => ({ dm_room_mxid: `!dm-${loginId}:s` })),
+    },
+    prepareChat: async () => {},
+  }, phone);
+  restrict(main.ownerId, 60);
+  assert.deepEqual(await open("+15550001234"), { room: "!dm-2222:s", inbox: "whatsapp/sales" });
+  // The first number is free again, but the contact stays reserved for the second for 48 hours.
+  restrict(main.ownerId, 0);
+  assert.match((await open("+15550001234")).refused, /reserved for WhatsApp …2222/);
+  // With every number restricted, Respond.io is told why.
+  restrict(main.ownerId, 60);
+  restrict(sales.ownerId, 60);
+  assert.deepEqual(await open("+15550009999"), { refused: "no number switched on for Respond.io is connected to WhatsApp without a new-chat restriction" });
 });

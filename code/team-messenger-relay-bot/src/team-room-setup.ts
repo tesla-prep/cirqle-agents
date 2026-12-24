@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 
 import type { BridgeCommandRooms } from "./bridge-command-rooms.js";
@@ -36,16 +37,30 @@ import { retireNewChatRoom } from "./retired-new-chat-rooms.js";
 const relayMarker = "com.cirqle.team_messenger.relay";
 /** State in each account space: whether its number is connected (inboxState). */
 const inboxStateEventType = "com.cirqle.team_messenger.inbox";
-const inboxStateSchema = z.object({ connected: z.boolean(), number: z.string(), state: z.string() });
+const inboxStateSchema = z.object({
+  connected: z.boolean(), number: z.string(), state: z.string(),
+  error: z.string().optional(), restricted_until: z.string().optional(), enforcement_type: z.string().optional(),
+  hold_reason: z.string().optional(), on_connect: z.boolean().optional(),
+});
 
 /**
  * What CIRQLE Messenger shows about an account's number, from the bridge's
  * login: `connected` stays true through short drops (the phone offline for a
  * while) and turns false once WhatsApp or Telegram ended the session.
  */
-export function inboxState(login: BridgeLogin): { connected: boolean; number: string; state: string } {
+export function inboxState(login: BridgeLogin, holdReason?: string) {
   const state = login.state ?? "UNKNOWN";
-  return { connected: !login.loggedOut && state !== "LOGGED_OUT", number: login.name, state };
+  const active = login.restrictedUntil && login.restrictedUntil.getTime() > Date.now();
+  return {
+    connected: !login.loggedOut && state !== "LOGGED_OUT",
+    number: login.name,
+    state,
+    ...(login.error && { error: login.error }),
+    ...(active && login.restrictedUntil && { restricted_until: login.restrictedUntil.toISOString() }),
+    ...(active && login.enforcementType && { enforcement_type: login.enforcementType }),
+    ...(holdReason && { hold_reason: holdReason }),
+    ...(login.onConnect !== undefined && { on_connect: login.onConnect }),
+  };
 }
 const relayMarkerSchema = z.object({ login: z.string() });
 
@@ -96,6 +111,7 @@ export class TeamRoomSetup {
     private readonly numberLids: (bridge: BridgeName, loginId: string) => string[],
     /** Every LID → number (E.164) WhatsApp has told the bridge; empty without its database. */
     private readonly lidPhones: () => ReadonlyMap<string, string>,
+    private readonly holdReason: (id: string) => Promise<string | undefined>,
   ) {}
 
   /** The account an invite belongs to, when a bridge bot invites one of our owners. */
@@ -332,9 +348,10 @@ export class TeamRoomSetup {
 
   /** Lets CIRQLE Messenger mark a number that is no longer connected (2026-10-24: «Main #1», no device since 10-22). */
   private async publishInboxState(account: ConnectedAccount, room: MatrixRoomId, state: RoomStateEvent[], login: BridgeLogin): Promise<void> {
-    const next = inboxState(login);
+    const hold = account.bridge.name === "whatsapp" && login.loggedOut ? await this.holdReason(login.id) : undefined;
+    const next = inboxState(login, hold);
     const current = inboxStateSchema.safeParse(state.find(event => event.type === inboxStateEventType && event.state_key === "")?.content).data;
-    if (current?.connected === next.connected && current.number === next.number && current.state === next.state) return;
+    if (isDeepStrictEqual(current, next)) return;
     await this.client.sendState(room, inboxStateEventType, "", { ...next }, account.ownerId);
     console.log(`${room}: inbox ${next.number} ${next.connected ? "connected" : "not connected"} (${next.state})`);
   }

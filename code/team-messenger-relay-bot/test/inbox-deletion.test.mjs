@@ -158,6 +158,7 @@ test("a connected inbox, a number still with its teacher and an unknown inbox ar
 
 test("a dead WhatsApp number leaves every list, stops relinking, and its readers leave its chats; the rooms stay", async () => {
   const { accountData, calls, deletion, relink, joined, deletedCalls } = messenger();
+  relink.pendingCode(deadOwner);
   await relink.check();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(relink.isRelinking(deadOwner), true);
