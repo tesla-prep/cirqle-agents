@@ -1,3 +1,13 @@
+## [0.3.0]
+
+### Changed
+
+* `POST /api/respond-io/chats` returns HTTP 502 for bridge failures and incomplete chat responses. A missing contact still returns 404.
+
+### Fixed
+
+* Relink diagnostics distinguish issuing a code to a signed request from successful pairing.
+
 ## [0.2.0]
 
 ### Added

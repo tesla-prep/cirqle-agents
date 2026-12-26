@@ -188,7 +188,11 @@ export class BridgeProvisioningClient {
     });
     if (!response.ok) {
       const error = bridgeErrorSchema.safeParse(await response.json().catch(() => undefined));
-      throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`, response.status === 404, response.status);
+      // mautrix also returns M_NOT_FOUND for a stale login_id. That says
+      // nothing about the recipient and must not release a chat reservation.
+      const notFound = response.status === 404 && error.success &&
+        error.data.errcode === "M_NOT_FOUND" && error.data.error !== "Login not found";
+      throw new BridgeLoginError(error.success ? error.data.error : `bridge returned ${response.status}`, notFound, response.status);
     }
     return (await response.json()) as JsonValue;
   }
@@ -272,6 +276,6 @@ const whoamiSchema = z.object({
     .nullish(),
 });
 
-const bridgeErrorSchema = z.object({ error: z.string() });
+const bridgeErrorSchema = z.object({ error: z.string(), errcode: z.string().optional() });
 const inviteLinkSchema = z.object({ link: z.string().startsWith("https://chat.whatsapp.com/") });
 const historyShareSchema = z.object({ sent: z.literal(true) });
