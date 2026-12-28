@@ -56,7 +56,7 @@ services:
   mautrix-whatsapp:
     logging: *logging
     # Our build of v0.2609.0 with WhatsApp channels: github.com/tesla-prep/mautrix-whatsapp (CIRQLE.md).
-    image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-27bbe1d6
+    image: ghcr.io/tesla-prep/mautrix-whatsapp:cirqle-3ce8ab87
     restart: unless-stopped
     mem_limit: 512m
     depends_on: [tuwunel]
