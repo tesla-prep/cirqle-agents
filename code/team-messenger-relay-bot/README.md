@@ -593,6 +593,11 @@ never listed under «People».
 
 `GET /api/inboxes` also reports `respondIo` (true or false) for every inbox.
 
+`POST /api/respond-io/chats` reports a missing WhatsApp contact as 404.
+If the bridge fails or returns a contact without a room, the relay returns 502.
+Check the bridge before retrying with the same inbox. An uncertain outcome
+keeps the existing reservation because a room may already have been created.
+
 ## WhatsApp relinking
 
 Use the [WhatsApp settings and deployment guide](../../WHATSAPP-SESSION-GUARDS.md)
@@ -605,7 +610,9 @@ from the phone within ten minutes. Without a poll the bot sends one alert and wa
 `GET /api/accounts/whatsapp/{name}/relink-link`. For an owner with multiple logins,
 append `?login_id=<digits>` to sign a link for that login. Unscoped links
 only work for single-login accounts. The poll returns the code
-without dashes, or an empty response. Manual linking cancels background
+without dashes, or an empty response. A signed poll can come from any client
+with the link. Code issuance does not confirm entry on the phone or a successful login.
+Manual linking cancels background
 pairing and takes priority for five minutes after the latest step.
 
 Each code request consumes one of three attempts, including across restarts.

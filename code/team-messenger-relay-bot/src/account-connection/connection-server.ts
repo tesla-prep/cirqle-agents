@@ -287,7 +287,15 @@ async function handleOwnTokenApi(request: IncomingMessage, response: ServerRespo
     sendJson(response, 400, { error: "phone must be + and 8 to 15 digits" });
     return true;
   }
-  const chat = await options.openRespondIoChat(body.data.phone);
+  let chat: NewRespondIoChat;
+  try {
+    chat = await options.openRespondIoChat(body.data.phone);
+  } catch (error) {
+    if (!(error instanceof BridgeLoginError)) throw error;
+    console.error(`WhatsApp bridge failed while opening a Respond.io chat (status ${error.status})`);
+    sendJson(response, 502, { error: "WhatsApp bridge could not open the chat. Check the connection and try again." });
+    return true;
+  }
   sendJson(response, "room" in chat ? 200 : 404, "room" in chat ? chat : { error: chat.refused });
   return true;
 }

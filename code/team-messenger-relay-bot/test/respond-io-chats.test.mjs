@@ -3,7 +3,7 @@ import test from "node:test";
 
 import { WhatsAppFirstChats } from "../dist/whatsapp-first-chats.js";
 import { numberForNewChat, openRespondIoChat } from "../dist/respond-io-chats.js";
-import { BridgeLoginError } from "../dist/account-connection/bridge-provisioning-client.js";
+import { BridgeLoginError, BridgeProvisioningClient } from "../dist/account-connection/bridge-provisioning-client.js";
 
 test("Element and Respond.io share a durable first-chat reservation across numbers", async () => {
   let data;
@@ -73,17 +73,38 @@ test("a first message goes out from the first switched-on WhatsApp number that i
   assert.equal(numberForNewChat(accounts, on(["whatsapp/sales"]), logins), undefined);
 });
 
-test("a number the bridge cannot resolve is refused as not on WhatsApp, whatever the bridge's error status", async () => {
+test("a missing bridge login or a proxy 404 cannot establish that the recipient is absent", async t => {
+  const bridge = new BridgeProvisioningClient("http://bridge.invalid", "test");
+  const resolve = () => bridge.resolvePerson("@sales:example.org", "+15550001234", true, "15550000001");
+  let reply = { errcode: "M_NOT_FOUND", error: "number is not on WhatsApp" };
+  t.mock.method(globalThis, "fetch", async () => Response.json(reply, { status: 404 }));
+  assert.equal(await resolve(), undefined);
+  reply = { errcode: "M_NOT_FOUND", error: "Login not found" };
+  await assert.rejects(resolve(), /Login not found/);
+  reply = { error: "unknown route" };
+  await assert.rejects(resolve(), /unknown route/);
+});
+
+test("only a missing contact is reported as absent on WhatsApp", async () => {
   const sales = account("whatsapp", "sales");
   let prepared = 0;
-  const open = error => openRespondIoChat({
+  const open = result => openRespondIoChat({
     registry: { list: async () => [sales] },
     respondIo: { inboxes: async () => new Set(["whatsapp/sales"]) },
-    whatsapp: { logins: async () => [login("14695550000")], resolvePerson: async () => { throw error; } },
+    whatsapp: { logins: async () => [login("14695550000")], resolvePerson: async () => {
+      if (result instanceof Error) throw result;
+      return result;
+    } },
     prepareChat: async () => { prepared += 1; },
   }, "+15550001234");
-  // The bridge answers a number WhatsApp does not know with an internal error (#166).
-  assert.deepEqual(await open(new BridgeLoginError("internal", false, 500)), { refused: "Contact is not on WhatsApp" });
+  const missing = { refused: "Contact is not on WhatsApp" };
+  assert.deepEqual(await open(undefined), missing);
+  assert.deepEqual(await open(new BridgeLoginError("not found", true, 404)), missing);
+  for (const status of [401, 403, 429, 500, 503]) {
+    const failure = new BridgeLoginError("internal", false, status);
+    await assert.rejects(open(failure), error => error === failure);
+  }
+  await assert.rejects(open({ id: "resolved" }), /did not return a chat room/);
   await assert.rejects(open(new Error("network down")), /network down/);
   assert.equal(prepared, 0);
 });

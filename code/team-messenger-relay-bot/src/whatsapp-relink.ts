@@ -150,7 +150,7 @@ export class WhatsAppRelink {
     this.polls.set(owner, polls);
     const attempt = [...this.attempts.values()].find(item => item.owner === owner && item.scope === scope);
     if (!attempt?.code || !codeDue(attempt.codeServedAt, now, this.settings.codeResendMs)) return undefined;
-    if (!attempt.codeServedAt) console.log(`${owner}: the phone took the relink code`);
+    if (!attempt.codeServedAt) console.log(`${owner}: relink code issued to a signed poll request`);
     attempt.codeServedAt = now;
     return attempt.code.replace(/-/g, "");
   }
@@ -255,7 +255,7 @@ export class WhatsAppRelink {
       console.log(`${owner}: relinked`);
     } catch (error) {
       if (!current()) return;
-      console.error(`${owner}: relink attempt failed${attempt.codeServedAt ? "" : " before the phone took the code"}:`, error instanceof Error ? error.message : error);
+      console.error(`${owner}: relink attempt failed${attempt.codeServedAt ? " after code issuance" : " before code issuance"}:`, error instanceof Error ? error.message : error);
       await this.serialize(async () => {
         const data = await this.load();
         if (!current() || data.retries?.[id]?.count !== this.settings.maxAttempts) return;
@@ -295,7 +295,7 @@ const holdSchema = z.object({
 });
 const holdsSchema = z.object({
   logins: z.record(z.string(), holdSchema),
-  // The 24.12 build counted every start in tries and only codes the phone took in count.
+  // The 24.12 build counted starts in tries and codes issued to signed requests in count.
   retries: z.record(z.string(), z.object({
     count: z.number().int().nonnegative(),
     tries: z.number().int().nonnegative().optional(),
